@@ -438,6 +438,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     // this gate; see `observatory::boot`'s module doc) — still cheap, never
     // the bounded multi-second bundle wait.
     let lifecycle = garden_lib::headless::lifecycle::tracker(app.handle());
+    // The idle period also bounds how long a socket may carry no document edit
+    // (see `SocketActivity`); set before the API is exposed so no socket opens
+    // without it. Unset (the desktop app's shape) closes nothing.
+    lifecycle.set_idle_ttl(configured_idle_ttl());
     let observatory_cell_graph_id = std::env::var("GARDEN_CELL_GRAPH_ID").unwrap_or_default();
     // Cloned (Tauri's AppHandle is cheaply Clone) so the hot-cell periodic
     // re-check task spawned further below — inside the later async block,

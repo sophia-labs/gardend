@@ -5,9 +5,22 @@
 //! WebSocket, and registered background operation crosses this process. This
 //! tracker makes admission and the `Running -> Draining` transition one atomic
 //! decision under a single short-held lock.
+//!
+//! # The idle clock
+//!
+//! The clock (`last_external_activity`) answers one question: when did someone
+//! outside last use this cell? Only external activity moves it: an admitted
+//! HTTP/MCP request (and the end of its response), a WebSocket upgrade, and a
+//! document edit a peer sends over a socket (`SocketActivity::edit_received`).
+//! Everything the cell does for itself (flush timers, projection passes, the
+//! ledger fold and its retries, imports, durable jobs, backups, housekeeping)
+//! holds a lease that *blocks* a drain while it runs and never moves the clock,
+//! so no loop of internal work can keep a cell awake. The only writers of the
+//! clock are `touch_external` callers inside this file; there is deliberately no
+//! public "touch" method.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant},
 };
@@ -27,9 +40,31 @@ pub struct CellActivitySnapshot {
     pub open_websockets: usize,
     pub background_jobs: usize,
     pub background_leases: usize,
+    /// The configured idle time-to-live; `None` when the cell never idles out.
+    pub idle_ttl: Option<Duration>,
+    /// Open sockets whose last document edit is inside the idle window (all
+    /// sockets that have ever edited when no idle time-to-live is set).
+    pub sockets_with_recent_edits: usize,
 }
 
 impl CellActivitySnapshot {
+    /// Whether the cell considers itself idle: running, an idle time-to-live is
+    /// set, nothing in flight or in the background, and no external activity for
+    /// at least the idle period. A socket that has carried no edit for that long
+    /// does not prevent it (the cell closes such sockets itself).
+    pub fn is_idle(&self) -> bool {
+        match self.idle_ttl {
+            Some(ttl) => {
+                self.phase == CellPhase::Running
+                    && self.in_flight_requests == 0
+                    && self.background_jobs == 0
+                    && self.background_leases == 0
+                    && self.idle_for >= ttl
+            }
+            None => false,
+        }
+    }
+
     pub fn is_quiescent(&self) -> bool {
         self.in_flight_requests == 0
             && self.open_websockets == 0
@@ -49,9 +84,18 @@ impl std::fmt::Display for AdmissionClosed {
 
 impl std::error::Error for AdmissionClosed {}
 
+struct SocketRecord {
+    opened: Instant,
+    last_edit: Option<Instant>,
+}
+
 struct LifecycleState {
     phase: CellPhase,
-    last_activity: Instant,
+    /// Last external activity. Never written by background work.
+    last_external_activity: Instant,
+    idle_ttl: Option<Duration>,
+    next_socket_id: u64,
+    sockets: BTreeMap<u64, SocketRecord>,
     in_flight_requests: usize,
     open_websockets: usize,
     background_jobs: BTreeSet<String>,
@@ -74,7 +118,10 @@ impl CellLifecycle {
         Self {
             state: Mutex::new(LifecycleState {
                 phase: CellPhase::Running,
-                last_activity: Instant::now(),
+                last_external_activity: Instant::now(),
+                idle_ttl: None,
+                next_socket_id: 0,
+                sockets: BTreeMap::new(),
                 in_flight_requests: 0,
                 open_websockets: 0,
                 background_jobs: BTreeSet::new(),
@@ -90,20 +137,57 @@ impl CellLifecycle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Set the idle time-to-live (`None`: the cell never idles out and no quiet
+    /// socket is closed). Called once at startup, before the API is exposed.
+    pub fn set_idle_ttl(&self, idle_ttl: Option<Duration>) {
+        self.lock().idle_ttl = idle_ttl;
+        self.changed.notify_waiters();
+    }
+
+    /// The startup grace: the idle window begins when the cell finishes booting,
+    /// not when the process started. Called once, when the bootstrap lease ends.
+    pub fn mark_ready(&self) {
+        let mut state = self.lock();
+        touch_external(&mut state);
+        drop(state);
+        self.changed.notify_waiters();
+    }
+
     pub fn snapshot(&self) -> CellActivitySnapshot {
         self.snapshot_at(Instant::now())
     }
 
     fn snapshot_at(&self, now: Instant) -> CellActivitySnapshot {
         let state = self.lock();
+        let recent = |record: &SocketRecord| match (record.last_edit, state.idle_ttl) {
+            (Some(edit), Some(ttl)) => now.saturating_duration_since(edit) < ttl,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
         CellActivitySnapshot {
             phase: state.phase,
-            idle_for: now.saturating_duration_since(state.last_activity),
+            idle_for: now.saturating_duration_since(state.last_external_activity),
             in_flight_requests: state.in_flight_requests,
             open_websockets: state.open_websockets,
             background_jobs: state.background_jobs.len(),
             background_leases: state.background_leases,
+            idle_ttl: state.idle_ttl,
+            sockets_with_recent_edits: state
+                .sockets
+                .values()
+                .filter(|record| recent(*record))
+                .count(),
         }
+    }
+
+    /// How much longer socket `id` may stay quiet before the idle period ends;
+    /// `None` when there is no idle time-to-live or the socket is gone.
+    fn socket_quiet_wait(&self, id: u64) -> Option<Duration> {
+        let state = self.lock();
+        let ttl = state.idle_ttl?;
+        let record = state.sockets.get(&id)?;
+        let since = record.last_edit.unwrap_or(record.opened);
+        Some(ttl.saturating_sub(Instant::now().saturating_duration_since(since)))
     }
 
     pub fn is_draining(&self) -> bool {
@@ -118,7 +202,7 @@ impl CellLifecycle {
             return Err(AdmissionClosed);
         }
         state.in_flight_requests += 1;
-        state.last_activity = Instant::now();
+        touch_external(&mut state);
         drop(state);
         self.changed.notify_waiters();
         Ok(RequestLease {
@@ -135,11 +219,21 @@ impl CellLifecycle {
             return Err(AdmissionClosed);
         }
         state.open_websockets += 1;
-        state.last_activity = Instant::now();
+        touch_external(&mut state);
+        let id = state.next_socket_id;
+        state.next_socket_id += 1;
+        state.sockets.insert(
+            id,
+            SocketRecord {
+                opened: Instant::now(),
+                last_edit: None,
+            },
+        );
         drop(state);
         self.changed.notify_waiters();
         Ok(WebSocketLease {
             lifecycle: Arc::clone(self),
+            id,
         })
     }
 
@@ -160,13 +254,13 @@ impl CellLifecycle {
         {
             return Err(AdmissionClosed);
         }
+        // Internal work: it blocks a drain while it runs and never moves the
+        // idle clock, at start or at drop.
         state.background_leases += 1;
-        state.last_activity = Instant::now();
         drop(state);
         self.changed.notify_waiters();
         Ok(BackgroundLease {
             lifecycle: Arc::clone(self),
-            refresh_idle_on_drop: true,
         })
     }
 
@@ -187,7 +281,6 @@ impl CellLifecycle {
         self.changed.notify_waiters();
         Ok(BackgroundLease {
             lifecycle: Arc::clone(self),
-            refresh_idle_on_drop: false,
         })
     }
 
@@ -201,9 +294,8 @@ impl CellLifecycle {
         {
             return Err(AdmissionClosed);
         }
-        if state.background_jobs.insert(job_id.to_string()) {
-            state.last_activity = Instant::now();
-        }
+        // A durable job is internal work: it blocks a drain, never moves the clock.
+        state.background_jobs.insert(job_id.to_string());
         drop(state);
         self.changed.notify_waiters();
         Ok(())
@@ -211,9 +303,7 @@ impl CellLifecycle {
 
     pub fn job_finished(&self, job_id: &str) {
         let mut state = self.lock();
-        if state.background_jobs.remove(job_id) {
-            state.last_activity = Instant::now();
-        }
+        state.background_jobs.remove(job_id);
         drop(state);
         self.changed.notify_waiters();
     }
@@ -227,7 +317,7 @@ impl CellLifecycle {
             || state.open_websockets != 0
             || !state.background_jobs.is_empty()
             || state.background_leases != 0
-            || now.saturating_duration_since(state.last_activity) < idle_ttl
+            || now.saturating_duration_since(state.last_external_activity) < idle_ttl
         {
             return false;
         }
@@ -262,7 +352,9 @@ impl CellLifecycle {
         {
             return None;
         }
-        Some(idle_ttl.saturating_sub(now.saturating_duration_since(state.last_activity)))
+        Some(idle_ttl.saturating_sub(
+            now.saturating_duration_since(state.last_external_activity),
+        ))
     }
 
     pub async fn wait_until_idle(self: &Arc<Self>, idle_ttl: Duration) {
@@ -317,25 +409,25 @@ impl CellLifecycle {
     fn request_finished(&self) {
         let mut state = self.lock();
         state.in_flight_requests = state.in_flight_requests.saturating_sub(1);
-        state.last_activity = Instant::now();
+        touch_external(&mut state);
         drop(state);
         self.changed.notify_waiters();
     }
 
-    fn websocket_finished(&self) {
+    fn websocket_finished(&self, id: u64) {
         let mut state = self.lock();
         state.open_websockets = state.open_websockets.saturating_sub(1);
-        state.last_activity = Instant::now();
+        // Closing is not activity: the socket's own opening and edits already
+        // moved the clock, and a quiet socket the cell closes must not postpone
+        // the idle exit by a whole period.
+        state.sockets.remove(&id);
         drop(state);
         self.changed.notify_waiters();
     }
 
-    fn background_finished(&self, refresh_idle: bool) {
+    fn background_finished(&self) {
         let mut state = self.lock();
         state.background_leases = state.background_leases.saturating_sub(1);
-        if refresh_idle {
-            state.last_activity = Instant::now();
-        }
         drop(state);
         self.changed.notify_waiters();
     }
@@ -355,24 +447,73 @@ impl Drop for RequestLease {
 #[must_use = "the WebSocket remains active until this lease is dropped"]
 pub struct WebSocketLease {
     lifecycle: Arc<CellLifecycle>,
+    id: u64,
+}
+
+impl WebSocketLease {
+    /// The handle the socket's serving loop uses to report document edits and to
+    /// learn it has been quiet past the idle period.
+    pub fn activity(&self) -> SocketActivity {
+        SocketActivity {
+            lifecycle: Arc::clone(&self.lifecycle),
+            id: self.id,
+        }
+    }
 }
 
 impl Drop for WebSocketLease {
     fn drop(&mut self) {
-        self.lifecycle.websocket_finished();
+        self.lifecycle.websocket_finished(self.id);
     }
+}
+
+/// One socket's view of the idle clock. Only a document edit received from the
+/// peer counts; awareness and protocol traffic never do.
+#[derive(Clone)]
+pub struct SocketActivity {
+    lifecycle: Arc<CellLifecycle>,
+    id: u64,
+}
+
+impl SocketActivity {
+    /// The peer sent a document edit. External activity: moves the idle clock and
+    /// this socket's own quiet timer.
+    pub fn edit_received(&self) {
+        let mut state = self.lifecycle.lock();
+        touch_external(&mut state);
+        if let Some(record) = state.sockets.get_mut(&self.id) {
+            record.last_edit = Some(Instant::now());
+        }
+    }
+
+    /// Resolves when this socket has carried no document edit for the idle period
+    /// (counted from its opening when it never edited). Pends forever when no idle
+    /// time-to-live is set. Cancel-safe: every call recomputes from the state.
+    pub async fn quiet_past_idle_period(&self) {
+        loop {
+            match self.lifecycle.socket_quiet_wait(self.id) {
+                None => return std::future::pending::<()>().await,
+                Some(wait) if wait.is_zero() => return,
+                Some(wait) => tokio::time::sleep(wait).await,
+            }
+        }
+    }
+}
+
+/// The one place the idle clock is written. Callers are the external-activity
+/// paths in this file only.
+fn touch_external(state: &mut LifecycleState) {
+    state.last_external_activity = Instant::now();
 }
 
 #[must_use = "background work remains active until this lease is dropped"]
 pub struct BackgroundLease {
     lifecycle: Arc<CellLifecycle>,
-    refresh_idle_on_drop: bool,
 }
 
 impl Drop for BackgroundLease {
     fn drop(&mut self) {
-        self.lifecycle
-            .background_finished(self.refresh_idle_on_drop);
+        self.lifecycle.background_finished();
     }
 }
 
@@ -498,5 +639,143 @@ mod tests {
             Instant::now() + Duration::from_secs(60),
             Duration::from_secs(30)
         ));
+    }
+
+    const WINDOW: Duration = Duration::from_millis(200);
+    const HALF: Duration = Duration::from_millis(120);
+
+    #[test]
+    fn background_leases_and_jobs_never_move_the_idle_clock() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        std::thread::sleep(HALF);
+        // Each of these used to restart the window when it started or ended.
+        drop(lifecycle.begin_background("projection-flush").unwrap());
+        drop(lifecycle.begin_maintenance("durable-flush").unwrap());
+        lifecycle.job_started("job-1").unwrap();
+        lifecycle.job_finished("job-1");
+        std::thread::sleep(HALF);
+        assert!(
+            lifecycle.try_begin_idle_drain(Instant::now(), WINDOW),
+            "internal work restarted the idle window: {:?}",
+            lifecycle.snapshot()
+        );
+    }
+
+    #[test]
+    fn external_requests_move_the_idle_clock() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        std::thread::sleep(HALF);
+        drop(lifecycle.admit_request().unwrap());
+        std::thread::sleep(HALF);
+        assert!(!lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+        std::thread::sleep(HALF);
+        assert!(lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+    }
+
+    #[test]
+    fn mark_ready_starts_the_window_at_the_end_of_boot() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        let boot = lifecycle.begin_background("headless-bootstrap").unwrap();
+        std::thread::sleep(WINDOW + HALF);
+        lifecycle.mark_ready();
+        drop(boot);
+        assert!(!lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+        std::thread::sleep(WINDOW);
+        assert!(lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+    }
+
+    #[test]
+    fn closing_a_socket_is_not_activity_but_its_edits_are() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        lifecycle.set_idle_ttl(Some(WINDOW));
+        let socket = lifecycle.open_websocket().unwrap();
+        let activity = socket.activity();
+        std::thread::sleep(HALF);
+        activity.edit_received();
+        assert_eq!(lifecycle.snapshot().sockets_with_recent_edits, 1);
+        std::thread::sleep(HALF);
+        // 240 ms after opening, 120 ms after the edit (the edit moved the clock).
+        drop(socket);
+        assert_eq!(lifecycle.snapshot().open_websockets, 0);
+        assert_eq!(lifecycle.snapshot().sockets_with_recent_edits, 0);
+        assert!(!lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+        std::thread::sleep(HALF);
+        // 240 ms after the edit: closing the socket did not restart the window.
+        assert!(lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+    }
+
+    #[test]
+    fn the_snapshot_says_when_the_cell_considers_itself_idle() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        assert!(!lifecycle.snapshot().is_idle(), "no idle TTL: never idle");
+        lifecycle.set_idle_ttl(Some(WINDOW));
+        assert!(!lifecycle.snapshot().is_idle(), "inside the window");
+        std::thread::sleep(WINDOW + HALF);
+        assert!(lifecycle.snapshot().is_idle());
+        let lease = lifecycle.begin_maintenance("flush").unwrap();
+        assert!(!lifecycle.snapshot().is_idle(), "background work in flight");
+        drop(lease);
+        assert!(lifecycle.snapshot().is_idle(), "the lease did not restart it");
+        let request = lifecycle.admit_request().unwrap();
+        assert!(!lifecycle.snapshot().is_idle(), "a request in flight");
+        drop(request);
+        assert!(!lifecycle.snapshot().is_idle(), "the request moved the clock");
+    }
+
+    #[tokio::test]
+    async fn a_socket_quiet_for_the_idle_period_is_reported_and_edits_extend_it() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        lifecycle.set_idle_ttl(Some(WINDOW));
+        let socket = lifecycle.open_websocket().unwrap();
+        let activity = socket.activity();
+        let started = Instant::now();
+        tokio::time::sleep(HALF).await;
+        activity.edit_received();
+        tokio::time::timeout(Duration::from_secs(5), activity.quiet_past_idle_period())
+            .await
+            .expect("a quiet socket resolves");
+        assert!(
+            started.elapsed() >= HALF + WINDOW - Duration::from_millis(20),
+            "the edit did not extend the quiet period: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_socket_never_goes_quiet_without_an_idle_ttl() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        let socket = lifecycle.open_websocket().unwrap();
+        let activity = socket.activity();
+        let quiet = tokio::time::timeout(WINDOW * 3, activity.quiet_past_idle_period()).await;
+        assert!(quiet.is_err(), "with no idle TTL nothing is ever quiet");
+    }
+
+    #[tokio::test]
+    async fn background_churn_does_not_postpone_the_idle_exit() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        let churn = {
+            let lifecycle = Arc::clone(&lifecycle);
+            tokio::spawn(async move {
+                // A retrying loop: a short lease every 40 ms, for as long as the cell lets it.
+                loop {
+                    if let Ok(lease) = lifecycle.begin_background("ledger-fold-retry") {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        drop(lease);
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            })
+        };
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(5), lifecycle.wait_until_idle(WINDOW))
+            .await
+            .expect("the cell idles out despite the churn");
+        churn.abort();
+        assert!(
+            started.elapsed() < WINDOW * 3,
+            "the churn postponed the exit: {:?}",
+            started.elapsed()
+        );
+        assert!(lifecycle.is_draining());
     }
 }

@@ -3410,6 +3410,11 @@ pub(crate) const LEDGER_VERSION_CLOSE: u16 = 4410;
 /// The close code for an update that does not decode; the reason is the decode message.
 pub(crate) const LEDGER_DECODE_CLOSE: u16 = 4400;
 
+/// The close code for a socket that has carried no document edit for the cell's idle period
+/// (awareness and protocol traffic do not count). The reason reads `idle`. A client should not
+/// reconnect on it until the user is active again.
+pub(crate) const SOCKET_IDLE_CLOSE: u16 = 4408;
+
 /// A close frame with `code` and a `reason` cut to the 110 characters a close frame may carry.
 fn close_with(code: u16, reason: &str) -> WsMessage {
     WsMessage::Close(Some(axum::extract::ws::CloseFrame {
@@ -3630,6 +3635,7 @@ pub(crate) async fn serve_convergent<C: Convergent>(
     app: AppHandle,
     graph_id: String,
     access: RoomAccess,
+    activity: crate::cell_lifecycle::SocketActivity,
 ) {
     let connection_id = NEXT_CONVERGENT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let kind = room.kind();
@@ -3677,6 +3683,17 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                     None => std::future::pending::<()>().await,
                 }
             } => break,
+            // A socket with no document edit for the idle period is closed, so an
+            // open tab cannot hold the cell awake. Pends forever with no idle TTL.
+            _ = activity.quiet_past_idle_period() => {
+                log::info!("closing quiet websocket for {graph_id}: no document edit within the idle period");
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(SOCKET_IDLE_CLOSE, "idle")),
+                )
+                .await;
+                break;
+            }
             frame = stream.next() => {
                 let Some(Ok(frame)) = frame else {
                     break;
@@ -3873,8 +3890,14 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                         } else {
                             None
                         };
+                        let carries_edit = !payload_is_empty(kind, &update);
                         match room.apply(&update, connection_id).await {
                             Ok(applied) => {
+                                // A peer's document edit is external activity;
+                                // an empty sync reply is not.
+                                if carries_edit {
+                                    activity.edit_received();
+                                }
                                 // A ledger room ships what it applied on its own timer (the ship
                                 // task `LedgerRoom::apply` arms), so a connection that goes quiet,
                                 // or a server-side append, still reaches every peer.

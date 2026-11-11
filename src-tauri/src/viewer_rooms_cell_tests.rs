@@ -22,15 +22,15 @@ use yrs::{
     XmlFragment, XmlTextPrelim,
 };
 
-const GRAPH: &str = "viewer-rooms-cell-fixture-20261026";
-const OWNER: &str = "user:viewer-rooms-owner-20261026";
+pub(super) const GRAPH: &str = "viewer-rooms-cell-fixture-20261026";
+pub(super) const OWNER: &str = "user:viewer-rooms-owner-20261026";
 const EDITOR: &str = "user:viewer-rooms-editor-20261026";
 const VIEWER: &str = "user:viewer-rooms-viewer-20261026";
 const SECRET: &[u8] = b"viewer-rooms-cell-test-secret-at-least-32-bytes";
 const TOKEN: &str = "viewer-rooms-cell-disposable-token";
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 const FOLDER: &str = "shelf";
-const DOC: &str = "the-guide";
+pub(super) const DOC: &str = "the-guide";
 
 /// A gateway lease for `sub` as `role` ("viewer", "editor" or "owner") on the
 /// owner's graph.
@@ -53,7 +53,7 @@ fn lease(sub: &str, role: &str) -> String {
     )
 }
 
-fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
+pub(super) fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
     let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
@@ -107,7 +107,7 @@ fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
 }
 
 /// Run `test` in a fresh profile (the profile directory is process-global).
-fn with_cell(name: &str, test: impl FnOnce(&std::path::Path)) {
+pub(super) fn with_cell(name: &str, test: impl FnOnce(&std::path::Path)) {
     let _serial = crate::tauri_runtime::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -130,12 +130,12 @@ fn with_cell(name: &str, test: impl FnOnce(&std::path::Path)) {
     }
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     crate::app_runtime::async_runtime::block_on(future)
 }
 
 /// The owner's graph, before any request reaches the cell.
-fn create_fixture_graph() {
+pub(super) fn create_fixture_graph() {
     let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     crate::graph_service::create_graph_service(
         &app,
@@ -199,7 +199,7 @@ async fn tool(state: &Arc<LoopbackState>, who: (&str, &str), name: &str, argumen
 }
 
 /// The owner's folder `shelf`, and in it the document `the-guide`.
-async fn fill(state: &Arc<LoopbackState>) {
+pub(super) async fn fill(state: &Arc<LoopbackState>) {
     let owner = (OWNER, "owner");
     tool(
         state,
@@ -226,7 +226,7 @@ async fn fill(state: &Arc<LoopbackState>) {
 }
 
 /// Serve the real router on a loopback port; the WebSocket base URL.
-async fn serve(state: &Arc<LoopbackState>) -> String {
+pub(super) async fn serve(state: &Arc<LoopbackState>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = crate::loopback_router::loopback_router(state.clone());
@@ -240,11 +240,15 @@ async fn serve(state: &Arc<LoopbackState>) -> String {
     format!("ws://{address}")
 }
 
-type Socket =
+pub(super) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Open a room as the gateway opens it: the master token and `who`'s lease.
-async fn connect(base: &str, path: &str, (sub, role): (&str, &str)) -> Result<Socket, String> {
+pub(super) async fn connect(
+    base: &str,
+    path: &str,
+    (sub, role): (&str, &str),
+) -> Result<Socket, String> {
     let mut request = format!("{base}{path}")
         .into_client_request()
         .map_err(|error| error.to_string())?;
@@ -258,7 +262,7 @@ async fn connect(base: &str, path: &str, (sub, role): (&str, &str)) -> Result<So
 }
 
 /// Sync `doc` with the room: send our state vector, apply what comes back.
-async fn sync(socket: &mut Socket, doc: &Doc) {
+pub(super) async fn sync(socket: &mut Socket, doc: &Doc) {
     let step1 = YMessage::Sync(SyncMessage::SyncStep1(doc.transact().state_vector())).encode_v1();
     socket.send(Ws::Binary(step1.into())).await.unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -299,7 +303,7 @@ async fn send_change(socket: &mut Socket, doc: &Doc, change: impl FnOnce(&Doc)) 
     None
 }
 
-fn paragraph(doc: &Doc, text: &str) {
+pub(super) fn paragraph(doc: &Doc, text: &str) {
     let fragment = doc.get_or_insert_xml_fragment("content");
     let mut txn = doc.transact_mut();
     let element = fragment.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
@@ -468,7 +472,7 @@ fn tab(human: &str, epoch: u64) -> Value {
     })
 }
 
-async fn send_awareness(socket: &mut Socket, client: u64, clock: u32, state: Value) {
+pub(super) async fn send_awareness(socket: &mut Socket, client: u64, clock: u32, state: Value) {
     let mut clients = std::collections::HashMap::new();
     clients.insert(
         yrs::block::ClientID::new(client),

@@ -117,7 +117,11 @@ pub(crate) fn setup_core(handle: &AppHandle) -> Result<RuntimeMode, Box<dyn Erro
                 let result = drain_recovered_then_start_cell_services(bootstrap_handle).await;
                 readiness.complete(result);
                 // Start the idle window only after recovered work has drained
-                // and the API + scheduler have actually been exposed.
+                // and the API + scheduler have actually been exposed. Boot work
+                // never moves the idle clock, so the grace period of a freshly
+                // booted cell starts here, once, explicitly (before the lease
+                // drops, so a drain cannot see the boot-old clock).
+                lifecycle.mark_ready();
                 drop(bootstrap_lease);
             });
         }
