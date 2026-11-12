@@ -155,7 +155,10 @@ fn a_newer_frame_version_is_refused_by_the_codec() {
 #[test]
 fn a_frame_that_is_not_a_journal_record_is_refused() {
     let bytes = framed(header("journal.remove", BTreeMap::new(), b""), b"");
-    assert_eq!(decode_record(&bytes).unwrap_err(), RecordError::MissingVersion);
+    assert_eq!(
+        decode_record(&bytes).unwrap_err(),
+        RecordError::MissingVersion
+    );
 }
 
 #[test]
@@ -171,7 +174,13 @@ fn an_unknown_kind_is_refused() {
 
 #[test]
 fn a_path_that_leaves_the_profile_is_refused() {
-    for path in ["../outside", "/etc/passwd", "", "./graphs", "graphs/../../x"] {
+    for path in [
+        "../outside",
+        "/etc/passwd",
+        "",
+        "./graphs",
+        "graphs/../../x",
+    ] {
         let mut extra = BTreeMap::new();
         extra.insert("jv".to_string(), json!(RECORD_VERSION));
         extra.insert("path".to_string(), json!(path));
@@ -200,7 +209,11 @@ fn a_torn_record_is_short() {
 
 #[test]
 fn a_batch_must_be_dense_from_first_to_last() {
-    let records = vec![Record::remove("a"), Record::remove("b"), Record::remove("c")];
+    let records = vec![
+        Record::remove("a"),
+        Record::remove("b"),
+        Record::remove("c"),
+    ];
     let bytes = encode_records(&origin(), 5, 1, &records).unwrap();
     assert!(decode_batch(5, 7, &bytes).is_ok());
     assert_eq!(
@@ -240,5 +253,8 @@ fn a_large_put_becomes_parts_that_rebuild_the_file() {
         }
     }
     assert_eq!(rebuilt, bytes);
-    assert_eq!(Record::put_with_part_size("small".into(), &bytes, 10).len(), 1);
+    assert_eq!(
+        Record::put_with_part_size("small".into(), &bytes, 10).len(),
+        1
+    );
 }

@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use garden_ledger::OriginId;
 use yrs::updates::decoder::Decode;
-use yrs::{Doc, GetString, ReadTxn, Transact, Update, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+use yrs::{
+    Doc, GetString, ReadTxn, Transact, Update, XmlElementPrelim, XmlFragment, XmlTextPrelim,
+};
 
 use super::super::file_sink::{FileSink, FileSinkOptions, SINK_FILE};
 use super::super::record::{encode_records, FileOp, Record};
@@ -73,10 +75,11 @@ fn recorded_journal(name: &str) -> (PathBuf, Vec<(u64, Record<'static>)>) {
             _ => {
                 // A rename, as the write path journals one: the new name's bytes, then
                 // the old name removed, in one call.
-                let mut records: Vec<Record<'static>> = Record::put(format!("moved{step}.txt"), b"moved")
-                    .into_iter()
-                    .map(Record::into_owned)
-                    .collect();
+                let mut records: Vec<Record<'static>> =
+                    Record::put(format!("moved{step}.txt"), b"moved")
+                        .into_iter()
+                        .map(Record::into_owned)
+                        .collect();
                 records.push(Record::remove(format!("f{}.txt", step % 7)).into_owned());
                 records
             }
@@ -139,7 +142,12 @@ fn replay_after_a_kill_at_every_batch_boundary_and_inside_every_batch_is_the_pre
     let mut previous = 0usize;
     for (_, end) in &extents {
         let end = *end as usize;
-        cuts.extend([end.saturating_sub(1), end, (end + 1).min(len), (previous + end) / 2]);
+        cuts.extend([
+            end.saturating_sub(1),
+            end,
+            (end + 1).min(len),
+            (previous + end) / 2,
+        ]);
         previous = end;
     }
     cuts.extend((0..len).step_by(97));
@@ -199,7 +207,13 @@ fn an_interrupted_replay_run_again_gives_the_same_profile() {
     let (dir, records) = recorded_journal("replay-restart");
     let sink = FileSink::open_with(&dir, scratch()).unwrap();
     let reference = temp_dir("replay-reference");
-    replay(&sink, JournalSeq(0), &Appliers::for_profile(&reference), PAGE).unwrap();
+    replay(
+        &sink,
+        JournalSeq(0),
+        &Appliers::for_profile(&reference),
+        PAGE,
+    )
+    .unwrap();
     let expected = tree(&reference);
     assert_eq!(expected, model_of(&records));
     let file_records = records
@@ -224,7 +238,11 @@ fn an_interrupted_replay_run_again_gives_the_same_profile() {
                 Err(ReplayError::Apply { .. })
             ));
             replay(&sink, JournalSeq(0), &Appliers::for_profile(&root), PAGE).unwrap();
-            assert_eq!(tree(&root), expected, "died at call {fail_at}, after effect {after_effect}");
+            assert_eq!(
+                tree(&root),
+                expected,
+                "died at call {fail_at}, after effect {after_effect}"
+            );
             let _ = fs::remove_dir_all(&root);
         }
     }
@@ -249,7 +267,13 @@ fn replay_from_an_under_claiming_watermark_is_harmless() {
                     files.apply_file(op).unwrap();
                 }
             }
-            replay(&sink, JournalSeq(claimed), &Appliers::for_profile(&root), PAGE).unwrap();
+            replay(
+                &sink,
+                JournalSeq(claimed),
+                &Appliers::for_profile(&root),
+                PAGE,
+            )
+            .unwrap();
             assert_eq!(tree(&root), full, "held {held}, claimed {claimed}");
             let _ = fs::remove_dir_all(&root);
         }
@@ -272,10 +296,23 @@ fn replay_refuses_to_cross_an_ingest_barrier() {
     let dir = temp_dir("replay-ingest");
     let sink = open_sink(&dir);
     let fence = Fence::new(0, "holder");
-    sink.append(&fence, &hand_batch(1, &[Record::remove("a"), Record::IngestBarrier { store: None, ingest_epoch: Some(1) }]))
-        .unwrap();
+    sink.append(
+        &fence,
+        &hand_batch(
+            1,
+            &[
+                Record::remove("a"),
+                Record::IngestBarrier {
+                    store: None,
+                    ingest_epoch: Some(1),
+                },
+            ],
+        ),
+    )
+    .unwrap();
     // A sink that took a batch after the barrier with no checkpoint between.
-    sink.append(&fence, &hand_batch(3, &[Record::remove("b")])).unwrap();
+    sink.append(&fence, &hand_batch(3, &[Record::remove("b")]))
+        .unwrap();
     let root = temp_dir("replay-ingest-root");
     assert_eq!(
         replay(&*sink, JournalSeq(0), &Appliers::for_profile(&root), PAGE),
@@ -286,13 +323,31 @@ fn replay_refuses_to_cross_an_ingest_barrier() {
     let dir2 = temp_dir("replay-ingest-end");
     let sink2 = open_sink(&dir2);
     sink2
-        .append(&fence, &hand_batch(1, &[Record::remove("a"), Record::IngestBarrier { store: None, ingest_epoch: None }]))
+        .append(
+            &fence,
+            &hand_batch(
+                1,
+                &[
+                    Record::remove("a"),
+                    Record::IngestBarrier {
+                        store: None,
+                        ingest_epoch: None,
+                    },
+                ],
+            ),
+        )
         .unwrap();
     let report = replay(&*sink2, JournalSeq(0), &Appliers::for_profile(&root), PAGE).unwrap();
     assert_eq!(report.applied_through, JournalSeq(2));
     // A covering checkpoint marker lets later records through.
     sink2
-        .append(&fence, &hand_batch(3, &[Record::Checkpoint { watermark: 2 }, Record::remove("c")]))
+        .append(
+            &fence,
+            &hand_batch(
+                3,
+                &[Record::Checkpoint { watermark: 2 }, Record::remove("c")],
+            ),
+        )
         .unwrap();
     let report = replay(&*sink2, JournalSeq(0), &Appliers::for_profile(&root), PAGE).unwrap();
     assert_eq!(report.applied_through, JournalSeq(4));
@@ -306,8 +361,13 @@ fn replay_refuses_a_checkpoint_older_than_the_truncation() {
     let dir = temp_dir("replay-truncated");
     let sink = open_sink(&dir);
     let fence = Fence::new(0, "holder");
-    sink.append(&fence, &hand_batch(1, &[Record::remove("a"), Record::remove("b")])).unwrap();
-    sink.append(&fence, &hand_batch(3, &[Record::remove("c")])).unwrap();
+    sink.append(
+        &fence,
+        &hand_batch(1, &[Record::remove("a"), Record::remove("b")]),
+    )
+    .unwrap();
+    sink.append(&fence, &hand_batch(3, &[Record::remove("c")]))
+        .unwrap();
     sink.truncate(&fence, JournalSeq(2)).unwrap();
     let root = temp_dir("replay-truncated-root");
     assert_eq!(
@@ -326,8 +386,11 @@ fn replay_without_an_applier_for_a_kind_stops() {
     let sink = open_sink(&dir);
     let fence = Fence::new(0, "holder");
     let frames = vec![1u8; 8];
-    sink.append(&fence, &hand_batch(1, &[Record::ledger("graphs/g/ledger/v", "cell-a", &frames)]))
-        .unwrap();
+    sink.append(
+        &fence,
+        &hand_batch(1, &[Record::ledger("graphs/g/ledger/v", "cell-a", &frames)]),
+    )
+    .unwrap();
     let root = temp_dir("replay-applier-root");
     assert!(matches!(
         replay(&*sink, JournalSeq(0), &Appliers::for_profile(&root), PAGE),
@@ -372,9 +435,13 @@ fn ydoc_deltas_replay_into_the_rooms_sidecar() {
     let replayed = Doc::new();
     {
         let mut txn = replayed.transact_mut();
-        txn.apply_update(Update::decode_v1(&bytes).unwrap()).unwrap();
+        txn.apply_update(Update::decode_v1(&bytes).unwrap())
+            .unwrap();
     }
-    assert_eq!(replayed.transact().state_vector(), doc.transact().state_vector());
+    assert_eq!(
+        replayed.transact().state_vector(),
+        doc.transact().state_vector()
+    );
     assert_eq!(doc_text(&replayed), doc_text(&doc));
     assert!(doc_text(&replayed).contains("three"));
 

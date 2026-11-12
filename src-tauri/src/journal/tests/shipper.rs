@@ -10,7 +10,8 @@ use super::super::record::Record;
 use super::super::sink::{AppendOutcome, SinkError};
 use super::super::{Admission, JournalConfig, JournalError, WaitOutcome};
 use super::{
-    all_batches, all_records, fast_config, open_sink, resolve_within, start, temp_dir, wait_until, FaultySink,
+    all_batches, all_records, fast_config, open_sink, resolve_within, start, temp_dir, wait_until,
+    FaultySink,
 };
 use crate::durable_plane::{DurableAck, JournalSeq};
 
@@ -48,21 +49,36 @@ fn concurrent_writers_get_one_dense_order_that_keeps_each_writers_own_order() {
     for (writer, handle) in handles.into_iter().enumerate() {
         let seqs = handle.join().unwrap();
         // Each writer's own records are in its program order.
-        assert!(seqs.windows(2).all(|pair| pair[0].0 < pair[1].0), "writer {writer}");
+        assert!(
+            seqs.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "writer {writer}"
+        );
         for (seq, index) in seqs {
-            assert!(issued.insert(seq, (writer, index)).is_none(), "seq {seq} issued twice");
+            assert!(
+                issued.insert(seq, (writer, index)).is_none(),
+                "seq {seq} issued twice"
+            );
         }
     }
     let total = (writers * per_writer) as u64;
     // One dense sequence: 1..=total, no gap, no repeat.
-    assert_eq!(issued.keys().copied().collect::<Vec<_>>(), (1..=total).collect::<Vec<_>>());
+    assert_eq!(
+        issued.keys().copied().collect::<Vec<_>>(),
+        (1..=total).collect::<Vec<_>>()
+    );
     journal.seal_and_ship(Duration::from_secs(20)).unwrap();
     // The sink holds every record at the sequence it was issued, with its writer's bytes.
     let records = all_records(&*sink, 0);
     assert_eq!(records.len() as u64, total);
     for (seq, record) in records {
         let (writer, index) = issued[&seq];
-        assert_eq!(record, put(&format!("w{writer}/f{index}"), format!("{writer}:{index}").as_bytes())[0]);
+        assert_eq!(
+            record,
+            put(
+                &format!("w{writer}/f{index}"),
+                format!("{writer}:{index}").as_bytes()
+            )[0]
+        );
     }
     // Batches are contiguous and each is a whole number of calls.
     let batches = all_batches(&*sink, 0);
@@ -89,7 +105,10 @@ fn a_lone_frame_ships_after_the_frame_delay_and_not_before() {
     let started = Instant::now();
     let update = vec![1u8; 40];
     let seq = journal
-        .append(&[Record::ydoc("graphs/g/ydocs/documents/d/update-v1.bin", &update)])
+        .append(&[Record::ydoc(
+            "graphs/g/ydocs/documents/d/update-v1.bin",
+            &update,
+        )])
         .unwrap();
     // Nobody waits (a typing frame): watch without asking, which would start the 2 ms clock.
     assert!(wait_until(Duration::from_secs(5), || journal.durable_seq() >= seq));
@@ -116,8 +135,15 @@ fn a_waiter_seals_the_open_batch_within_milliseconds() {
     let first = journal.append(&put("a.json", b"1")).unwrap();
     let second = journal.append(&put("b.json", b"2")).unwrap();
     let started = Instant::now();
-    assert_eq!(journal.wait_durable(second, Duration::from_secs(10)), WaitOutcome::Durable);
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(
+        journal.wait_durable(second, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     // Both records rode the one batch the waiter sealed.
     let batches = all_batches(&*sink, 0);
     assert_eq!(batches.len(), 1);
@@ -147,13 +173,25 @@ fn a_full_batch_seals_and_ships_without_any_waiter() {
         last = journal.append(&put(&format!("f{index}"), &body)).unwrap();
     }
     // Without a waiter and with a 60 s frame delay, only the size cut can have shipped.
-    assert!(wait_until(Duration::from_secs(5), || journal.durable_seq().0 >= 3));
+    assert!(wait_until(Duration::from_secs(5), || journal
+        .durable_seq()
+        .0
+        >= 3));
     let batches = all_batches(&*sink, 0);
     assert!(!batches.is_empty());
-    let record_len = batches[0].bytes.len() / (batches[0].last_seq.0 - batches[0].first_seq.0 + 1) as usize;
+    let record_len =
+        batches[0].bytes.len() / (batches[0].last_seq.0 - batches[0].first_seq.0 + 1) as usize;
     for batch in &batches {
-        assert!(batch.bytes.len() >= max_batch_bytes, "a size cut below the size: {}", batch.bytes.len());
-        assert!(batch.bytes.len() < max_batch_bytes + 2 * record_len, "{}", batch.bytes.len());
+        assert!(
+            batch.bytes.len() >= max_batch_bytes,
+            "a size cut below the size: {}",
+            batch.bytes.len()
+        );
+        assert!(
+            batch.bytes.len() < max_batch_bytes + 2 * record_len,
+            "{}",
+            batch.bytes.len()
+        );
     }
     // The tail below the size waits for its timer, which is a minute away.
     assert!(journal.durable_seq() < last);
@@ -177,7 +215,9 @@ fn one_call_never_splits_across_batches() {
     );
     journal.append(&put("before", b"small")).unwrap();
     let body = vec![b'y'; 600];
-    let records: Vec<Record<'_>> = (0..5).map(|index| Record::put(format!("call/{index}"), &body).remove(0)).collect();
+    let records: Vec<Record<'_>> = (0..5)
+        .map(|index| Record::put(format!("call/{index}"), &body).remove(0))
+        .collect();
     let last = journal.append(&records).unwrap();
     let first = JournalSeq(last.0 - 4);
     journal.append(&put("after", b"small")).unwrap();
@@ -187,7 +227,12 @@ fn one_call_never_splits_across_batches() {
         .iter()
         .filter(|batch| batch.first_seq <= last && batch.last_seq >= first)
         .collect();
-    assert_eq!(holding.len(), 1, "the call's records span {} batches", holding.len());
+    assert_eq!(
+        holding.len(),
+        1,
+        "the call's records span {} batches",
+        holding.len()
+    );
     assert!(holding[0].first_seq <= first && holding[0].last_seq >= last);
     journal.shutdown();
     let _ = fs::remove_dir_all(&dir);
@@ -212,18 +257,39 @@ fn one_request_in_flight_and_what_arrives_meanwhile_rides_the_next_batch() {
         seqs.push(seq);
     }
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(sink.attempts(), 1, "a second request went out while the first was in flight");
+    assert_eq!(
+        sink.attempts(),
+        1,
+        "a second request went out while the first was in flight"
+    );
     assert!(resolve_within(&mut first_wait, Duration::from_millis(50)).is_none());
     sink.stall(false);
-    assert_eq!(resolve_within(&mut first_wait, Duration::from_secs(10)), Some(DurableAck::Committed));
+    assert_eq!(
+        resolve_within(&mut first_wait, Duration::from_secs(10)),
+        Some(DurableAck::Committed)
+    );
     for mut wait in waits {
-        assert_eq!(resolve_within(&mut wait, Duration::from_secs(10)), Some(DurableAck::Committed));
+        assert_eq!(
+            resolve_within(&mut wait, Duration::from_secs(10)),
+            Some(DurableAck::Committed)
+        );
     }
     assert_eq!(sink.max_in_flight(), 1);
     // Group commit: the ten records that arrived during the first request are one batch.
     let batches = all_batches(&*file_sink, 0);
-    assert_eq!(batches.len(), 2, "{:?}", batches.iter().map(|b| (b.first_seq, b.last_seq)).collect::<Vec<_>>());
-    assert_eq!((batches[1].first_seq, batches[1].last_seq), (seqs[0], seqs[9]));
+    assert_eq!(
+        batches.len(),
+        2,
+        "{:?}",
+        batches
+            .iter()
+            .map(|b| (b.first_seq, b.last_seq))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        (batches[1].first_seq, batches[1].last_seq),
+        (seqs[0], seqs[9])
+    );
     journal.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -241,7 +307,10 @@ fn durable_resolves_only_after_the_sink_has_committed() {
     assert_eq!(file_sink.head(), JournalSeq(0));
     assert!(journal.durable_seq() < seq);
     sink.stall(false);
-    assert_eq!(resolve_within(&mut wait, Duration::from_secs(10)), Some(DurableAck::Committed));
+    assert_eq!(
+        resolve_within(&mut wait, Duration::from_secs(10)),
+        Some(DurableAck::Committed)
+    );
     // At the moment it resolved, the sink already held the batch.
     assert!(file_sink.head() >= seq);
     journal.shutdown();
@@ -256,7 +325,10 @@ fn durable_survives_a_sink_that_fails_and_then_recovers() {
     let journal = start(sink.clone(), 0, fast_config());
     sink.fail_next(4);
     let seq = journal.append(&put("doc.json", b"{\"edit\":2}")).unwrap();
-    assert_eq!(journal.wait_durable(seq, Duration::from_secs(10)), WaitOutcome::Durable);
+    assert_eq!(
+        journal.wait_durable(seq, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
     assert!(sink.attempts() >= 5, "{} attempts", sink.attempts());
     assert_eq!(all_batches(&*file_sink, 0).len(), 1);
     assert_eq!(journal.status().last_error, None);
@@ -272,7 +344,10 @@ fn a_lost_reply_is_answered_by_the_retry_and_never_stored_twice() {
     let journal = start(sink.clone(), 0, fast_config());
     sink.lose_next_reply(1);
     let seq = journal.append(&put("doc.json", b"{\"edit\":3}")).unwrap();
-    assert_eq!(journal.wait_durable(seq, Duration::from_secs(10)), WaitOutcome::Durable);
+    assert_eq!(
+        journal.wait_durable(seq, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
     assert_eq!(
         sink.outcomes(),
         vec![Ok(AppendOutcome::Committed), Ok(AppendOutcome::Duplicate)]
@@ -289,7 +364,10 @@ fn an_epoch_mismatch_is_terminal() {
     file_sink.claim_epoch(1).unwrap();
     let journal = start(file_sink.clone(), 1, fast_config());
     let before = journal.append(&put("before.json", b"1")).unwrap();
-    assert_eq!(journal.wait_durable(before, Duration::from_secs(10)), WaitOutcome::Durable);
+    assert_eq!(
+        journal.wait_durable(before, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
     // The authority starts a successor while this process still runs (the 08-21 shape).
     file_sink.claim_epoch(2).unwrap();
     let after = journal.append(&put("after.json", b"2")).unwrap();
@@ -298,8 +376,14 @@ fn an_epoch_mismatch_is_terminal() {
         other => panic!("expected a terminal failure, got {other:?}"),
     }
     assert!(journal.status().failure.is_some());
-    assert!(matches!(journal.append(&put("later.json", b"3")), Err(JournalError::Failed(_))));
-    assert!(matches!(journal.seal_and_ship(Duration::from_secs(1)), Err(JournalError::Failed(_))));
+    assert!(matches!(
+        journal.append(&put("later.json", b"3")),
+        Err(JournalError::Failed(_))
+    ));
+    assert!(matches!(
+        journal.seal_and_ship(Duration::from_secs(1)),
+        Err(JournalError::Failed(_))
+    ));
     assert!(matches!(journal.admission(), Admission::Failed(_)));
     assert!(matches!(
         resolve_within(journal.durable(after), Duration::from_secs(1)),
@@ -335,12 +419,19 @@ fn the_lag_bound_fires_and_clears() {
     sink.stall(true);
     let started = Instant::now();
     let seq = journal.append(&put("typing.bin", b"keystrokes")).unwrap();
-    assert!(wait_until(Duration::from_secs(5), || status.borrow_and_update().lagging));
+    assert!(wait_until(Duration::from_secs(5), || status
+        .borrow_and_update()
+        .lagging));
     assert!(started.elapsed() >= lag_bound, "{:?}", started.elapsed());
     assert!(matches!(journal.admission(), Admission::Lagging { .. }));
     sink.stall(false);
-    assert_eq!(journal.wait_durable(seq, Duration::from_secs(10)), WaitOutcome::Durable);
-    assert!(wait_until(Duration::from_secs(5), || !journal.status().lagging));
+    assert_eq!(
+        journal.wait_durable(seq, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
+    assert!(wait_until(Duration::from_secs(5), || !journal
+        .status()
+        .lagging));
     assert_eq!(journal.admission(), Admission::Open);
     journal.shutdown();
     let _ = fs::remove_dir_all(&dir);
@@ -387,18 +478,33 @@ fn pilot_lost_edit_a_write_is_never_reported_durable_while_the_sink_is_unreachab
         },
     );
     sink.set_unreachable(true);
-    let seq = journal.append(&put("graphs/g/documents/d/document.json", b"{\"edit\":\"lost?\"}")).unwrap();
+    let seq = journal
+        .append(&put(
+            "graphs/g/documents/d/document.json",
+            b"{\"edit\":\"lost?\"}",
+        ))
+        .unwrap();
     let mut wait = journal.durable(seq);
     assert!(resolve_within(&mut wait, Duration::from_millis(1500)).is_none());
-    assert_eq!(journal.wait_durable(seq, Duration::from_millis(200)), WaitOutcome::TimedOut);
+    assert_eq!(
+        journal.wait_durable(seq, Duration::from_millis(200)),
+        WaitOutcome::TimedOut
+    );
     assert!(journal.durable_seq() < seq);
     assert!(journal.status().lagging);
     assert!(journal.status().last_error.is_some());
     assert!(matches!(journal.admission(), Admission::Lagging { .. }));
     assert_eq!(file_sink.head(), JournalSeq(0));
-    assert!(sink.attempts() > 3, "the shipper kept retrying: {}", sink.attempts());
+    assert!(
+        sink.attempts() > 3,
+        "the shipper kept retrying: {}",
+        sink.attempts()
+    );
     sink.set_unreachable(false);
-    assert_eq!(resolve_within(&mut wait, Duration::from_secs(10)), Some(DurableAck::Committed));
+    assert_eq!(
+        resolve_within(&mut wait, Duration::from_secs(10)),
+        Some(DurableAck::Committed)
+    );
     assert!(file_sink.head() >= seq);
     journal.shutdown();
     let _ = fs::remove_dir_all(&dir);
@@ -416,9 +522,15 @@ fn a_record_that_cannot_be_encoded_becomes_a_barrier_not_a_hole() {
         .append(&[Record::write_at("log.jsonl", u64::MAX, &bytes)])
         .unwrap();
     assert_eq!(journal.status().barrier, Some(bad.0));
-    assert_eq!(journal.wait_durable(ok, Duration::from_secs(10)), WaitOutcome::Durable);
+    assert_eq!(
+        journal.wait_durable(ok, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
     let after = journal.append(&put("after.json", b"2")).unwrap();
-    assert_eq!(journal.wait_durable(after, Duration::from_millis(300)), WaitOutcome::TimedOut);
+    assert_eq!(
+        journal.wait_durable(after, Duration::from_millis(300)),
+        WaitOutcome::TimedOut
+    );
     let records = all_records(&*file_sink, 0);
     assert!(matches!(records.last(), Some((seq, Record::IngestBarrier { .. })) if *seq == bad.0));
     journal.shutdown();

@@ -230,7 +230,12 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
         }
         let mode = match &header.mode {
             Mode::Other(name) => name.as_str(),
-            known => return Err(corrupt(position, format!("unexpected mode {}", known.as_str()))),
+            known => {
+                return Err(corrupt(
+                    position,
+                    format!("unexpected mode {}", known.as_str()),
+                ))
+            }
         };
         match mode {
             MODE_EPOCH => {
@@ -268,7 +273,10 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
                 if chunk_count != chunks.len() {
                     return Err(corrupt(
                         position,
-                        format!("batch names {chunk_count} chunks, {} precede it", chunks.len()),
+                        format!(
+                            "batch names {chunk_count} chunks, {} precede it",
+                            chunks.len()
+                        ),
                     ));
                 }
                 let digest = if chunk_count == 0 {
@@ -281,7 +289,10 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
                     format!("{:x}", hasher.finalize())
                 };
                 if digest != sha256 {
-                    return Err(corrupt(position, format!("batch {first}..={last} fails its sha256")));
+                    return Err(corrupt(
+                        position,
+                        format!("batch {first}..={last} fails its sha256"),
+                    ));
                 }
                 let expected = head.max(floor) + 1;
                 if last < first || first != expected {
@@ -293,9 +304,15 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
                 let segments: Vec<(u64, u64)> = if chunk_count == 0 {
                     vec![(position as u64, frame_len as u64)]
                 } else {
-                    chunks.iter().map(|(offset, len, _)| (*offset, *len)).collect()
+                    chunks
+                        .iter()
+                        .map(|(offset, len, _)| (*offset, *len))
+                        .collect()
                 };
-                let start = segments.first().map(|(offset, _)| *offset).unwrap_or(position as u64);
+                let start = segments
+                    .first()
+                    .map(|(offset, _)| *offset)
+                    .unwrap_or(position as u64);
                 chunks.clear();
                 entries.push(Entry {
                     first_seq: first,
@@ -339,7 +356,8 @@ impl FileSink {
     }
 
     pub(crate) fn open_with(dir: &Path, options: FileSinkOptions) -> Result<FileSink, SinkError> {
-        fs::create_dir_all(dir).map_err(|error| io_error(format!("create {}", dir.display()), error))?;
+        fs::create_dir_all(dir)
+            .map_err(|error| io_error(format!("create {}", dir.display()), error))?;
         let path = dir.join(SINK_FILE);
         let file = OpenOptions::new()
             .read(true)
@@ -382,7 +400,9 @@ impl FileSink {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The sink's file.
@@ -430,7 +450,13 @@ impl FileSink {
                 detail: format!("epoch {epoch} is not above {}", state.epoch),
             });
         }
-        let frame = sink_frame(MODE_EPOCH, 0, wall_ms(), &[("epoch", Value::from(epoch))], &[])?;
+        let frame = sink_frame(
+            MODE_EPOCH,
+            0,
+            wall_ms(),
+            &[("epoch", Value::from(epoch))],
+            &[],
+        )?;
         self.write_frames(&mut state, &frame)?;
         state.epoch = epoch;
         Ok(())
@@ -448,7 +474,10 @@ impl FileSink {
         });
         if let Err(error) = written {
             let _ = state.file.set_len(start);
-            return Err(io_error(format!("append to {}", self.path.display()), error));
+            return Err(io_error(
+                format!("append to {}", self.path.display()),
+                error,
+            ));
         }
         state.len = start + bytes.len() as u64;
         Ok(())
@@ -475,7 +504,10 @@ impl FileSink {
                 .map_err(|error| io_error(format!("read {}", self.path.display()), error))?;
             let decoded = frame::decode(&raw).map_err(|error| corrupt(*offset as usize, error))?;
             if decoded.state != PayloadState::Intact {
-                return Err(corrupt(*offset as usize, format!("payload is {:?}", decoded.state)));
+                return Err(corrupt(
+                    *offset as usize,
+                    format!("payload is {:?}", decoded.state),
+                ));
             }
             bytes.extend_from_slice(&decoded.payload);
         }
@@ -533,7 +565,8 @@ impl FileSink {
             sync_dir(&self.dir)?;
             OpenOptions::new().read(true).append(true).open(&self.path)
         };
-        let file = rewrite().map_err(|error| io_error(format!("compact {}", self.path.display()), error))?;
+        let file = rewrite()
+            .map_err(|error| io_error(format!("compact {}", self.path.display()), error))?;
         state.file = file;
         state.len = out.len() as u64;
         state.entries = entries;
@@ -548,7 +581,9 @@ impl JournalSink for FileSink {
         Self::check_fence(&state, fence)?;
         let (first, last) = (batch.first_seq.0, batch.last_seq.0);
         if last < first || first == 0 {
-            return Err(SinkError::Conflict(format!("batch {first}..={last} is empty")));
+            return Err(SinkError::Conflict(format!(
+                "batch {first}..={last} is empty"
+            )));
         }
         if last <= state.floor {
             return Ok(AppendOutcome::Covered);
@@ -581,7 +616,10 @@ impl JournalSink for FileSink {
                     MODE_CHUNK,
                     first,
                     batch.sealed_ms,
-                    &[("first_seq", Value::from(first)), ("index", Value::from(index as u64))],
+                    &[
+                        ("first_seq", Value::from(first)),
+                        ("index", Value::from(index as u64)),
+                    ],
                     chunk,
                 )?;
                 segments.push((start + out.len() as u64, frame.len() as u64));
@@ -629,7 +667,11 @@ impl JournalSink for FileSink {
         let mut batches = Vec::new();
         let mut total = 0usize;
         let mut more = false;
-        for entry in state.entries.iter().filter(|entry| entry.last_seq > after.0) {
+        for entry in state
+            .entries
+            .iter()
+            .filter(|entry| entry.last_seq > after.0)
+        {
             if !batches.is_empty() && total >= max_bytes {
                 more = true;
                 break;
@@ -683,7 +725,10 @@ impl JournalSink for FileSink {
             // The floor frame above is the commit point; a failed rewrite leaves the old
             // file, which says the same thing.
             if let Err(error) = self.compact(&mut state) {
-                log::warn!("journal sink {}: compaction failed: {error}", self.path.display());
+                log::warn!(
+                    "journal sink {}: compaction failed: {error}",
+                    self.path.display()
+                );
             }
         }
         Ok(())

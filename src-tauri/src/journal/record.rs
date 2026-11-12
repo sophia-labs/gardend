@@ -271,7 +271,11 @@ impl<'a> Record<'a> {
     }
 
     /// Bytes written at `offset` (an append).
-    pub(crate) fn write_at(path: impl Into<Cow<'a, str>>, offset: u64, bytes: &'a [u8]) -> Record<'a> {
+    pub(crate) fn write_at(
+        path: impl Into<Cow<'a, str>>,
+        offset: u64,
+        bytes: &'a [u8],
+    ) -> Record<'a> {
         Record::File(FileOp::WriteAt {
             path: path.into(),
             offset,
@@ -522,9 +526,14 @@ impl<'r> Prepared<'r> {
     }
 
     /// The record's frame at `seq`.
-    pub(crate) fn frame(&self, origin: &OriginId, seq: u64, hlc: Hlc) -> Result<Vec<u8>, FrameError> {
-        let payload_len =
-            u32::try_from(self.payload.len()).map_err(|_| FrameError::TooLarge(self.payload.len()))?;
+    pub(crate) fn frame(
+        &self,
+        origin: &OriginId,
+        seq: u64,
+        hlc: Hlc,
+    ) -> Result<Vec<u8>, FrameError> {
+        let payload_len = u32::try_from(self.payload.len())
+            .map_err(|_| FrameError::TooLarge(self.payload.len()))?;
         let header = Header {
             v: frame::VERSION,
             origin: origin.clone(),
@@ -557,7 +566,8 @@ pub(crate) fn encode_records(
     let mut clock = HlcClock::new();
     let mut out = Vec::new();
     for (index, record) in records.iter().enumerate() {
-        let frame = Prepared::of(record).frame(origin, first_seq + index as u64, clock.now(wall_ms))?;
+        let frame =
+            Prepared::of(record).frame(origin, first_seq + index as u64, clock.now(wall_ms))?;
         out.extend_from_slice(&frame);
     }
     Ok(out)
@@ -581,7 +591,10 @@ fn text_field(extra: &BTreeMap<String, Value>, key: &'static str) -> Result<Stri
         .ok_or(RecordError::Field(key))
 }
 
-fn path_field(extra: &BTreeMap<String, Value>, key: &'static str) -> Result<Cow<'static, str>, RecordError> {
+fn path_field(
+    extra: &BTreeMap<String, Value>,
+    key: &'static str,
+) -> Result<Cow<'static, str>, RecordError> {
     let path = text_field(extra, key)?;
     check_relative(&path)?;
     Ok(Cow::Owned(path))
@@ -681,7 +694,11 @@ pub(crate) fn decode_record(bytes: &[u8]) -> Result<DecodedRecord, RecordError> 
 }
 
 /// Read every record of a batch and check they are exactly `first..=last`, in order.
-pub(crate) fn decode_batch(first: u64, last: u64, bytes: &[u8]) -> Result<Vec<DecodedRecord>, RecordError> {
+pub(crate) fn decode_batch(
+    first: u64,
+    last: u64,
+    bytes: &[u8],
+) -> Result<Vec<DecodedRecord>, RecordError> {
     let mut records = Vec::new();
     let mut position = 0usize;
     let mut expected = first;

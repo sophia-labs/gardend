@@ -135,7 +135,9 @@ fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> 
         // "copy source" would copy whatever the source holds at replay time).
         JournalRecord::FileCopy { path, .. } => match std::fs::read(path) {
             Ok(bytes) => Converted::Records(Record::put_owned(rel, bytes)),
-            Err(error) => Converted::Unjournaled(format!("read {} after its copy: {error}", path.display())),
+            Err(error) => {
+                Converted::Unjournaled(format!("read {} after its copy: {error}", path.display()))
+            }
         },
         JournalRecord::FileAppend { path, bytes } => match std::fs::metadata(path) {
             Ok(metadata) => match metadata.len().checked_sub(bytes.len() as u64) {
@@ -145,7 +147,9 @@ fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> 
                     path.display()
                 )),
             },
-            Err(error) => Converted::Unjournaled(format!("stat {} after its append: {error}", path.display())),
+            Err(error) => {
+                Converted::Unjournaled(format!("stat {} after its append: {error}", path.display()))
+            }
         },
         JournalRecord::FileRemove { .. } => Converted::Records(vec![Record::remove(rel)]),
         JournalRecord::TreeRemove { .. } => Converted::Records(vec![Record::remove_tree(rel)]),
@@ -187,7 +191,11 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
             .map_err(|error| error.to_string())
     }
 
-    fn begin_checkpoint(&self, profile_dir: &Path, trace: &FlushTrace) -> Result<CheckpointStart, String> {
+    fn begin_checkpoint(
+        &self,
+        profile_dir: &Path,
+        trace: &FlushTrace,
+    ) -> Result<CheckpointStart, String> {
         self.inner.begin_checkpoint(profile_dir, trace)
     }
 
@@ -210,7 +218,9 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
             if let Some(watermark) = commit.covers.journal {
                 self.journal
                     .checkpoint_committed(watermark)
-                    .map_err(|error| format!("journal after checkpoint {}: {error}", watermark.0))?;
+                    .map_err(|error| {
+                        format!("journal after checkpoint {}: {error}", watermark.0)
+                    })?;
             }
         }
         Ok(outcome)

@@ -129,7 +129,11 @@ pub(super) fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// An independent model of what file records do: the oracle replayed trees are checked
 /// against.
-pub(super) fn model_apply(model: &mut BTreeMap<String, Vec<u8>>, parts: &mut BTreeMap<String, Vec<u8>>, record: &Record<'_>) {
+pub(super) fn model_apply(
+    model: &mut BTreeMap<String, Vec<u8>>,
+    parts: &mut BTreeMap<String, Vec<u8>>,
+    record: &Record<'_>,
+) {
     let Record::File(op) = record else {
         return;
     };
@@ -192,7 +196,10 @@ impl Witness {
 
 impl ReplayObserver for Witness {
     fn applied(&self, seq: JournalSeq, record: &Record<'_>) {
-        self.0.lock().unwrap().push((seq.0, record.clone().into_owned()));
+        self.0
+            .lock()
+            .unwrap()
+            .push((seq.0, record.clone().into_owned()));
     }
 }
 
@@ -216,7 +223,9 @@ const STALL_LIMIT: Duration = Duration::from_secs(20);
 
 fn take_one(counter: &AtomicUsize) -> bool {
     counter
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
         .is_ok()
 }
 
@@ -275,7 +284,11 @@ impl FaultySink {
             if now >= deadline {
                 return false;
             }
-            stalled = self.released.wait_timeout(stalled, deadline - now).unwrap().0;
+            stalled = self
+                .released
+                .wait_timeout(stalled, deadline - now)
+                .unwrap()
+                .0;
         }
         true
     }

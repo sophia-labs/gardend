@@ -107,7 +107,9 @@ impl fmt::Display for SinkError {
                 None => write!(formatter, "journal sink fenced this process: {detail}"),
             },
             Self::Conflict(detail) => write!(formatter, "journal sink conflict: {detail}"),
-            Self::Corrupt(detail) => write!(formatter, "journal sink returned damaged data: {detail}"),
+            Self::Corrupt(detail) => {
+                write!(formatter, "journal sink returned damaged data: {detail}")
+            }
         }
     }
 }

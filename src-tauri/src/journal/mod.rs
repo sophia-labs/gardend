@@ -185,9 +185,13 @@ impl JournalStatus {
 pub(crate) enum Admission {
     Open,
     /// The oldest unshipped record is older than the lag bound.
-    Lagging { oldest: Duration },
+    Lagging {
+        oldest: Duration,
+    },
     /// Too many bytes are waiting to ship.
-    Full { unshipped_bytes: usize },
+    Full {
+        unshipped_bytes: usize,
+    },
     /// Terminal.
     Failed(String),
 }
@@ -304,9 +308,9 @@ impl Journal {
         config: JournalConfig,
     ) -> Result<Arc<Journal>, JournalError> {
         let origin = OriginId(config.origin.clone());
-        origin
-            .validate()
-            .map_err(|error| JournalError::Invalid(format!("journal origin {:?}: {error}", config.origin)))?;
+        origin.validate().map_err(|error| {
+            JournalError::Invalid(format!("journal origin {:?}: {error}", config.origin))
+        })?;
         let state = State::new(&config, fence.epoch);
         let (status, _) = watch::channel(state.status());
         let shared = Arc::new(Shared {
@@ -324,7 +328,9 @@ impl Journal {
         let handle = std::thread::Builder::new()
             .name("journal-ship".to_string())
             .spawn(move || shipper::run(worker))
-            .map_err(|error| JournalError::Invalid(format!("start the journal shipper: {error}")))?;
+            .map_err(|error| {
+                JournalError::Invalid(format!("start the journal shipper: {error}"))
+            })?;
         Ok(Arc::new(Journal {
             shared,
             shipper: Mutex::new(Some(handle)),
@@ -362,7 +368,8 @@ impl Journal {
     /// no record, so an ingest barrier takes its place: the write becomes durable only
     /// when a checkpoint covers it.
     pub(crate) fn append(&self, records: &[Record<'_>]) -> Result<JournalSeq, JournalError> {
-        let prepared: Vec<Prepared<'_>> = records.iter().map(|record| Prepared::of(record)).collect();
+        let prepared: Vec<Prepared<'_>> =
+            records.iter().map(|record| Prepared::of(record)).collect();
         let wall = wall_ms();
         let now = Instant::now();
         let mut state = self.shared.lock();
@@ -371,7 +378,9 @@ impl Journal {
             Ok(Some(last)) => last,
             Ok(None) => state.issued(),
             Err(reason) => {
-                log::warn!("{reason}; an ingest barrier holds everything after it until a checkpoint");
+                log::warn!(
+                    "{reason}; an ingest barrier holds everything after it until a checkpoint"
+                );
                 match self.shared.push_barrier(&mut state, None, None, now, wall) {
                     Ok(seq) => {
                         self.shared.publish(&state);
@@ -414,7 +423,10 @@ impl Journal {
         let now = Instant::now();
         let mut state = self.shared.lock();
         usable(&state)?;
-        match self.shared.push_barrier(&mut state, store, ingest_epoch, now, wall) {
+        match self
+            .shared
+            .push_barrier(&mut state, store, ingest_epoch, now, wall)
+        {
             Ok(seq) => {
                 self.shared.publish(&state);
                 self.shared.wake.notify_one();
@@ -447,7 +459,10 @@ impl Journal {
     /// durable; their unshipped batches are dropped; the sink is truncated to it before the
     /// next append; barriers at or below it are released; and a checkpoint marker is
     /// sequenced. Returns the marker's sequence.
-    pub(crate) fn checkpoint_committed(&self, watermark: JournalSeq) -> Result<JournalSeq, JournalError> {
+    pub(crate) fn checkpoint_committed(
+        &self,
+        watermark: JournalSeq,
+    ) -> Result<JournalSeq, JournalError> {
         let w = watermark.0;
         let wall = wall_ms();
         let now = Instant::now();
@@ -514,7 +529,9 @@ impl Journal {
                 self.shared.wake.notify_one();
             }
         }
-        Box::pin(watch_until(receiver, move |status| status.durable_answer(seq.0)))
+        Box::pin(watch_until(receiver, move |status| {
+            status.durable_answer(seq.0)
+        }))
     }
 
     /// Resolves `Committed` once a checkpoint whose watermark is at or above `seq` has
@@ -532,7 +549,9 @@ impl Journal {
                 None => {}
             }
         }
-        Box::pin(watch_until(receiver, move |status| status.covered_answer(seq.0)))
+        Box::pin(watch_until(receiver, move |status| {
+            status.covered_answer(seq.0)
+        }))
     }
 
     /// [`Journal::durable`] for a blocking caller, bounded by `timeout`.

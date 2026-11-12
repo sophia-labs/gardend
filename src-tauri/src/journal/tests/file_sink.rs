@@ -25,10 +25,12 @@ fn batch(first: u64, records: &[Record<'_>], epoch: u64) -> Batch {
 
 fn puts(prefix: &str, count: usize) -> Vec<Record<'static>> {
     (0..count)
-        .map(|index| Record::File(super::super::record::FileOp::Put {
-            path: format!("{prefix}/{index}.json").into(),
-            bytes: format!("{{\"n\":{index}}}").into_bytes().into(),
-        }))
+        .map(|index| {
+            Record::File(super::super::record::FileOp::Put {
+                path: format!("{prefix}/{index}.json").into(),
+                bytes: format!("{{\"n\":{index}}}").into_bytes().into(),
+            })
+        })
         .collect()
 }
 
@@ -76,12 +78,18 @@ fn a_stale_epoch_cannot_append_or_truncate() {
     let dir = temp_dir("sink-epoch");
     let sink = FileSink::open(&dir).unwrap();
     sink.claim_epoch(1).unwrap();
-    assert_eq!(sink.append(&fence(1), &batch(1, &puts("a", 1), 1)), Ok(AppendOutcome::Committed));
+    assert_eq!(
+        sink.append(&fence(1), &batch(1, &puts("a", 1), 1)),
+        Ok(AppendOutcome::Committed)
+    );
     // The authority starts a successor.
     sink.claim_epoch(2).unwrap();
     assert!(matches!(
         sink.append(&fence(1), &batch(2, &puts("a", 1), 1)),
-        Err(SinkError::Fenced { current: Some(2), .. })
+        Err(SinkError::Fenced {
+            current: Some(2),
+            ..
+        })
     ));
     assert!(matches!(
         sink.truncate(&fence(1), JournalSeq(1)),
@@ -90,7 +98,10 @@ fn a_stale_epoch_cannot_append_or_truncate() {
     // An epoch can only move up.
     assert!(sink.claim_epoch(2).is_err());
     assert!(sink.claim_epoch(1).is_err());
-    assert_eq!(sink.append(&fence(2), &batch(2, &puts("b", 1), 2)), Ok(AppendOutcome::Committed));
+    assert_eq!(
+        sink.append(&fence(2), &batch(2, &puts("b", 1), 2)),
+        Ok(AppendOutcome::Committed)
+    );
     drop(sink);
     let reopened = FileSink::open(&dir).unwrap();
     assert_eq!(reopened.epoch(), 2);
@@ -103,7 +114,8 @@ fn truncation_drops_covered_batches_and_moves_the_floor() {
     let dir = temp_dir("sink-truncate");
     let sink = FileSink::open(&dir).unwrap();
     for first in [1u64, 3, 5, 7] {
-        sink.append(&fence(0), &batch(first, &puts("t", 2), 0)).unwrap();
+        sink.append(&fence(0), &batch(first, &puts("t", 2), 0))
+            .unwrap();
     }
     sink.truncate(&fence(0), JournalSeq(4)).unwrap();
     assert_eq!(sink.floor(), JournalSeq(4));
@@ -168,10 +180,13 @@ fn compaction_rewrites_the_file_and_keeps_every_live_batch() {
     assert!(after < before / 4, "compacted {before} to {after}");
     let live = all_batches(&sink, 0);
     assert_eq!(
-        live.iter().map(|batch| batch.first_seq.0).collect::<Vec<_>>(),
+        live.iter()
+            .map(|batch| batch.first_seq.0)
+            .collect::<Vec<_>>(),
         vec![19, 20]
     );
-    sink.append(&fence(3), &batch(21, &puts("after", 1), 3)).unwrap();
+    sink.append(&fence(3), &batch(21, &puts("after", 1), 3))
+        .unwrap();
     drop(sink);
     let reopened = FileSink::open(&dir).unwrap();
     assert_eq!(reopened.epoch(), 3);
@@ -235,7 +250,8 @@ fn a_cut_at_any_byte_keeps_exactly_the_batches_whose_commit_frame_is_whole() {
     sink.claim_epoch(1).unwrap();
     let mut first = 1u64;
     for count in [1usize, 3, 2, 5, 1] {
-        sink.append(&fence(1), &batch(first, &puts("cut", count), 1)).unwrap();
+        sink.append(&fence(1), &batch(first, &puts("cut", count), 1))
+            .unwrap();
         first += count as u64;
     }
     let extents = sink.committed_extents();
@@ -263,7 +279,11 @@ fn a_cut_at_any_byte_keeps_exactly_the_batches_whose_commit_frame_is_whole() {
             .map(|(_, end)| *end)
             .max();
         if let Some(kept) = kept {
-            assert_eq!(fs::metadata(reopened.path()).unwrap().len(), kept, "cut at {cut}");
+            assert_eq!(
+                fs::metadata(reopened.path()).unwrap().len(),
+                kept,
+                "cut at {cut}"
+            );
         }
         drop(reopened);
         let _ = fs::remove_dir_all(&copy);

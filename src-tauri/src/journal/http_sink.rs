@@ -85,15 +85,20 @@ pub(crate) fn decode_page(bytes: &[u8]) -> Result<Vec<Batch>, SinkError> {
     while position < bytes.len() {
         let rest = &bytes[position..];
         if rest.len() < 4 {
-            return Err(SinkError::Corrupt(format!("page ends inside a length at byte {position}")));
+            return Err(SinkError::Corrupt(format!(
+                "page ends inside a length at byte {position}"
+            )));
         }
         let meta_len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
         let rest = &rest[4..];
         if rest.len() < meta_len {
-            return Err(SinkError::Corrupt(format!("page ends inside a description at byte {position}")));
+            return Err(SinkError::Corrupt(format!(
+                "page ends inside a description at byte {position}"
+            )));
         }
-        let meta: PageMeta = serde_json::from_slice(&rest[..meta_len])
-            .map_err(|error| SinkError::Corrupt(format!("page description at byte {position}: {error}")))?;
+        let meta: PageMeta = serde_json::from_slice(&rest[..meta_len]).map_err(|error| {
+            SinkError::Corrupt(format!("page description at byte {position}: {error}"))
+        })?;
         let rest = &rest[meta_len..];
         let len = usize::try_from(meta.len)
             .map_err(|_| SinkError::Corrupt(format!("batch of {} bytes", meta.len)))?;
@@ -174,7 +179,11 @@ impl Answer {
         let text = String::from_utf8_lossy(&self.body);
         let text = text.trim();
         if text.chars().count() > 300 {
-            format!("HTTP {}: {}…", self.status, text.chars().take(300).collect::<String>())
+            format!(
+                "HTTP {}: {}…",
+                self.status,
+                text.chars().take(300).collect::<String>()
+            )
         } else {
             format!("HTTP {}: {text}", self.status)
         }
@@ -183,7 +192,9 @@ impl Answer {
     /// A refusal of the fence.
     fn fenced(&self) -> SinkError {
         SinkError::Fenced {
-            current: self.json().and_then(|value| value.get("epoch").and_then(Value::as_u64)),
+            current: self
+                .json()
+                .and_then(|value| value.get("epoch").and_then(Value::as_u64)),
             detail: self.detail(),
         }
     }
@@ -221,7 +232,11 @@ impl HttpSink {
         }
     }
 
-    fn fenced<B>(&self, request: ureq::RequestBuilder<B>, fence: &Fence) -> ureq::RequestBuilder<B> {
+    fn fenced<B>(
+        &self,
+        request: ureq::RequestBuilder<B>,
+        fence: &Fence,
+    ) -> ureq::RequestBuilder<B> {
         self.common(request)
             .header(H_EPOCH, fence.epoch.to_string())
             .header(H_HOLDER, fence.holder.as_str())
@@ -233,7 +248,8 @@ impl HttpSink {
         what: &str,
         limit: u64,
     ) -> Result<Answer, SinkError> {
-        let mut response = result.map_err(|error| SinkError::Unavailable(format!("{what}: {error}")))?;
+        let mut response =
+            result.map_err(|error| SinkError::Unavailable(format!("{what}: {error}")))?;
         let status = response.status().as_u16();
         let head = header_u64(response.headers(), H_HEAD);
         let floor = header_u64(response.headers(), H_FLOOR);
@@ -243,7 +259,9 @@ impl HttpSink {
             .with_config()
             .limit(limit)
             .read_to_vec()
-            .map_err(|error| SinkError::Unavailable(format!("{what}: reading the answer: {error}")))?;
+            .map_err(|error| {
+                SinkError::Unavailable(format!("{what}: reading the answer: {error}"))
+            })?;
         Ok(Answer {
             status,
             body,
@@ -258,7 +276,10 @@ impl HttpSink {
         let size = self.config.max_request_bytes.max(1);
         let mut count = 0usize;
         for (index, part) in batch.bytes.chunks(size).enumerate() {
-            let url = format!("{}/batches/{}/parts/{index}", self.config.base_url, batch.first_seq.0);
+            let url = format!(
+                "{}/batches/{}/parts/{index}",
+                self.config.base_url, batch.first_seq.0
+            );
             let request = self
                 .fenced(self.agent.put(url.as_str()), fence)
                 .header(H_SHA256, digest)
@@ -267,9 +288,18 @@ impl HttpSink {
             let answer = self.answer(request.send(part), &format!("PUT {url}"), ANSWER_LIMIT)?;
             match answer.status {
                 200 => {}
-                409 if answer.field("error").as_deref() == Some("epoch") => return Err(answer.fenced()),
-                status if retryable_status(status) => return Err(SinkError::Unavailable(answer.detail())),
-                _ => return Err(SinkError::Conflict(format!("PUT {url}: {}", answer.detail()))),
+                409 if answer.field("error").as_deref() == Some("epoch") => {
+                    return Err(answer.fenced())
+                }
+                status if retryable_status(status) => {
+                    return Err(SinkError::Unavailable(answer.detail()))
+                }
+                _ => {
+                    return Err(SinkError::Conflict(format!(
+                        "PUT {url}: {}",
+                        answer.detail()
+                    )))
+                }
             }
             count += 1;
         }
@@ -316,7 +346,10 @@ impl JournalSink for HttpSink {
                 Err(SinkError::Unavailable(answer.detail()))
             }
             status if retryable_status(status) => Err(SinkError::Unavailable(answer.detail())),
-            _ => Err(SinkError::Conflict(format!("POST {url}: {}", answer.detail()))),
+            _ => Err(SinkError::Conflict(format!(
+                "POST {url}: {}",
+                answer.detail()
+            ))),
         }
     }
 
@@ -331,8 +364,15 @@ impl JournalSink for HttpSink {
         let answer = self.answer(request.call(), &format!("GET {url}"), limit)?;
         match answer.status {
             200 => {}
-            status if retryable_status(status) => return Err(SinkError::Unavailable(answer.detail())),
-            _ => return Err(SinkError::Conflict(format!("GET {url}: {}", answer.detail()))),
+            status if retryable_status(status) => {
+                return Err(SinkError::Unavailable(answer.detail()))
+            }
+            _ => {
+                return Err(SinkError::Conflict(format!(
+                    "GET {url}: {}",
+                    answer.detail()
+                )))
+            }
         }
         let (Some(head), Some(floor)) = (answer.head, answer.floor) else {
             return Err(SinkError::Conflict(format!(
@@ -358,7 +398,10 @@ impl JournalSink for HttpSink {
             200 => Ok(()),
             409 if answer.field("error").as_deref() == Some("epoch") => Err(answer.fenced()),
             status if retryable_status(status) => Err(SinkError::Unavailable(answer.detail())),
-            _ => Err(SinkError::Conflict(format!("POST {url}: {}", answer.detail()))),
+            _ => Err(SinkError::Conflict(format!(
+                "POST {url}: {}",
+                answer.detail()
+            ))),
         }
     }
 }

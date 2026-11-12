@@ -164,7 +164,14 @@ impl State {
 
     /// Add one call's frames to the open batch. A call's records always share a batch: a
     /// call that would carry a non-empty open batch past the spill size seals it first.
-    pub(super) fn push(&mut self, config: &JournalConfig, first: u64, last: u64, frames: Vec<Vec<u8>>, now: Instant) {
+    pub(super) fn push(
+        &mut self,
+        config: &JournalConfig,
+        first: u64,
+        last: u64,
+        frames: Vec<Vec<u8>>,
+        now: Instant,
+    ) {
         let size: usize = frames.iter().map(Vec::len).sum();
         if !self.open.is_empty() && self.open.bytes.len() + size > config.spill_bytes {
             self.seal_open();
@@ -264,7 +271,9 @@ impl State {
             .is_some_and(|pending| pending.batch.last_seq.0 == last)
         {
             if let Some(pending) = self.sealed.pop_front() {
-                self.unshipped_bytes = self.unshipped_bytes.saturating_sub(pending.batch.bytes.len());
+                self.unshipped_bytes = self
+                    .unshipped_bytes
+                    .saturating_sub(pending.batch.bytes.len());
             }
         }
         self.durable = self.durable.max(last);
@@ -289,8 +298,15 @@ impl State {
             }
         }
         self.unshipped_bytes = self.unshipped_bytes.saturating_sub(freed);
-        self.truncate_to = Some(self.truncate_to.map_or(watermark, |owed| owed.max(watermark)));
-        while self.barriers.front().is_some_and(|barrier| *barrier <= watermark) {
+        self.truncate_to = Some(
+            self.truncate_to
+                .map_or(watermark, |owed| owed.max(watermark)),
+        );
+        while self
+            .barriers
+            .front()
+            .is_some_and(|barrier| *barrier <= watermark)
+        {
             self.barriers.pop_front();
         }
     }
@@ -298,7 +314,9 @@ impl State {
 
 impl Shared {
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Tell every watcher what changed.
@@ -335,7 +353,10 @@ impl Shared {
             let seq = first + offset as u64;
             let hlc = state.clock.now(wall);
             let frame = record.frame(&self.origin, seq, hlc).map_err(|error| {
-                format!("journal record {seq} ({}) cannot be encoded: {error}", record.kind())
+                format!(
+                    "journal record {seq} ({}) cannot be encoded: {error}",
+                    record.kind()
+                )
             })?;
             frames.push(frame);
         }

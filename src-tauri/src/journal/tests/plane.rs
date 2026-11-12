@@ -10,7 +10,9 @@ use std::time::Duration;
 use super::super::plane::{CheckpointLog, JournaledPlane};
 use super::super::record::{FileOp, Record};
 use super::{all_records, block_on, fast_config, open_sink, start, temp_dir, tree};
-use crate::durable_plane::{DurableAck, DurablePlane, JournalRecord, JournalSeq, LedgerChange, NoPlane, PlaneKind};
+use crate::durable_plane::{
+    DurableAck, DurablePlane, JournalRecord, JournalSeq, LedgerChange, NoPlane, PlaneKind,
+};
 
 /// The local profile as the ground: no checkpoints, replay from the start.
 impl CheckpointLog for NoPlane {
@@ -26,7 +28,11 @@ fn write(path: &Path, bytes: &[u8]) {
 
 fn append_line(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut file = OpenOptions::new().create(true).append(true).open(path).unwrap();
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
     file.write_all(bytes).unwrap();
 }
 
@@ -52,7 +58,10 @@ fn the_adapter_journals_seam_records_and_a_fresh_profile_replays_to_the_same_fil
     for line in [&b"{\"op\":1}\n"[..], &b"{\"op\":2}\n"[..]] {
         append_line(&log, line);
         plane
-            .journal(&[JournalRecord::FileAppend { path: &log, bytes: line }])
+            .journal(&[JournalRecord::FileAppend {
+                path: &log,
+                bytes: line,
+            }])
             .unwrap();
     }
     let copy = profile.join("graphs/g/restore-points/rp-1/documents/d.json");
@@ -67,10 +76,15 @@ fn the_adapter_journals_seam_records_and_a_fresh_profile_replays_to_the_same_fil
     let gone = profile.join("graphs/g/documents/old/document.json");
     write(&gone, b"old");
     plane
-        .journal(&[JournalRecord::FilePut { path: &gone, bytes: b"old" }])
+        .journal(&[JournalRecord::FilePut {
+            path: &gone,
+            bytes: b"old",
+        }])
         .unwrap();
     fs::remove_file(&gone).unwrap();
-    plane.journal(&[JournalRecord::FileRemove { path: &gone }]).unwrap();
+    plane
+        .journal(&[JournalRecord::FileRemove { path: &gone }])
+        .unwrap();
     // Outside the profile: not graph state, not journaled.
     let elsewhere = temp_dir("plane-elsewhere").join("scratch.json");
     write(&elsewhere, b"scratch");
@@ -124,7 +138,9 @@ fn the_adapter_journals_seam_records_and_a_fresh_profile_replays_to_the_same_fil
     // The journal continues above what it replayed.
     let last = records.last().unwrap().0;
     assert_eq!(journal.last_issued(), JournalSeq(last));
-    let next = journal.append(&Record::put("graphs/g/next.json", b"n")).unwrap();
+    let next = journal
+        .append(&Record::put("graphs/g/next.json", b"n"))
+        .unwrap();
     assert_eq!(next, JournalSeq(last + 1));
     assert_eq!(block_on(plane.durable(next)), DurableAck::Committed);
     journal.shutdown();

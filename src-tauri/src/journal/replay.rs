@@ -95,7 +95,11 @@ impl Appliers {
         let missing = || ReplayError::NoApplier { seq: seq.0, kind };
         let result = match record {
             Record::File(op) => self.files.as_ref().ok_or_else(missing)?.apply_file(op),
-            Record::Ydoc { room, update } => self.ydoc.as_ref().ok_or_else(missing)?.apply_ydoc(room, update),
+            Record::Ydoc { room, update } => self
+                .ydoc
+                .as_ref()
+                .ok_or_else(missing)?
+                .apply_ydoc(room, update),
             Record::Ledger {
                 dir,
                 origin,
@@ -110,11 +114,12 @@ impl Appliers {
                 counter,
                 ingest_epoch,
                 batch,
-            } => self
-                .store
-                .as_ref()
-                .ok_or_else(missing)?
-                .apply_store_batch(store, *counter, *ingest_epoch, batch),
+            } => self.store.as_ref().ok_or_else(missing)?.apply_store_batch(
+                store,
+                *counter,
+                *ingest_epoch,
+                batch,
+            ),
             Record::IngestBarrier { .. } | Record::Checkpoint { .. } => Ok(()),
         };
         result.map_err(|detail| ReplayError::Apply {
@@ -135,17 +140,39 @@ pub(crate) enum ReplayError {
     Sink(SinkError),
     /// The sink dropped records above the hydrated checkpoint: that checkpoint is older
     /// than the one the journal was truncated to.
-    Truncated { after: u64, floor: u64 },
+    Truncated {
+        after: u64,
+        floor: u64,
+    },
     /// A batch does not start right after the last one applied.
-    Gap { expected: u64, found: u64 },
+    Gap {
+        expected: u64,
+        found: u64,
+    },
     /// The sink says it holds more than it returned.
-    HeadBeyondBatches { head: u64, applied: u64 },
+    HeadBeyondBatches {
+        head: u64,
+        applied: u64,
+    },
     /// A committed batch whose records cannot be read.
-    Corrupt { first_seq: u64, detail: String },
+    Corrupt {
+        first_seq: u64,
+        detail: String,
+    },
     /// A record after an ingest barrier that no covering checkpoint marker precedes.
-    CrossesIngest { barrier: u64, seq: u64 },
-    NoApplier { seq: u64, kind: RecordKind },
-    Apply { seq: u64, kind: RecordKind, detail: String },
+    CrossesIngest {
+        barrier: u64,
+        seq: u64,
+    },
+    NoApplier {
+        seq: u64,
+        kind: RecordKind,
+    },
+    Apply {
+        seq: u64,
+        kind: RecordKind,
+        detail: String,
+    },
 }
 
 impl fmt::Display for ReplayError {
@@ -173,7 +200,9 @@ impl fmt::Display for ReplayError {
                 "record {seq} follows the ingest barrier at {barrier} with no checkpoint covering \
                  it: replaying it would lose the bulk load"
             ),
-            Self::NoApplier { seq, kind } => write!(formatter, "no applier for {kind} record {seq}"),
+            Self::NoApplier { seq, kind } => {
+                write!(formatter, "no applier for {kind} record {seq}")
+            }
             Self::Apply { seq, kind, detail } => {
                 write!(formatter, "applying {kind} record {seq}: {detail}")
             }
@@ -303,7 +332,8 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 fn ensure_parent(path: &Path) -> Result<(), String> {
     match path.parent() {
-        Some(parent) => fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display())),
+        Some(parent) => fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display())),
         None => Ok(()),
     }
 }
@@ -336,7 +366,8 @@ fn write_whole(path: &Path, bytes: &[u8], sync: bool) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         return Err(format!("write {}: {error}", temp.display()));
     }
-    fs::rename(&temp, path).map_err(|error| format!("rename {} into place: {error}", path.display()))?;
+    fs::rename(&temp, path)
+        .map_err(|error| format!("rename {} into place: {error}", path.display()))?;
     if sync {
         sync_parent(path)?;
     }
@@ -369,7 +400,9 @@ impl ProfileFiles {
 impl FileApplier for ProfileFiles {
     fn apply_file(&self, op: &FileOp<'_>) -> Result<(), String> {
         match op {
-            FileOp::Put { path, bytes } => write_whole(&resolve(&self.root, path)?, bytes, self.sync),
+            FileOp::Put { path, bytes } => {
+                write_whole(&resolve(&self.root, path)?, bytes, self.sync)
+            }
             FileOp::PutPart {
                 path,
                 offset,
@@ -398,8 +431,9 @@ impl FileApplier for ProfileFiles {
                 })();
                 written.map_err(|error| format!("write {}: {error}", part.display()))?;
                 if last {
-                    fs::rename(&part, &target)
-                        .map_err(|error| format!("rename {} into place: {error}", target.display()))?;
+                    fs::rename(&part, &target).map_err(|error| {
+                        format!("rename {} into place: {error}", target.display())
+                    })?;
                     if self.sync {
                         sync_parent(&target)?;
                     }
@@ -453,11 +487,13 @@ pub(crate) fn merge_ydoc_update(state: &[u8], update: &[u8]) -> Result<Vec<u8>, 
     {
         let mut txn = doc.transact_mut();
         if !state.is_empty() {
-            let decoded = Update::decode_v1(state).map_err(|error| format!("decode the sidecar: {error}"))?;
+            let decoded =
+                Update::decode_v1(state).map_err(|error| format!("decode the sidecar: {error}"))?;
             txn.apply_update(decoded)
                 .map_err(|error| format!("apply the sidecar: {error}"))?;
         }
-        let decoded = Update::decode_v1(update).map_err(|error| format!("decode the update: {error}"))?;
+        let decoded =
+            Update::decode_v1(update).map_err(|error| format!("decode the update: {error}"))?;
         txn.apply_update(decoded)
             .map_err(|error| format!("apply the update: {error}"))?;
     }
@@ -496,7 +532,8 @@ impl YdocApplier for YdocSidecars {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(format!("read {}: {error}", path.display())),
         };
-        let merged = merge_ydoc_update(&state, update).map_err(|error| format!("{}: {error}", path.display()))?;
+        let merged = merge_ydoc_update(&state, update)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         write_whole(&path, &merged, self.sync)
     }
 }

@@ -20,14 +20,17 @@ use serde_json::{json, Value};
 
 use super::super::file_sink::FileSink;
 use super::super::http_sink::{
-    encode_page, HttpSink, HttpSinkConfig, H_EPOCH, H_FIRST, H_FLOOR, H_HEAD, H_HOLDER, H_LAST, H_MORE,
-    H_PARTS, H_PART_SHA256, H_PROTOCOL, H_SEALED_MS, H_SHA256, PAGE_CONTENT_TYPE, PROTOCOL_VERSION,
+    encode_page, HttpSink, HttpSinkConfig, H_EPOCH, H_FIRST, H_FLOOR, H_HEAD, H_HOLDER, H_LAST,
+    H_MORE, H_PARTS, H_PART_SHA256, H_PROTOCOL, H_SEALED_MS, H_SHA256, PAGE_CONTENT_TYPE,
+    PROTOCOL_VERSION,
 };
 use super::super::record::Record;
 use super::super::replay::{replay, Appliers, ReplayError};
 use super::super::sink::{sha256_hex, AppendOutcome, Batch, Fence, JournalSink, SinkError};
 use super::super::{Admission, JournalConfig, WaitOutcome};
-use super::{all_batches, all_records, fast_config, open_sink, resolve_within, start, temp_dir, wait_until};
+use super::{
+    all_batches, all_records, fast_config, open_sink, resolve_within, start, temp_dir, wait_until,
+};
 use crate::durable_plane::{DurableAck, JournalSeq};
 
 /// The reference receiver's state.
@@ -79,12 +82,18 @@ impl Receiver {
 
 fn take_one(counter: &AtomicUsize) -> bool {
     counter
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
         .is_ok()
 }
 
 fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get(name)?.to_str().ok().map(|value| value.trim().to_string())
+    headers
+        .get(name)?
+        .to_str()
+        .ok()
+        .map(|value| value.trim().to_string())
 }
 
 fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -108,13 +117,24 @@ fn answer(status: u16, body: Value) -> Response {
 
 fn sink_error(error: SinkError) -> Response {
     match error {
-        SinkError::Fenced { current, .. } => answer(409, json!({ "error": "epoch", "epoch": current })),
-        SinkError::Conflict(detail) => answer(409, json!({ "error": "conflict", "detail": detail })),
-        other => answer(503, json!({ "error": "unavailable", "detail": other.to_string() })),
+        SinkError::Fenced { current, .. } => {
+            answer(409, json!({ "error": "epoch", "epoch": current }))
+        }
+        SinkError::Conflict(detail) => {
+            answer(409, json!({ "error": "conflict", "detail": detail }))
+        }
+        other => answer(
+            503,
+            json!({ "error": "unavailable", "detail": other.to_string() }),
+        ),
     }
 }
 
-async fn append(State(receiver): State<Arc<Receiver>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn append(
+    State(receiver): State<Arc<Receiver>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if let Some(refused) = receiver.refusal(&headers) {
         return refused;
     }
@@ -131,7 +151,12 @@ async fn append(State(receiver): State<Arc<Receiver>>, headers: HeaderMap, body:
     let bytes = match header_u64(&headers, H_PARTS) {
         None => body.to_vec(),
         Some(count) => {
-            let staged = receiver.parts.lock().unwrap().remove(&first).unwrap_or_default();
+            let staged = receiver
+                .parts
+                .lock()
+                .unwrap()
+                .remove(&first)
+                .unwrap_or_default();
             if staged.len() as u64 != count || !staged.keys().copied().eq(0..count as u32) {
                 return answer(400, json!({ "error": "parts" }));
             }
@@ -199,7 +224,10 @@ async fn read(
     if let Some(refused) = receiver.refusal(&headers) {
         return refused;
     }
-    let after = query.get("after").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+    let after = query
+        .get("after")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
     let max_bytes = query
         .get("max_bytes")
         .and_then(|value| value.parse::<usize>().ok())
@@ -222,7 +250,11 @@ async fn read(
         .expect("a page")
 }
 
-async fn truncate(State(receiver): State<Arc<Receiver>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn truncate(
+    State(receiver): State<Arc<Receiver>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if let Some(refused) = receiver.refusal(&headers) {
         return refused;
     }
@@ -283,7 +315,9 @@ fn serve_on(addr: SocketAddr, receiver: Arc<Receiver>) -> Served {
             .build()
             .expect("the receiver's runtime");
         runtime.block_on(async move {
-            let listener = tokio::net::TcpListener::bind(addr).await.expect("bind the receiver");
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .expect("bind the receiver");
             let _ = ready_tx.send(listener.local_addr().expect("the receiver's address"));
             let _ = axum::serve(listener, router(receiver))
                 .with_graceful_shutdown(async move {
@@ -330,9 +364,17 @@ fn appends_reads_and_truncation_round_trip_through_the_protocol() {
     let journal = start(sink.clone(), 5, fast_config());
     let mut last = JournalSeq(0);
     for index in 0..12 {
-        last = journal.append(&put_record(&format!("http/{index}.json"), b"{\"via\":\"http\"}")).unwrap();
+        last = journal
+            .append(&put_record(
+                &format!("http/{index}.json"),
+                b"{\"via\":\"http\"}",
+            ))
+            .unwrap();
         if index % 4 == 3 {
-            assert_eq!(journal.wait_durable(last, Duration::from_secs(10)), WaitOutcome::Durable);
+            assert_eq!(
+                journal.wait_durable(last, Duration::from_secs(10)),
+                WaitOutcome::Durable
+            );
         }
     }
     journal.seal_and_ship(Duration::from_secs(10)).unwrap();
@@ -348,7 +390,10 @@ fn appends_reads_and_truncation_round_trip_through_the_protocol() {
     let first_batch_end = all_batches(&*file_sink, 0)[0].last_seq;
     sink.truncate(&fence, first_batch_end).unwrap();
     assert_eq!(file_sink.floor(), first_batch_end);
-    assert_eq!(sink.read_after(JournalSeq(0), usize::MAX).unwrap().floor, first_batch_end);
+    assert_eq!(
+        sink.read_after(JournalSeq(0), usize::MAX).unwrap().floor,
+        first_batch_end
+    );
     assert!(receiver.protocol_headers_seen.load(Ordering::SeqCst) > 0);
     journal.shutdown();
     drop(served);
@@ -368,12 +413,20 @@ fn a_batch_above_the_request_size_travels_in_parts() {
     }));
     let journal = start(sink, 0, fast_config());
     let big: Vec<u8> = (0..300 * 1024).map(|index| (index % 251) as u8).collect();
-    let seq = journal.append(&Record::put("artifacts/a/original/scan.pdf", &big)).unwrap();
-    assert_eq!(journal.wait_durable(seq, Duration::from_secs(20)), WaitOutcome::Durable);
+    let seq = journal
+        .append(&Record::put("artifacts/a/original/scan.pdf", &big))
+        .unwrap();
+    assert_eq!(
+        journal.wait_durable(seq, Duration::from_secs(20)),
+        WaitOutcome::Durable
+    );
     assert!(receiver.parts_received.load(Ordering::SeqCst) >= 5);
     let records = all_records(&*file_sink, 0);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].1, put_record("artifacts/a/original/scan.pdf", &big)[0]);
+    assert_eq!(
+        records[0].1,
+        put_record("artifacts/a/original/scan.pdf", &big)[0]
+    );
     journal.shutdown();
     drop(served);
     let _ = fs::remove_dir_all(&dir);
@@ -388,20 +441,26 @@ fn a_stale_epoch_is_answered_409_and_is_terminal() {
     let sink = http_sink(served.url());
     // A process started under epoch 1 after the authority moved on to 2.
     assert!(matches!(
-        sink.append(&Fence::new(1, "old"), &Batch {
-            first_seq: JournalSeq(1),
-            last_seq: JournalSeq(1),
-            epoch: 1,
-            sealed_ms: 0,
-            bytes: super::super::record::encode_records(
-                &garden_ledger::OriginId("journal".to_string()),
-                1,
-                0,
-                &[Record::remove("x")],
-            )
-            .unwrap(),
-        }),
-        Err(SinkError::Fenced { current: Some(2), .. })
+        sink.append(
+            &Fence::new(1, "old"),
+            &Batch {
+                first_seq: JournalSeq(1),
+                last_seq: JournalSeq(1),
+                epoch: 1,
+                sealed_ms: 0,
+                bytes: super::super::record::encode_records(
+                    &garden_ledger::OriginId("journal".to_string()),
+                    1,
+                    0,
+                    &[Record::remove("x")],
+                )
+                .unwrap(),
+            }
+        ),
+        Err(SinkError::Fenced {
+            current: Some(2),
+            ..
+        })
     ));
     let journal = start(sink, 1, fast_config());
     let seq = journal.append(&put_record("stale.json", b"1")).unwrap();
@@ -425,10 +484,16 @@ fn appends_retry_through_503s_and_a_lost_reply_is_a_duplicate() {
     let journal = start(http_sink(served.url()), 0, fast_config());
     receiver.refuse_next.store(3, Ordering::SeqCst);
     let first = journal.append(&put_record("a.json", b"1")).unwrap();
-    assert_eq!(journal.wait_durable(first, Duration::from_secs(10)), WaitOutcome::Durable);
+    assert_eq!(
+        journal.wait_durable(first, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
     receiver.lose_next_reply.store(1, Ordering::SeqCst);
     let second = journal.append(&put_record("b.json", b"2")).unwrap();
-    assert_eq!(journal.wait_durable(second, Duration::from_secs(10)), WaitOutcome::Durable);
+    assert_eq!(
+        journal.wait_durable(second, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
     // One copy of each batch, although the second was sent twice.
     assert_eq!(all_batches(&*file_sink, 0).len(), 2);
     assert!(receiver.appends.load(Ordering::SeqCst) >= 3);
@@ -446,8 +511,13 @@ fn replay_through_the_protocol_refuses_a_batch_the_sink_lost() {
     let sink = http_sink(served.url());
     let journal = start(sink.clone(), 0, fast_config());
     for index in 0..3 {
-        let seq = journal.append(&put_record(&format!("g{index}"), b"x")).unwrap();
-        assert_eq!(journal.wait_durable(seq, Duration::from_secs(10)), WaitOutcome::Durable);
+        let seq = journal
+            .append(&put_record(&format!("g{index}"), b"x"))
+            .unwrap();
+        assert_eq!(
+            journal.wait_durable(seq, Duration::from_secs(10)),
+            WaitOutcome::Durable
+        );
     }
     journal.shutdown();
     let batches = all_batches(&*file_sink, 0);
@@ -459,7 +529,12 @@ fn replay_through_the_protocol_refuses_a_batch_the_sink_lost() {
     // A sink that lost the middle batch: refused, not skipped.
     *receiver.omit_from_reads.lock().unwrap() = Some(batches[1].first_seq.0);
     assert_eq!(
-        replay(&*sink, JournalSeq(0), &Appliers::for_profile(&root), usize::MAX),
+        replay(
+            &*sink,
+            JournalSeq(0),
+            &Appliers::for_profile(&root),
+            usize::MAX
+        ),
         Err(ReplayError::Gap {
             expected: batches[1].first_seq.0,
             found: batches[2].first_seq.0
@@ -468,7 +543,12 @@ fn replay_through_the_protocol_refuses_a_batch_the_sink_lost() {
     // A sink that lost its last batch: its head says so.
     *receiver.omit_from_reads.lock().unwrap() = Some(batches[2].first_seq.0);
     assert!(matches!(
-        replay(&*sink, JournalSeq(0), &Appliers::for_profile(&root), usize::MAX),
+        replay(
+            &*sink,
+            JournalSeq(0),
+            &Appliers::for_profile(&root),
+            usize::MAX
+        ),
         Err(ReplayError::HeadBeyondBatches { .. })
     ));
     drop(served);
@@ -501,16 +581,24 @@ fn pilot_lost_edit_over_http_a_write_is_never_durable_while_the_authority_is_unr
         },
     );
     let seq = journal
-        .append(&put_record("graphs/g/documents/d/document.json", b"{\"edit\":\"keep me\"}"))
+        .append(&put_record(
+            "graphs/g/documents/d/document.json",
+            b"{\"edit\":\"keep me\"}",
+        ))
         .unwrap();
     let mut wait = journal.durable(seq);
     assert!(resolve_within(&mut wait, Duration::from_millis(1500)).is_none());
     assert!(journal.durable_seq() < seq);
-    assert!(wait_until(Duration::from_secs(2), || journal.status().lagging));
+    assert!(wait_until(Duration::from_secs(2), || journal
+        .status()
+        .lagging));
     assert!(matches!(journal.admission(), Admission::Lagging { .. }));
     assert_eq!(file_sink.head(), JournalSeq(0));
     let served = serve_on(addr, Receiver::new(file_sink.clone()));
-    assert_eq!(resolve_within(&mut wait, Duration::from_secs(10)), Some(DurableAck::Committed));
+    assert_eq!(
+        resolve_within(&mut wait, Duration::from_secs(10)),
+        Some(DurableAck::Committed)
+    );
     assert!(file_sink.head() >= seq);
     journal.shutdown();
     drop(served);
