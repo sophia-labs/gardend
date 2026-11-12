@@ -10,14 +10,34 @@ use std::time::Duration;
 use super::super::plane::{CheckpointLog, JournaledPlane};
 use super::super::record::{FileOp, Record};
 use super::{all_records, block_on, fast_config, open_sink, start, temp_dir, tree};
+use crate::cell_durability::HydrateOutcome;
+use crate::cell_durability_trace::FlushTrace;
 use crate::durable_plane::{
-    DurableAck, DurablePlane, JournalRecord, JournalSeq, LedgerChange, NoPlane, PlaneKind,
+    CheckpointStart, DurableAck, DurablePlane, JournalCut, JournalRecord, JournalSeq, LedgerChange,
+    NoPlane, PlaneKind,
 };
 
 /// The local profile as the ground: no checkpoints, replay from the start.
 impl CheckpointLog for NoPlane {
-    fn hydrated_watermark(&self) -> JournalSeq {
-        JournalSeq(0)
+    fn hydrated_watermark(&self) -> Option<JournalSeq> {
+        Some(JournalSeq(0))
+    }
+
+    fn hydrate_onto_cache(
+        &self,
+        profile_dir: &Path,
+        _keep_unbacked: bool,
+    ) -> Result<HydrateOutcome, String> {
+        self.hydrate(profile_dir)
+    }
+
+    fn begin_checkpoint_covering(
+        &self,
+        profile_dir: &Path,
+        trace: &FlushTrace,
+        _cut: JournalCut,
+    ) -> Result<CheckpointStart, String> {
+        self.begin_checkpoint(profile_dir, trace)
     }
 }
 

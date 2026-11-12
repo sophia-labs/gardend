@@ -19,30 +19,37 @@
 //!
 //! 1. `begin_checkpoint`: refuse if this cell was fenced; take the base (the
 //!    committed checkpoint, held in memory, read from the pointer once);
-//!    seal the journal if one is attached (`H0`, before the capture); give
-//!    the capture the base's directory form (a skeleton of its store
-//!    directories, which is all the clean-store rule and the hydrated-clean
-//!    proof read) and a fresh sequence, never reused.
+//!    remember the journal cut the caller took before it (`H0`; none for a
+//!    plane without a journal); give the capture the base's directory form (a
+//!    skeleton of its store directories, which is all the clean-store rule and
+//!    the hydrated-clean proof read) and a fresh sequence, never reused.
 //! 2. The capture (`cell_durability`, unchanged).
 //! 3. `checkpoint`: check completeness against the live profile, then
 //!    release the store lifecycle gate before reading a byte; hash, skip what
 //!    the base holds, upload the rest in parallel; if the content equals the
-//!    base, `Unchanged`; else PUT the manifest and commit it through the
-//!    pointer. Only after the commit: `mark_visible`, the watermark
-//!    acknowledgements, the in-memory base, the journal's truncation. A kill
-//!    anywhere before the commit leaves the previous checkpoint current and
-//!    whole; what was uploaded is garbage for [`gc`].
+//!    base (and the base's watermark already covers the cut's effects),
+//!    `Unchanged`; else PUT the manifest with `journal_watermark = H0` and
+//!    commit it through the pointer. Only after the commit: `mark_visible`,
+//!    the watermark acknowledgements, the in-memory base; the commit's
+//!    `Coverage::journal` is `H0`, which the caller hands to the journal. A
+//!    kill anywhere before the commit leaves the previous checkpoint current
+//!    and whole; what was uploaded is garbage for [`gc`].
 //!
 //! # The journal
 //!
-//! The plane takes a journal behind [`CheckpointJournal`] (seal before the
-//! capture, truncate after the commit). The journal's write path (`journal`,
-//! `durable`, `seal_and_ship`, `ingest_barrier`, `replay`) is the journal
-//! lane's (storage design section 5 row 4). Without a journal, this plane is
-//! a checkpoint-only plane with the snapshot plane's promise: those methods
-//! answer as a plane that keeps no journal (a write is durable once a
-//! committed checkpoint covers its epoch). With one attached, they refuse,
-//! until the journal lane wires them.
+//! This plane never calls a journal. A journaled checkpoint
+//! (`journal::plane::JournaledPlane`, which `durable_plane::joined` builds
+//! over this plane) seals the journal and flushes the dirty rooms first, then
+//! begins the checkpoint here with the cut
+//! ([`CheckpointLog::begin_checkpoint_covering`]), and tells the journal of
+//! the commit afterwards, so the order of design section 4.2 is enforced in
+//! one function and truncation follows only a successful pointer commit.
+//! Through the plain `DurablePlane` methods this plane is checkpoint-only,
+//! with the snapshot plane's promise (a write is durable once a committed
+//! checkpoint covers its epoch): `journal`, `durable`, `seal_and_ship`,
+//! `ingest_barrier` and `replay` answer as a plane that keeps no journal.
+//!
+//! [`CheckpointLog::begin_checkpoint_covering`]: crate::journal::plane::CheckpointLog::begin_checkpoint_covering
 
 // The cold seam's calls (`fetch_cold` callers, storage design section 5 row
 // 11), garbage collection and repack (a scheduled job) and the tests are the
@@ -75,7 +82,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, Commit, Coverage, DurableAck,
-    DurablePlane, DurableWait, JournalRecord, JournalSeq, PlaneKind,
+    DurablePlane, DurableWait, JournalCut, JournalRecord, JournalSeq, PlaneKind,
 };
 use crate::cell_durability::{
     begin_profile_hydration, finish_profile_hydration, Capture, CapturedStore, FlushOutcome,
@@ -123,8 +130,6 @@ const SKELETON_DIR: &str = "skeleton";
 /// (`cell_durability::copy_registered_store_sidecars`): they come from the
 /// capture, never from the base.
 const STORE_SIDECARS: [&str; 1] = ["constitution.ttl"];
-const JOURNAL_NOT_WIRED: &str = "a journal is attached to this object plane, but its write path \
-     belongs to the journal lane (cloud-4 storage design section 5 row 4) and is not wired here";
 
 /// A local path or an HTTP(S) URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,19 +309,6 @@ impl ObjectPlaneConfig {
     }
 }
 
-/// What a checkpoint needs from the journal (storage design section 4.2
-/// steps 1 and 7). The journal lane implements it.
-pub(crate) trait CheckpointJournal: Send + Sync {
-    /// Seal the open batch and return the newest sealed batch (`H0`), or
-    /// `None` if nothing was ever journaled. Every record in a batch at or
-    /// below it has its local effect applied. Called before the capture.
-    fn seal_for_checkpoint(&self) -> Result<Option<JournalSeq>, String>;
-
-    /// A checkpoint covering every batch at or below `through` has
-    /// committed: the journal may drop them.
-    fn truncate_through(&self, through: JournalSeq) -> Result<(), String>;
-}
-
 /// The committed checkpoint this plane checkpoints against.
 pub(crate) struct BaseCheckpoint {
     pub(crate) pointer: PointerRecord,
@@ -327,8 +319,50 @@ pub(crate) struct BaseCheckpoint {
 struct Attempt {
     label: String,
     seq: u64,
-    journal: Option<JournalSeq>,
+    /// The journal cut taken before this attempt; `None` for a plane with no
+    /// journal (the checkpoint then claims no journal position).
+    journal: Option<JournalCut>,
     base: Option<Arc<BaseCheckpoint>>,
+}
+
+/// What the last hydrate restored or kept, as a journal position
+/// ([`CheckpointLog::hydrated_watermark`]).
+///
+/// [`CheckpointLog::hydrated_watermark`]: crate::journal::plane::CheckpointLog::hydrated_watermark
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Hydrated {
+    /// No checkpoint (a fresh graph, or no hydrate yet): position 0.
+    #[default]
+    NoCheckpoint,
+    /// A checkpoint whose manifest records `journal_watermark`.
+    Covers(u64),
+    /// A checkpoint taken without a journal: it makes no journal claim.
+    NoClaim,
+}
+
+impl Hydrated {
+    fn of(manifest: &Manifest) -> Self {
+        match manifest.journal_watermark {
+            Some(watermark) => Self::Covers(watermark),
+            None => Self::NoClaim,
+        }
+    }
+}
+
+/// How hydrate treats a profile that already holds files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WarmPolicy {
+    /// The checkpoint-only plane: keep it when it descends from exactly the
+    /// committed checkpoint (the profile-origin marker), or when there is no
+    /// checkpoint at all.
+    KeepDescendant,
+    /// The disk is a cache (a journaled plane): never keep a profile when a
+    /// checkpoint exists, because the disk may hold effects the journal never
+    /// received and replay onto it could mix them with older records. With no
+    /// checkpoint, keep it only when `keep_unbacked` (the journal is empty too,
+    /// so the profile is the graph's only copy: the first boot of a seeded or
+    /// imported profile).
+    Cache { keep_unbacked: bool },
 }
 
 #[derive(Default)]
@@ -339,6 +373,8 @@ struct PlaneState {
     profile_dir: Option<PathBuf>,
     /// Set by a refused commit; every later checkpoint is refused.
     fenced: Option<String>,
+    /// What the last hydrate restored or kept.
+    hydrated: Hydrated,
     attempt: Option<Attempt>,
     /// Manifest keys this process stored and has not seen superseded, to
     /// recognise a commit of its own whose answer was lost.
@@ -350,7 +386,6 @@ struct Inner {
     config: ObjectPlaneConfig,
     store: Box<dyn ObjectStore>,
     pointer: Box<dyn CheckpointPointer>,
-    journal: Option<Arc<dyn CheckpointJournal>>,
     state: Mutex<PlaneState>,
     cache: Mutex<HashCache>,
     labels: AtomicU64,
@@ -419,22 +454,20 @@ impl ObjectPlane {
             Endpoint::Local(path) => Box::new(FilePointer::new(path.clone())),
             Endpoint::Http(url) => Box::new(HttpPointer::new(url, config.pointer_token.clone())?),
         };
-        Ok(Self::with_parts(config, store, pointer, None))
+        Ok(Self::with_parts(config, store, pointer))
     }
 
-    /// The plane over a given transport, pointer and journal.
+    /// The plane over a given transport and pointer.
     pub(crate) fn with_parts(
         config: ObjectPlaneConfig,
         store: Box<dyn ObjectStore>,
         pointer: Box<dyn CheckpointPointer>,
-        journal: Option<Arc<dyn CheckpointJournal>>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 config,
                 store,
                 pointer,
-                journal,
                 state: Mutex::new(PlaneState::default()),
                 cache: Mutex::new(HashCache::default()),
                 labels: AtomicU64::new(0),
@@ -444,6 +477,12 @@ impl ObjectPlane {
 
     pub(crate) fn store(&self) -> &dyn ObjectStore {
         &*self.inner.store
+    }
+
+    /// What this plane was configured with: among it the epoch and holder
+    /// every commit carries.
+    pub(crate) fn config(&self) -> &ObjectPlaneConfig {
+        &self.inner.config
     }
 
     /// The content hash the current checkpoint records for a profile file:
@@ -934,23 +973,16 @@ fn kill_point(point: KillPoint) -> Result<(), String> {
     Ok(())
 }
 
-// ------------------------------------------------------------- the plane
+// ------------------------------------------------------- the plane's steps
 
-impl DurablePlane for ObjectPlane {
-    fn kind(&self) -> PlaneKind {
-        PlaneKind::Object
-    }
-
-    /// Make the profile hold the committed checkpoint (`docs/object-plane.md`,
-    /// "Hydrate"):
-    ///
-    /// * no checkpoint yet: the profile is used as it is (`Fresh` when empty;
-    ///   `WarmProfile` otherwise, and the first checkpoint uploads it);
-    /// * an empty profile: every file of the checkpoint, verified (`Restored`);
-    /// * a non-empty profile: kept (`WarmProfile`) only when the local marker
-    ///   says it descends from exactly the committed checkpoint; otherwise it
-    ///   is moved aside, never deleted, and the checkpoint is hydrated.
-    fn hydrate(&self, profile_dir: &Path) -> Result<HydrateOutcome, String> {
+impl ObjectPlane {
+    /// Hydrate under `policy` (see [`WarmPolicy`]); the trait's `hydrate` is
+    /// `KeepDescendant`, a journaled plane's is `Cache`.
+    fn hydrate_with(
+        &self,
+        profile_dir: &Path,
+        policy: WarmPolicy,
+    ) -> Result<HydrateOutcome, String> {
         let epoch_before_copy = begin_profile_hydration(profile_dir);
         let state_dir = self.state_dir(profile_dir)?;
         remove_stale_staging(profile_dir);
@@ -959,9 +991,27 @@ impl DurablePlane for ObjectPlane {
             state.profile_dir = Some(profile_dir.to_path_buf());
             state.residency = Residency::all_resident();
             state.base = None;
+            state.hydrated = Hydrated::NoCheckpoint;
         }
-        let non_empty = has_content(profile_dir);
+        let mut non_empty = has_content(profile_dir);
         let Some(record) = self.inner.pointer.read()? else {
+            if non_empty
+                && policy
+                    == (WarmPolicy::Cache {
+                        keep_unbacked: false,
+                    })
+            {
+                let displaced = displace(profile_dir)?;
+                log::warn!(
+                    "object hydrate: {} holds no checkpoint, but the journal holds batches, so \
+                     the profile {} is not the graph's only copy and may hold effects the \
+                     journal never received; moved it aside to {}",
+                    self.inner.pointer.describe(),
+                    profile_dir.display(),
+                    displaced.display()
+                );
+                non_empty = false;
+            }
             log::info!(
                 "object hydrate: {} holds no checkpoint yet; {} profile {}",
                 self.inner.pointer.describe(),
@@ -985,13 +1035,16 @@ impl DurablePlane for ObjectPlane {
         let base = self.load_base(record)?;
         let origin = ProfileOrigin::of(&self.inner.config.graph, &base.pointer, profile_dir);
         if non_empty {
-            if read_origin(&state_dir).as_ref() == Some(&origin) {
+            let descends = read_origin(&state_dir).as_ref() == Some(&origin);
+            if descends && policy == WarmPolicy::KeepDescendant {
                 log::info!(
                     "object hydrate skipped: {} descends from checkpoint {} (same-disk restart)",
                     profile_dir.display(),
                     base.pointer.seq
                 );
-                self.lock().base = Some(base);
+                let mut state = self.lock();
+                state.hydrated = Hydrated::of(&base.manifest);
+                state.base = Some(base);
                 return Ok(HydrateOutcome {
                     mode: HydrateMode::WarmProfile,
                     snapshot_id: None,
@@ -1000,8 +1053,14 @@ impl DurablePlane for ObjectPlane {
             }
             let displaced = displace(profile_dir)?;
             log::warn!(
-                "object hydrate: {} does not descend from checkpoint {}; moved it aside to {}",
+                "object hydrate: {} {} checkpoint {}; moved it aside to {}",
                 profile_dir.display(),
+                if descends {
+                    "descends from, but a journaled plane treats its disk as a cache and never \
+                     replays onto it,"
+                } else {
+                    "does not descend from"
+                },
                 base.pointer.seq,
                 displaced.display()
             );
@@ -1039,7 +1098,11 @@ impl DurablePlane for ObjectPlane {
             profile_dir.display(),
             started.elapsed()
         );
-        self.lock().base = Some(base);
+        {
+            let mut state = self.lock();
+            state.hydrated = Hydrated::of(&base.manifest);
+            state.base = Some(base);
+        }
         Ok(HydrateOutcome {
             mode: HydrateMode::Restored,
             snapshot_id: Some(snapshot_id),
@@ -1047,17 +1110,13 @@ impl DurablePlane for ObjectPlane {
         })
     }
 
-    fn replay(&self, _profile_dir: &Path) -> Result<(), String> {
-        match &self.inner.journal {
-            None => Ok(()),
-            Some(_) => Err(format!("journal replay: {JOURNAL_NOT_WIRED}")),
-        }
-    }
-
-    fn begin_checkpoint(
+    /// Admission and base for one attempt; `journal` is the cut the caller
+    /// took before it (`None`: this plane keeps no journal).
+    fn begin_with(
         &self,
         profile_dir: &Path,
         trace: &FlushTrace,
+        journal: Option<JournalCut>,
     ) -> Result<CheckpointStart, String> {
         let started = Instant::now();
         let fenced = self.lock().fenced.clone();
@@ -1070,12 +1129,6 @@ impl DurablePlane for ObjectPlane {
         let state_dir = self.state_dir(profile_dir)?;
         let previous = match &base {
             Some(base) => Some(ensure_skeleton(&state_dir, base)?),
-            None => None,
-        };
-        // H0 before the capture (design section 4.2 step 1): every record in
-        // a batch at or below it has its effect on the disk the capture reads.
-        let journal = match &self.inner.journal {
-            Some(journal) => journal.seal_for_checkpoint()?,
             None => None,
         };
         let base_seq = base.as_ref().map_or(0, |base| base.pointer.seq);
@@ -1104,13 +1157,8 @@ impl DurablePlane for ObjectPlane {
         }))
     }
 
-    /// Nothing was uploaded for an attempt whose capture deferred.
-    fn abandon_checkpoint(&self, base: CheckpointBase) -> Result<(), String> {
-        let _ = self.take_attempt(&base.staging_label);
-        Ok(())
-    }
-
-    fn checkpoint(
+    /// Publish a capture taken against `base` (the trait's `checkpoint`).
+    fn publish(
         &self,
         base: CheckpointBase,
         mut capture: Capture,
@@ -1165,11 +1213,17 @@ impl DurablePlane for ObjectPlane {
 
         trace.set_phase(FailedPhase::Decision);
         let decision = trace.timer(TimingPhase::Decision);
-        let journal = attempt.journal.map(|journal| journal.0);
+        // The watermark this checkpoint claims: `H0` of the cut, or none.
+        let journal = attempt.journal.map(|cut| cut.sealed.0);
         if let Some(base) = &attempt.base {
-            let journal_covered = match (journal, base.manifest.journal_watermark) {
+            // Unchanged needs the base to hold every effect of the cut too: a
+            // record above the base's watermark that changed the disk must be
+            // claimed by a new checkpoint before the journal may drop it. The
+            // checkpoint markers the journal sequences after each commit
+            // change nothing and do not count.
+            let journal_covered = match (attempt.journal, base.manifest.journal_watermark) {
                 (None, _) => true,
-                (Some(sealed), Some(covered)) => sealed <= covered,
+                (Some(cut), Some(covered)) => cut.effects.0 <= covered,
                 (Some(_), None) => false,
             };
             if journal_covered && same_content(&base.manifest.files, &built.files) {
@@ -1242,17 +1296,14 @@ impl DurablePlane for ObjectPlane {
         // Committed and current; nothing older is retired here (that is the
         // scheduled garbage collection's).
         capture.acknowledge_committed(trace);
+        // The caller tells the journal (`JournaledPlane::checkpoint`): only
+        // now, after the pointer commit, may it drop what `H0` covers.
         let covers = Coverage {
             write_epoch: capture.coverage().write_epoch,
-            journal: attempt.journal,
+            journal: attempt.journal.map(|cut| cut.sealed),
         };
         let files = manifest.files.len();
         self.committed(&profile_dir, record, manifest);
-        if let (Some(journal), Some(through)) = (&self.inner.journal, attempt.journal) {
-            if let Err(error) = journal.truncate_through(through) {
-                log::warn!("object checkpoint {seq} committed; journal truncation failed: {error}");
-            }
-        }
         log::info!(
             "object checkpoint {seq} committed as {key}: {files} files, {} objects uploaded \
              ({} bytes), {} files reused, {} stores backed up, in {:?}",
@@ -1264,36 +1315,71 @@ impl DurablePlane for ObjectPlane {
         );
         Ok(CheckpointOutcome::Published(Commit { outcome, covers }))
     }
+}
+
+// ------------------------------------------------------------- the plane
+
+impl DurablePlane for ObjectPlane {
+    fn kind(&self) -> PlaneKind {
+        PlaneKind::Object
+    }
+
+    /// Make the profile hold the committed checkpoint (`docs/object-plane.md`,
+    /// "Hydrate"):
+    ///
+    /// * no checkpoint yet: the profile is used as it is (`Fresh` when empty;
+    ///   `WarmProfile` otherwise, and the first checkpoint uploads it);
+    /// * an empty profile: every file of the checkpoint, verified (`Restored`);
+    /// * a non-empty profile: kept (`WarmProfile`) only when the local marker
+    ///   says it descends from exactly the committed checkpoint; otherwise it
+    ///   is moved aside, never deleted, and the checkpoint is hydrated.
+    fn hydrate(&self, profile_dir: &Path) -> Result<HydrateOutcome, String> {
+        self.hydrate_with(profile_dir, WarmPolicy::KeepDescendant)
+    }
+
+    fn replay(&self, _profile_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn begin_checkpoint(
+        &self,
+        profile_dir: &Path,
+        trace: &FlushTrace,
+    ) -> Result<CheckpointStart, String> {
+        self.begin_with(profile_dir, trace, None)
+    }
+
+    /// Nothing was uploaded for an attempt whose capture deferred.
+    fn abandon_checkpoint(&self, base: CheckpointBase) -> Result<(), String> {
+        let _ = self.take_attempt(&base.staging_label);
+        Ok(())
+    }
+
+    fn checkpoint(
+        &self,
+        base: CheckpointBase,
+        capture: Capture,
+        trace: &FlushTrace,
+    ) -> Result<CheckpointOutcome, String> {
+        self.publish(base, capture, trace)
+    }
 
     fn journal(&self, _records: &[JournalRecord<'_>]) -> Result<Option<JournalSeq>, String> {
-        match &self.inner.journal {
-            None => Ok(None),
-            Some(_) => Err(JOURNAL_NOT_WIRED.to_string()),
-        }
+        Ok(None)
     }
 
     fn durable(&self, _seq: JournalSeq) -> DurableWait {
-        let ack = match &self.inner.journal {
-            None => DurableAck::NoJournal,
-            Some(_) => DurableAck::Failed(JOURNAL_NOT_WIRED.to_string()),
-        };
-        Box::pin(std::future::ready(ack))
+        Box::pin(std::future::ready(DurableAck::NoJournal))
     }
 
     fn seal_and_ship(&self) -> Result<(), String> {
-        match &self.inner.journal {
-            None => Ok(()),
-            Some(_) => Err(JOURNAL_NOT_WIRED.to_string()),
-        }
+        Ok(())
     }
 
     /// Without a journal a bulk load is captured by the next checkpoint like
     /// any other write.
     fn ingest_barrier(&self, _store: &oxigraph::store::Store) -> Result<(), String> {
-        match &self.inner.journal {
-            None => Ok(()),
-            Some(_) => Err(JOURNAL_NOT_WIRED.to_string()),
-        }
+        Ok(())
     }
 
     /// Write an absent cold file from its objects. Every file is resident in
@@ -1369,5 +1455,34 @@ impl DurablePlane for ObjectPlane {
             state.residency.mark_resident(rel);
         }
         Ok(())
+    }
+}
+
+/// The object plane is the checkpoint half of a journaled plane
+/// (`journal::plane::JournaledPlane`, built by `durable_plane::joined`).
+impl crate::journal::plane::CheckpointLog for ObjectPlane {
+    fn hydrated_watermark(&self) -> Option<JournalSeq> {
+        match self.lock().hydrated {
+            Hydrated::NoCheckpoint => Some(JournalSeq(0)),
+            Hydrated::Covers(watermark) => Some(JournalSeq(watermark)),
+            Hydrated::NoClaim => None,
+        }
+    }
+
+    fn hydrate_onto_cache(
+        &self,
+        profile_dir: &Path,
+        keep_unbacked: bool,
+    ) -> Result<HydrateOutcome, String> {
+        self.hydrate_with(profile_dir, WarmPolicy::Cache { keep_unbacked })
+    }
+
+    fn begin_checkpoint_covering(
+        &self,
+        profile_dir: &Path,
+        trace: &FlushTrace,
+        cut: JournalCut,
+    ) -> Result<CheckpointStart, String> {
+        self.begin_with(profile_dir, trace, Some(cut))
     }
 }

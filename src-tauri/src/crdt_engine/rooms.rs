@@ -1435,14 +1435,7 @@ impl RoomRegistry {
     /// Returns the number of rooms written. A failure is logged and does not
     /// stop the remaining rooms.
     pub(crate) async fn flush_dirty_rooms(&self) -> usize {
-        let dirty: Vec<RoomEntry> = match self.rooms.lock() {
-            Ok(rooms) => rooms
-                .values()
-                .filter(|entry| !entry.is_evicted() && entry.needs_flush())
-                .cloned()
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let dirty = self.rooms_needing_flush();
         let mut written = 0;
         for entry in dirty {
             match entry {
@@ -1483,6 +1476,20 @@ impl RoomRegistry {
             Err(error) => log::error!("shutdown full flush join: {error}"),
         }
         written
+    }
+
+    /// The rooms that hold state their files lack: Y.Doc rooms whose sidecar
+    /// lags, and every ledger room (its barrier is a no-op when nothing was
+    /// written).
+    fn rooms_needing_flush(&self) -> Vec<RoomEntry> {
+        match self.rooms.lock() {
+            Ok(rooms) => rooms
+                .values()
+                .filter(|entry| !entry.is_evicted() && entry.needs_flush())
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Remove every hosted room for a graph and synchronously cancel its
@@ -4071,6 +4078,82 @@ pub(crate) async fn serve_convergent<C: Convergent>(
             FrameKind::Awareness,
             Message::Awareness(removal).encode_v1(),
         );
+    }
+}
+
+/// A journaled checkpoint's room flush (cloud-4 storage design section 4.2
+/// step 2): every dirty room reaches its file after the journal seal and
+/// before the capture. Unlike the shutdown flush, a room that cannot be
+/// written fails the checkpoint: its journaled edits would otherwise be
+/// claimed by a checkpoint that does not hold them. Synchronous, for the
+/// checkpoint's blocking thread: each room's async flush runs on a fresh
+/// thread, never on a runtime worker. Ledger rooms get their barrier (the
+/// bytes are on the file); the capture reads files, not media, so no full
+/// flush is owed here.
+impl crate::durable_plane::DirtyRooms for RoomRegistry {
+    fn flush_dirty_rooms(&self) -> Result<usize, String> {
+        let mut written = 0;
+        let mut failures = Vec::new();
+        for entry in self.rooms_needing_flush() {
+            match entry {
+                RoomEntry::YDoc(room) => {
+                    let path = room.state_path.clone();
+                    match block_on_fresh_thread(async move {
+                        room.flush_state_under_lifecycle(false).await
+                    }) {
+                        Ok(true) => written += 1,
+                        Ok(false) => {}
+                        Err(error) => failures.push(format!("{}: {error}", path.display())),
+                    }
+                }
+                RoomEntry::Ledger(room) => {
+                    match block_on_fresh_thread(async move { room.persist().await }) {
+                        Ok(()) => written += 1,
+                        Err(error) => failures.push(format!("a ledger room: {error}")),
+                    }
+                }
+            }
+        }
+        if failures.is_empty() {
+            Ok(written)
+        } else {
+            Err(format!(
+                "{} of the dirty rooms could not be written ({}); {written} were",
+                failures.len(),
+                failures.join("; ")
+            ))
+        }
+    }
+}
+
+/// The rooms of a running app, for a journaled plane: the registry is looked
+/// up when a checkpoint runs, so this can be registered before the app has
+/// created one (then there is nothing to flush).
+#[cfg_attr(feature = "desktop", allow(dead_code))] // registered by the headless cell only
+pub(crate) struct HostedRooms(pub(crate) AppHandle);
+
+impl crate::durable_plane::DirtyRooms for HostedRooms {
+    fn flush_dirty_rooms(&self) -> Result<usize, String> {
+        match self.0.try_state::<RoomRegistry>() {
+            Some(registry) => crate::durable_plane::DirtyRooms::flush_dirty_rooms(&*registry),
+            None => Ok(0),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Room {
+    /// A websocket frame applied to the in-memory doc with its sidecar write
+    /// deferred, as `apply_client_frame` applies one on a bound room, but with
+    /// no group commit armed: the room stays dirty until something flushes it.
+    /// This holds the room inside the window between a deferred frame and its
+    /// group commit (250 ms, or forever if the commit fails), which is where a
+    /// checkpoint that skipped the room flush would lose the frame.
+    pub(crate) async fn apply_frame_in_memory_for_test(
+        &self,
+        update: &[u8],
+    ) -> Result<bool, String> {
+        self.apply_client_update_inner(update, Some(1), true).await
     }
 }
 

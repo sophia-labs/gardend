@@ -2,6 +2,34 @@
 //! hydration and checkpoints (the object plane) and answers the journal-facing operations
 //! (`journal`, `durable`, `seal_and_ship`, `ingest_barrier`, `replay`) from a [`Journal`]
 //! with a sink. `NoPlane` and `LocalSnapshotPlane` are untouched: neither keeps a journal.
+//! `durable_plane::joined` builds the one instance gardend runs, over the object plane.
+//!
+//! # A checkpoint, in the only order that is safe (design section 4.2)
+//!
+//! [`JournaledPlane::begin_checkpoint`] and [`JournaledPlane::checkpoint`] own the order; no
+//! caller can get it wrong:
+//!
+//! 1. `H0` and the effects mark from [`Journal::checkpoint_cut`] (seals the open batch);
+//! 2. every dirty room flushed to its sidecar ([`DirtyRooms`]): a deferred websocket frame
+//!    is journaled when it is applied in memory, so without this a checkpoint could claim
+//!    a record whose effect is only in memory;
+//! 3. the inner plane's base for the capture, which the flush funnel then takes;
+//! 4. publication by the inner plane, whose commit claims `journal_watermark = H0`;
+//! 5. only after the pointer commit succeeded, [`Journal::checkpoint_committed`]: those
+//!    records are durable, the sink may drop them, barriers below them are released.
+//!
+//! A plane with a journal refuses to checkpoint until the process has registered its rooms
+//! ([`JournaledPlane::register_rooms`]; [`crate::durable_plane::NoRooms`] where there are
+//! none), so a missing registration fails loudly instead of losing typing.
+//!
+//! # The disk is a cache
+//!
+//! [`JournaledPlane::hydrate`] never replays onto a profile the inner plane could have kept
+//! from an earlier process: such a disk may hold effects the journal never received, and
+//! replaying older records over them would mix the two. It keeps a non-empty profile only
+//! when neither a checkpoint nor a journal batch exists (the profile is then the graph's only
+//! copy, as for the first boot of an imported profile), and sequences an ingest barrier for
+//! it at resume: nothing after it is relied on until a checkpoint holds the profile.
 //!
 //! The seam's `JournalRecord`s are converted to journal [`Record`]s with paths relative
 //! to the profile. Two of them carry less than replay needs; until the write-path lane
@@ -14,25 +42,48 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::record::{check_relative, Record};
 use super::replay::{self, Appliers};
 use super::sink::JournalSink;
-use super::{Journal, ResumePoint};
-use crate::cell_durability::{Capture, HydrateOutcome};
+use super::{Journal, JournalError, ResumePoint};
+use crate::cell_durability::{Capture, HydrateMode, HydrateOutcome};
 use crate::cell_durability_trace::FlushTrace;
 use crate::durable_plane::{
-    CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, DurablePlane, DurableWait,
-    JournalRecord, JournalSeq, PlaneKind,
+    CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, DirtyRooms, DurablePlane,
+    DurableWait, JournalCut, JournalRecord, JournalSeq, PlaneKind,
 };
 
-/// What a plane that pairs with a journal must say about its checkpoints.
+/// What a plane that pairs with a journal must offer: the checkpoint half of a journaled
+/// plane. The object plane implements it (`durable_plane::object`).
 pub(crate) trait CheckpointLog: DurablePlane {
-    /// The journal watermark `W` of the checkpoint the last `hydrate` restored:
-    /// `JournalSeq(0)` when it restored none.
-    fn hydrated_watermark(&self) -> JournalSeq;
+    /// The journal position of the checkpoint the last `hydrate` restored or kept:
+    /// `Some(JournalSeq(0))` when there was none, `Some(W)` for a checkpoint whose manifest
+    /// records `journal_watermark = W`, and `None` for a checkpoint that makes no claim
+    /// about any journal (taken by a plane that had none). Replay starts above it.
+    fn hydrated_watermark(&self) -> Option<JournalSeq>;
+
+    /// `hydrate`, on a disk that is only a cache: never keep a non-empty profile when a
+    /// checkpoint exists (move it aside, never delete it); with no checkpoint keep it only
+    /// when `keep_unbacked` (the journal holds nothing either), else move it aside too.
+    fn hydrate_onto_cache(
+        &self,
+        profile_dir: &Path,
+        keep_unbacked: bool,
+    ) -> Result<HydrateOutcome, String>;
+
+    /// `begin_checkpoint` for a capture that follows `cut`: if it commits, the checkpoint
+    /// claims `journal_watermark = cut.sealed` and its `Coverage::journal` says so; it is
+    /// `Unchanged` only if its base holds the same content and a watermark at or above
+    /// `cut.effects`.
+    fn begin_checkpoint_covering(
+        &self,
+        profile_dir: &Path,
+        trace: &FlushTrace,
+        cut: JournalCut,
+    ) -> Result<CheckpointStart, String>;
 }
 
 /// A plane with a journal. See the module documentation.
@@ -40,7 +91,14 @@ pub(crate) struct JournaledPlane<P> {
     inner: P,
     journal: Arc<Journal>,
     sink: Arc<dyn JournalSink>,
-    profile_dir: PathBuf,
+    /// The profile the seam's absolute paths are made relative to: given at construction
+    /// or learnt from `hydrate`.
+    profile_dir: Mutex<Option<PathBuf>>,
+    /// What every checkpoint flushes between the journal seal and the capture.
+    rooms: Mutex<Option<Arc<dyn DirtyRooms>>>,
+    /// The hydrated profile is the graph's only copy (no checkpoint, an empty journal):
+    /// replay sequences an ingest barrier for it at resume.
+    unbacked_profile: Mutex<bool>,
     appliers: Appliers,
     seal_timeout: Duration,
     replay_page_bytes: usize,
@@ -53,15 +111,39 @@ impl<P: CheckpointLog> JournaledPlane<P> {
         sink: Arc<dyn JournalSink>,
         profile_dir: PathBuf,
     ) -> JournaledPlane<P> {
+        let plane = JournaledPlane::unbound(inner, journal, sink);
+        *lock(&plane.profile_dir) = Some(profile_dir);
+        plane
+    }
+
+    /// A plane that learns its profile from `hydrate` (gardend selects its plane before
+    /// it knows where the profile is hydrated).
+    pub(crate) fn unbound(
+        inner: P,
+        journal: Arc<Journal>,
+        sink: Arc<dyn JournalSink>,
+    ) -> JournaledPlane<P> {
         JournaledPlane {
             inner,
             journal,
             sink,
-            profile_dir,
+            profile_dir: Mutex::new(None),
+            rooms: Mutex::new(None),
+            unbacked_profile: Mutex::new(false),
             appliers: Appliers::default(),
             seal_timeout: Duration::from_secs(30),
             replay_page_bytes: 8 * 1024 * 1024,
         }
+    }
+
+    /// The rooms every checkpoint flushes after the journal seal and before the capture.
+    /// Until this is called the plane refuses to checkpoint.
+    pub(crate) fn register_rooms(&self, rooms: Arc<dyn DirtyRooms>) {
+        *lock(&self.rooms) = Some(rooms);
+    }
+
+    fn bind_profile(&self, profile_dir: &Path) {
+        *lock(&self.profile_dir) = Some(profile_dir.to_path_buf());
     }
 
     /// The appliers replay uses; file and Y.Doc appliers for the profile fill any gap.
@@ -83,6 +165,39 @@ impl<P: CheckpointLog> JournaledPlane<P> {
     pub(crate) fn journal_handle(&self) -> &Arc<Journal> {
         &self.journal
     }
+
+    pub(crate) fn sink(&self) -> &Arc<dyn JournalSink> {
+        &self.sink
+    }
+
+    /// Where replay starts: the hydrated checkpoint's watermark. A checkpoint that makes no
+    /// journal claim is usable only over an empty journal: otherwise nothing says which of
+    /// the journal's batches it already holds, and replaying them could undo its writes.
+    fn replay_start(&self) -> Result<JournalSeq, String> {
+        if let Some(watermark) = self.inner.hydrated_watermark() {
+            return Ok(watermark);
+        }
+        let page = self
+            .sink
+            .read_after(JournalSeq(0), 1)
+            .map_err(|error| format!("journal replay: read the sink: {error}"))?;
+        if page.head.0 == 0 && page.floor.0 == 0 && page.batches.is_empty() {
+            Ok(JournalSeq(0))
+        } else {
+            Err(format!(
+                "the hydrated checkpoint was taken without a journal and makes no claim about \
+                 one, but the journal holds batches (head {}, floor {}): which of them the \
+                 checkpoint already holds is unknown, so replay refuses",
+                page.head.0, page.floor.0
+            ))
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// One seam record, as the journal will hold it.
@@ -162,15 +277,27 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
         self.inner.kind()
     }
 
+    /// Hydrate onto a disk that is only a cache (see the module documentation): a
+    /// non-empty profile is kept only when there is neither a checkpoint nor a journal
+    /// batch, and is then owed a barrier at resume.
     fn hydrate(&self, profile_dir: &Path) -> Result<HydrateOutcome, String> {
-        self.inner.hydrate(profile_dir)
+        self.bind_profile(profile_dir);
+        let page = self
+            .sink
+            .read_after(JournalSeq(0), 1)
+            .map_err(|error| format!("hydrate: read the journal sink: {error}"))?;
+        let journal_empty = page.head.0 == 0 && page.floor.0 == 0 && page.batches.is_empty();
+        let outcome = self.inner.hydrate_onto_cache(profile_dir, journal_empty)?;
+        *lock(&self.unbacked_profile) = outcome.mode == HydrateMode::WarmProfile;
+        Ok(outcome)
     }
 
     /// Replay the sink's batches above the hydrated checkpoint, then continue the journal's
     /// sequence above them. Run before `boot_write_epoch` is read (design section 4.4).
     fn replay(&self, profile_dir: &Path) -> Result<(), String> {
+        self.bind_profile(profile_dir);
         self.inner.replay(profile_dir)?;
-        let after = self.inner.hydrated_watermark();
+        let after = self.replay_start()?;
         let appliers = self.appliers.clone().or_profile(profile_dir);
         let report = replay::replay(&*self.sink, after, &appliers, self.replay_page_bytes)
             .map_err(|error| format!("journal replay above {}: {error}", after.0))?;
@@ -188,25 +315,73 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
                 floor: report.floor,
                 checkpoint: after,
             })
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if std::mem::take(&mut *lock(&self.unbacked_profile)) {
+            // The profile this process kept is on this disk only, like a bulk load: hold
+            // every later batch until a checkpoint holds it (one is owed at once).
+            let barrier = self
+                .journal
+                .ingest_barrier(None, None)
+                .map_err(|error| error.to_string())?;
+            log::warn!(
+                "journal: the profile {} is the graph's only copy (no checkpoint, an empty \
+                 journal); barrier {} holds every later write until the first checkpoint",
+                profile_dir.display(),
+                barrier.0
+            );
+        }
+        Ok(())
     }
 
+    /// Steps 1 to 3 of a checkpoint (see the module documentation): the journal cut, then
+    /// the dirty rooms, then the inner plane's base. A journal that has stopped for good
+    /// answers `Fenced`: nothing this process does can become durable any more.
     fn begin_checkpoint(
         &self,
         profile_dir: &Path,
         trace: &FlushTrace,
     ) -> Result<CheckpointStart, String> {
-        self.inner.begin_checkpoint(profile_dir, trace)
+        let rooms = lock(&self.rooms).clone().ok_or_else(|| {
+            "checkpoint refused: this journaled plane has no rooms registered \
+             (JournaledPlane::register_rooms), so it cannot flush typing that is still in \
+             memory before the capture"
+                .to_string()
+        })?;
+        let cut = match self.journal.checkpoint_cut() {
+            Ok(cut) => cut,
+            Err(JournalError::Failed(reason)) => {
+                log::warn!("checkpoint refused before any work: the journal stopped: {reason}");
+                return Ok(CheckpointStart::Fenced);
+            }
+            Err(error) => return Err(format!("checkpoint: the journal seal failed: {error}")),
+        };
+        let flushed = rooms.flush_dirty_rooms().map_err(|error| {
+            format!(
+                "checkpoint: the dirty rooms were not all flushed after the journal seal at {} \
+                 ({error}); nothing was captured, the journal still holds everything",
+                cut.sealed.0
+            )
+        })?;
+        if flushed > 0 {
+            log::debug!(
+                "checkpoint: flushed {flushed} dirty rooms after the journal seal at {}",
+                cut.sealed.0
+            );
+        }
+        self.inner
+            .begin_checkpoint_covering(profile_dir, trace, cut)
     }
 
     fn abandon_checkpoint(&self, base: CheckpointBase) -> Result<(), String> {
         self.inner.abandon_checkpoint(base)
     }
 
-    /// Publish through the inner plane; once it commits a checkpoint that claims a journal
-    /// watermark (`Coverage::journal`, an `H0` from `seal_for_checkpoint`), the journal
-    /// learns of it: those records are durable, the sink may drop them, barriers below
-    /// them are released. A commit without a journal watermark changes nothing here.
+    /// Steps 4 and 5: publish through the inner plane; once its pointer commit has
+    /// succeeded for a checkpoint that claims a journal watermark (`Coverage::journal`, the
+    /// `H0` of this attempt's cut), the journal learns of it: those records are durable,
+    /// the sink may drop them, barriers below them are released. Nothing is truncated
+    /// after a refused, failed or killed commit, or an `Unchanged` attempt (its base holds
+    /// an older watermark). A commit without a journal watermark changes nothing here.
     fn checkpoint(
         &self,
         base: CheckpointBase,
@@ -227,9 +402,14 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
     }
 
     fn journal(&self, records: &[JournalRecord<'_>]) -> Result<Option<JournalSeq>, String> {
+        let profile_dir = lock(&self.profile_dir).clone().ok_or_else(|| {
+            "journal: this plane has not hydrated a profile yet, so it cannot tell which \
+             writes are graph state"
+                .to_string()
+        })?;
         let mut converted = Vec::with_capacity(records.len());
         for record in records {
-            match convert(&self.profile_dir, record) {
+            match convert(&profile_dir, record) {
                 Converted::Records(mut more) => converted.append(&mut more),
                 Converted::Outside => {}
                 Converted::Unjournaled(reason) => {
