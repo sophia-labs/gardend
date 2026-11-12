@@ -3355,6 +3355,15 @@ fn prune_building_dir_for_seq(durable_dir: &Path, seq: u64) -> Result<(), String
     Ok(())
 }
 
+/// The lock this module's flush tests serialize on (see `tests::test_serial`),
+/// shared with the `durable_plane` seam tests, which flush real directories
+/// through the same process-global gate and serializer.
+#[cfg(test)]
+pub(crate) fn durability_test_serial() -> &'static Mutex<()> {
+    static T: OnceLock<Mutex<()>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3381,8 +3390,7 @@ mod tests {
     /// itself (see `hydrated_clean_first_flush_attempt`) rather than trust
     /// this lock. Diagnosis: `garden-battery-r1-flake-diagnosis-20260825`.
     fn test_serial() -> &'static Mutex<()> {
-        static T: OnceLock<Mutex<()>> = OnceLock::new();
-        T.get_or_init(|| Mutex::new(()))
+        super::durability_test_serial()
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -6449,5 +6457,295 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&durable);
+    }
+
+    // -----------------------------------------------------------------
+    // The snapshot plane's on-disk result, pinned (cloud-4 PLANE lane)
+    // -----------------------------------------------------------------
+
+    type CheckpointFn<'a> =
+        dyn Fn(&Path, &Path) -> Result<(FlushOutcome, FlushAttemptOutcome), String> + 'a;
+    type HydrateFn<'a> = dyn Fn(&Path, &Path) -> Result<HydrateOutcome, String> + 'a;
+
+    /// Describe a directory tree as text: one line per file, sorted, with its
+    /// size and bytes, and, when `previous` names an earlier snapshot, whether
+    /// the file shares its inode with the same path there (a hard link).
+    fn describe_tree(root: &Path, previous: Option<&Path>) -> String {
+        let mut files = Vec::new();
+        collect_files(root, root, &mut files).expect("walk tree");
+        files.sort();
+        let mut out = String::new();
+        for (rel, len) in files {
+            let bytes = fs::read(root.join(&rel)).expect("read file");
+            let linked = previous.is_some_and(|previous| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    match (
+                        fs::metadata(root.join(&rel)),
+                        fs::metadata(previous.join(&rel)),
+                    ) {
+                        (Ok(a), Ok(b)) => a.ino() == b.ino(),
+                        _ => false,
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = previous;
+                    false
+                }
+            });
+            out.push_str(&format!(
+                "  {} {len} {:?}{}\n",
+                rel.display(),
+                String::from_utf8_lossy(&bytes),
+                if linked { " =prev" } else { "" }
+            ));
+        }
+        out
+    }
+
+    /// The durable dir as text: its top-level names, `CURRENT`, and every
+    /// snapshot's tree (linked files marked against the snapshot before it).
+    fn describe_durable(durable: &Path) -> String {
+        let mut names: Vec<String> = fs::read_dir(durable)
+            .expect("read durable dir")
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut out = format!("durable: {names:?}\n");
+        out.push_str(&format!(
+            "CURRENT: {:?}\n",
+            fs::read_to_string(durable.join(CURRENT_FILE)).ok()
+        ));
+        for name in names.iter().filter(|name| is_valid_snap_name(name)) {
+            let previous = parse_seq(name)
+                .and_then(|seq| seq.checked_sub(1))
+                .map(|seq| durable.join(format!("{SNAP_PREFIX}{seq:06}")))
+                .filter(|path| path.is_dir());
+            out.push_str(&format!("{name}:\n"));
+            out.push_str(&describe_tree(&durable.join(name), previous.as_deref()));
+        }
+        out
+    }
+
+    fn describe_attempt(result: Result<(FlushOutcome, FlushAttemptOutcome), String>) -> String {
+        match result {
+            Ok((outcome, attempt)) => format!(
+                "attempt {attempt:?}: published={} sequence={} copied={} linked={} stores={} bytes={}\n",
+                outcome.published,
+                outcome.sequence,
+                outcome.files_copied,
+                outcome.files_linked,
+                outcome.stores_backed_up,
+                outcome.bytes_copied
+            ),
+            Err(error) => format!("attempt failed: {error}\n"),
+        }
+    }
+
+    /// One scenario through the snapshot plane, described as text: four
+    /// checkpoint attempts (publish, publish with links, confirmed clean,
+    /// publish with prune), every durable tree after each, and two hydrates
+    /// (restored, then warm). `checkpoint` and `hydrate` are the entry points
+    /// under test; the text is compared with [`SNAPSHOT_PLANE_GOLDEN`].
+    fn describe_snapshot_plane_scenario(
+        root: &Path,
+        checkpoint: &CheckpointFn<'_>,
+        hydrate: &HydrateFn<'_>,
+    ) -> String {
+        let profile = root.join("profile");
+        let durable = root.join("durable");
+        let hydrated = root.join("hydrated");
+        seed_profile(&profile);
+        write(&profile.join("graphs/g1/graph.json"), b"{\"id\":\"g1\"}");
+        write(
+            &profile.join("graphs/g1/ledger/test/cell-a.log"),
+            b"frame-1;",
+        );
+
+        let mut out = String::new();
+        out.push_str("== 1. first checkpoint\n");
+        out.push_str(&describe_attempt(checkpoint(&profile, &durable)));
+        out.push_str(&describe_durable(&durable));
+
+        // Every mutation changes a file's SIZE (see `same_size_mtime`).
+        write(
+            &profile.join("graphs/g1/documents/doc-1/document.json"),
+            b"{\"doc\":2,\"rev\":2}",
+        );
+        fs::OpenOptions::new()
+            .append(true)
+            .open(profile.join("graphs/g1/ledger/test/cell-a.log"))
+            .unwrap()
+            .write_all(b"frame-2;")
+            .unwrap();
+        write(
+            &profile.join("graphs/g1/documents/doc-2/document.json"),
+            b"{\"doc\":\"two\"}",
+        );
+        fs::remove_file(profile.join("graphs/g1/indexes/semantic/blocks.json")).unwrap();
+        out.push_str("== 2. second checkpoint after edits\n");
+        out.push_str(&describe_attempt(checkpoint(&profile, &durable)));
+        out.push_str(&describe_durable(&durable));
+
+        out.push_str("== 3. checkpoint with nothing changed\n");
+        out.push_str(&describe_attempt(checkpoint(&profile, &durable)));
+        out.push_str(&describe_durable(&durable));
+
+        write(
+            &profile.join("worklog/operation-completion.jsonl"),
+            b"{}\n{\"a\":1}\n",
+        );
+        out.push_str("== 4. third publication prunes the oldest\n");
+        out.push_str(&describe_attempt(checkpoint(&profile, &durable)));
+        out.push_str(&describe_durable(&durable));
+
+        out.push_str("== 5. hydrate an empty profile\n");
+        match hydrate(&hydrated, &durable) {
+            Ok(outcome) => out.push_str(&format!("{outcome:?}\n")),
+            Err(error) => out.push_str(&format!("hydrate failed: {error}\n")),
+        }
+        out.push_str(&describe_tree(&hydrated, None));
+        out.push_str("== 6. hydrate a warm profile\n");
+        match hydrate(&hydrated, &durable) {
+            Ok(outcome) => out.push_str(&format!("{outcome:?}\n")),
+            Err(error) => out.push_str(&format!("hydrate failed: {error}\n")),
+        }
+        out
+    }
+
+    /// The snapshot plane's on-disk result for
+    /// [`describe_snapshot_plane_scenario`], recorded from the code before the
+    /// `DurablePlane` seam existed (gardend `d91f9e9` plus the `.log` capture
+    /// change). Any refactor of the plane must reproduce it byte for byte.
+    const SNAPSHOT_PLANE_GOLDEN: &str = r#"== 1. first checkpoint
+attempt Published: published=true sequence=1 copied=9 linked=0 stores=0 bytes=65
+durable: ["CURRENT", "snap-000001"]
+CURRENT: Some("snap-000001")
+snap-000001:
+  graphs/g1/documents/doc-1/document.json 9 "{\"doc\":1}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}"
+  graphs/g1/indexes/semantic/blocks.json 13 "{\"blocks\":[]}"
+  graphs/g1/ledger/test/cell-a.log 8 "frame-1;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}"
+  jobs/jobs.turso 7 "jobs-db"
+  metadata.turso 8 "turso-db"
+  metadata.turso-wal 3 "wal"
+  worklog/operation-completion.jsonl 3 "{}\n"
+== 2. second checkpoint after edits
+attempt Published: published=true sequence=2 copied=3 linked=6 stores=0 bytes=46
+durable: ["CURRENT", "snap-000001", "snap-000002"]
+CURRENT: Some("snap-000002")
+snap-000001:
+  graphs/g1/documents/doc-1/document.json 9 "{\"doc\":1}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}"
+  graphs/g1/indexes/semantic/blocks.json 13 "{\"blocks\":[]}"
+  graphs/g1/ledger/test/cell-a.log 8 "frame-1;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}"
+  jobs/jobs.turso 7 "jobs-db"
+  metadata.turso 8 "turso-db"
+  metadata.turso-wal 3 "wal"
+  worklog/operation-completion.jsonl 3 "{}\n"
+snap-000002:
+  graphs/g1/documents/doc-1/document.json 17 "{\"doc\":2,\"rev\":2}"
+  graphs/g1/documents/doc-2/document.json 13 "{\"doc\":\"two\"}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}" =prev
+  graphs/g1/ledger/test/cell-a.log 16 "frame-1;frame-2;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}" =prev
+  jobs/jobs.turso 7 "jobs-db" =prev
+  metadata.turso 8 "turso-db" =prev
+  metadata.turso-wal 3 "wal" =prev
+  worklog/operation-completion.jsonl 3 "{}\n" =prev
+== 3. checkpoint with nothing changed
+attempt ConfirmedClean: published=false sequence=0 copied=0 linked=0 stores=0 bytes=0
+durable: ["CURRENT", "snap-000001", "snap-000002"]
+CURRENT: Some("snap-000002")
+snap-000001:
+  graphs/g1/documents/doc-1/document.json 9 "{\"doc\":1}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}"
+  graphs/g1/indexes/semantic/blocks.json 13 "{\"blocks\":[]}"
+  graphs/g1/ledger/test/cell-a.log 8 "frame-1;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}"
+  jobs/jobs.turso 7 "jobs-db"
+  metadata.turso 8 "turso-db"
+  metadata.turso-wal 3 "wal"
+  worklog/operation-completion.jsonl 3 "{}\n"
+snap-000002:
+  graphs/g1/documents/doc-1/document.json 17 "{\"doc\":2,\"rev\":2}"
+  graphs/g1/documents/doc-2/document.json 13 "{\"doc\":\"two\"}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}" =prev
+  graphs/g1/ledger/test/cell-a.log 16 "frame-1;frame-2;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}" =prev
+  jobs/jobs.turso 7 "jobs-db" =prev
+  metadata.turso 8 "turso-db" =prev
+  metadata.turso-wal 3 "wal" =prev
+  worklog/operation-completion.jsonl 3 "{}\n" =prev
+== 4. third publication prunes the oldest
+attempt Published: published=true sequence=3 copied=1 linked=8 stores=0 bytes=11
+durable: ["CURRENT", "snap-000002", "snap-000003"]
+CURRENT: Some("snap-000003")
+snap-000002:
+  graphs/g1/documents/doc-1/document.json 17 "{\"doc\":2,\"rev\":2}"
+  graphs/g1/documents/doc-2/document.json 13 "{\"doc\":\"two\"}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}"
+  graphs/g1/ledger/test/cell-a.log 16 "frame-1;frame-2;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}"
+  jobs/jobs.turso 7 "jobs-db"
+  metadata.turso 8 "turso-db"
+  metadata.turso-wal 3 "wal"
+  worklog/operation-completion.jsonl 3 "{}\n"
+snap-000003:
+  graphs/g1/documents/doc-1/document.json 17 "{\"doc\":2,\"rev\":2}" =prev
+  graphs/g1/documents/doc-2/document.json 13 "{\"doc\":\"two\"}" =prev
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}" =prev
+  graphs/g1/ledger/test/cell-a.log 16 "frame-1;frame-2;" =prev
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}" =prev
+  jobs/jobs.turso 7 "jobs-db" =prev
+  metadata.turso 8 "turso-db" =prev
+  metadata.turso-wal 3 "wal" =prev
+  worklog/operation-completion.jsonl 11 "{}\n{\"a\":1}\n"
+== 5. hydrate an empty profile
+HydrateOutcome { mode: Restored, snapshot_id: Some("snap-000003"), hydrated_bytes: Some(89) }
+  graphs/g1/documents/doc-1/document.json 17 "{\"doc\":2,\"rev\":2}"
+  graphs/g1/documents/doc-2/document.json 13 "{\"doc\":\"two\"}"
+  graphs/g1/graph.json 11 "{\"id\":\"g1\"}"
+  graphs/g1/ledger/test/cell-a.log 16 "frame-1;frame-2;"
+  graphs/g1/ydocs/documents/doc-1/update-v1.bin 3 "\0\u{1}\u{2}"
+  jobs/jobs.turso 7 "jobs-db"
+  metadata.turso 8 "turso-db"
+  metadata.turso-wal 3 "wal"
+  worklog/operation-completion.jsonl 11 "{}\n{\"a\":1}\n"
+== 6. hydrate a warm profile
+HydrateOutcome { mode: WarmProfile, snapshot_id: None, hydrated_bytes: None }
+"#;
+
+    fn assert_matches_snapshot_plane_golden(actual: &str) {
+        if actual != SNAPSHOT_PLANE_GOLDEN {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "---- snapshot plane scenario (actual) ----\n{actual}---- end ----"
+            );
+        }
+        assert!(
+            actual == SNAPSHOT_PLANE_GOLDEN,
+            "the snapshot plane's on-disk result changed; the actual description is on stderr"
+        );
+    }
+
+    /// The public flush and hydrate entry points produce the pinned on-disk
+    /// result.
+    #[test]
+    fn public_flush_and_hydrate_match_the_pinned_snapshot_plane() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("snapshot-plane-golden-public");
+        let actual = describe_snapshot_plane_scenario(
+            &root,
+            &|profile, durable| flush_forced_detailed(profile, durable),
+            &|profile, durable| hydrate_detailed(profile, durable),
+        );
+        let _ = fs::remove_dir_all(&root);
+        assert_matches_snapshot_plane_golden(&actual);
     }
 }
