@@ -59,6 +59,8 @@ pub(crate) mod parallel;
 pub(crate) mod pointer;
 pub(crate) mod residency;
 pub(crate) mod store;
+#[cfg(test)]
+mod tests;
 pub(crate) mod upload;
 
 use std::collections::{BTreeMap, BTreeSet};
