@@ -112,6 +112,7 @@
 // The desktop build compiles the seam but never selects a plane at boot.
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
+pub(crate) mod classes;
 #[cfg(test)]
 mod engine_tests;
 pub(crate) mod hooks;
@@ -529,6 +530,14 @@ pub enum PlaneSelection {
     ObjectCheckpointOnly(object::ObjectPlane),
 }
 
+/// Why a journaled plane's journal stopped for good ([`PlaneSelection::journal_stopped`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalStop {
+    /// The sink refused this process's fence: a successor holds the graph.
+    pub fenced: bool,
+    pub reason: String,
+}
+
 /// Why no plane could be selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaneSelectionError {
@@ -650,6 +659,44 @@ impl PlaneSelection {
             plane.activate_hooks(profile_dir);
         }
         Ok(outcome)
+    }
+
+    /// Resolves once this plane's journal has stopped for good: the sink refused this
+    /// process's fence (`fenced`: a successor holds the graph), or refused a batch in a way
+    /// no retry can mend. From then on every write's reply is an error and nothing more can
+    /// become durable, so gardend exits (code 4 when fenced, 5 otherwise) and its supervisor
+    /// starts a successor. Never resolves on a plane without a journal.
+    pub async fn journal_stopped(&self) -> JournalStop {
+        let Self::Object(plane) = self else {
+            return std::future::pending().await;
+        };
+        let mut status = plane.journal_handle().subscribe();
+        loop {
+            {
+                let now = status.borrow_and_update();
+                if let Some(reason) = &now.failure {
+                    return JournalStop {
+                        fenced: now.fenced,
+                        reason: reason.clone(),
+                    };
+                }
+            }
+            if status.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    }
+
+    /// The graph this cell was started for, when its boot found nothing of it: the object
+    /// plane hydrated no checkpoint and replayed an empty journal. `None` on every other plane
+    /// and boot.
+    pub fn pristine_cell_graph(&self) -> Option<String> {
+        match self {
+            Self::Object(plane) if plane.boot_was_pristine() => {
+                Some(plane.config().object.graph.graph_id.clone())
+            }
+            _ => None,
+        }
     }
 
     /// Stop (design section 4.3): after the drain and the dirty-room flush,

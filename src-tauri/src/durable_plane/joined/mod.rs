@@ -18,7 +18,7 @@
 //! journal live in it, checked against the same row. With a local pointer
 //! file and a local sink directory (a self-hosted cell, the tests), nobody
 //! else admits the epoch, so opening the plane does what the Durable Object
-//! would: it admits this process's epoch in the sink ([`FileSink::claim_epoch`])
+//! would: it admits this process's epoch and holder in the sink ([`FileSink::claim`])
 //! and in the pointer ([`FilePointer::claim`]), which fences every older
 //! process at its next append or commit. A newer epoch already admitted
 //! refuses the open. The two must have the same authority: a local pointer
@@ -48,7 +48,7 @@ use std::time::Duration;
 use fs4::fs_std::FileExt;
 
 use super::hooks;
-use super::object::pointer::FilePointer;
+use super::object::pointer::{CheckpointPointer, FilePointer};
 use super::object::{
     Endpoint, ObjectPlane, ObjectPlaneConfig, OBJECT_TOKEN_ENV, POINTER_ENV, POINTER_TOKEN_ENV,
 };
@@ -154,8 +154,15 @@ fn claim_local(config: &JoinedConfig, sink: &FileSink, pointer: &Path) -> Result
         ));
     }
     if admitted < fence.epoch {
-        sink.claim_epoch(fence.epoch)
+        sink.claim(fence.epoch, &fence.holder)
             .map_err(|error| format!("admit epoch {} in the journal: {error}", fence.epoch))?;
+    } else if let Some(holder) = sink.holder().filter(|holder| *holder != fence.holder) {
+        return Err(format!(
+            "the journal at {} admits epoch {} for holder {holder}, not this cell's {}",
+            sink.path().display(),
+            fence.epoch,
+            fence.holder
+        ));
     }
     FilePointer::new(pointer)
         .claim(fence.epoch, &fence.holder)
@@ -262,9 +269,17 @@ impl JoinedPlane {
             match (&config.sink, &config.object.pointer) {
                 (Endpoint::Local(dir), Endpoint::Local(pointer)) => {
                     let lock = lock_local_journal(dir)?;
-                    let sink = FileSink::open(dir).map_err(|error| {
-                        format!("open the journal at {}: {error}", dir.display())
-                    })?;
+                    // Truncations never pass the committed checkpoint's watermark, which the
+                    // pointer beside this sink holds (the Durable Object's rule).
+                    let pointer_path = pointer.clone();
+                    let sink = FileSink::open(dir)
+                        .map_err(|error| format!("open the journal at {}: {error}", dir.display()))?
+                        .with_checkpoint_watermark(Box::new(move || {
+                            FilePointer::new(&pointer_path)
+                                .read()
+                                .map(|record| record.and_then(|record| record.journal_watermark))
+                                .map_err(|error| error.to_string())
+                        }));
                     claim_local(&config, &sink, pointer)?;
                     (Arc::new(sink), Some(lock))
                 }
@@ -333,6 +348,11 @@ impl JoinedPlane {
 
     pub(crate) fn downgrade(&self) -> WeakJoinedPlane {
         WeakJoinedPlane(Arc::downgrade(&self.inner))
+    }
+
+    /// Whether this boot found nothing of the graph (no checkpoint, an empty journal).
+    pub(crate) fn boot_was_pristine(&self) -> bool {
+        self.inner.plane.boot_was_pristine()
     }
 
     /// The profile this plane hydrated, once it has.

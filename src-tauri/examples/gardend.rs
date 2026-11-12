@@ -20,7 +20,12 @@
 //!                             by its own variables (docs/object-plane.md); it
 //!                             refuses GARDEN_DURABLE_DIR. Boot hydrates through
 //!                             it; its periodic and stop checkpoints are not
-//!                             wired into gardend yet
+//!                             wired into gardend yet. A first boot with no
+//!                             checkpoint and an empty journal creates the
+//!                             GARDEN_CELL_GRAPH_ID graph. When the journal
+//!                             stops for good the cell refuses every write for
+//!                             GARDEN_JOURNAL_STOP_GRACE_MS (default 5000) and
+//!                             exits 4 (fenced) or 5 (any other refusal)
 //!   GARDEN_FLUSH_INTERVAL_SECONDS  dirty-driven flush max-RPO ceiling (default 30)
 //!   GARDEN_FLUSH_DEBOUNCE_SECONDS  dirty-driven flush debounce window (default 5)
 //!   GARDEN_FLUSH_CAUSALITY_TRACE  bounded causal/subphase JSON on stderr (default off)
@@ -431,6 +436,22 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     // A journaled plane flushes the app's dirty rooms at every checkpoint, between the
     // journal seal and the capture; it refuses to checkpoint until it knows them.
     garden_lib::headless::register_rooms_with_plane(&plane, app.handle());
+    // The first wake of a new graph on the object plane (no checkpoint, an empty journal):
+    // the cell comes up with the graph it was started for.
+    match garden_lib::headless::create_pristine_cell_graph(&plane, app.handle()) {
+        Ok(Some(graph_id)) => log::info!("object boot: created the cell's graph {graph_id}"),
+        Ok(None) => {}
+        Err(error) => {
+            log::error!("object boot: {error}");
+            testify_startup_failure(
+                &testimony,
+                BootFailureStage::Setup,
+                ErrorCode::CoreSetupFailed,
+                boot_started.elapsed(),
+                2,
+            );
+        }
+    }
     if !mode.is_local() {
         log::error!("gardend requires local runtime mode; hosted mode is not meaningful in a cell");
         testify_startup_failure(
@@ -712,7 +733,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             };
 
             let Some((profile_dir, durable_dir)) = durable else {
-                let reason = wait_for_shutdown(&lifecycle, idle_ttl).await;
+                let reason = wait_for_shutdown(&lifecycle, idle_ttl, &shutdown_plane).await;
+                if let ShutdownReason::JournalTerminal(stop) = &reason {
+                    return Err(exit_on_journal_stop(&lifecycle, &lifecycle_testimony, stop).await);
+                }
                 stop_local_services(services_handle.clone()).await;
                 let reason =
                     drain_admitted_work(&lifecycle, &lifecycle_testimony, reason, quiesce_timeout)
@@ -991,7 +1015,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             })
         });
 
-            let reason = wait_for_shutdown(&lifecycle, idle_ttl).await;
+            let reason = wait_for_shutdown(&lifecycle, idle_ttl, &shutdown_plane).await;
+            if let ShutdownReason::JournalTerminal(stop) = &reason {
+                return Err(exit_on_journal_stop(&lifecycle, &lifecycle_testimony, stop).await);
+            }
             stop_local_services(services_handle.clone()).await;
 
             // U8 write lease (spec §3.5): positive terminal evidence (409
@@ -1221,8 +1248,65 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     drop(telemetry);
     if let Err(error) = shutdown_result {
         log::error!("gardend shutdown failed: {error}");
-        std::process::exit(4);
+        let code = JOURNAL_STOP_EXIT_CODE.load(std::sync::atomic::Ordering::Acquire);
+        std::process::exit(if code != 0 { code } else { 4 });
     }
+}
+
+/// The exit code a stopped journal chose (0: none): 4 when the sink refused this process's
+/// fence (a successor holds the graph; the same code as lease loss), 5 when it stopped for
+/// another reason no retry mends (a batch of one record refused as too large, an answer
+/// only a bug explains).
+#[cfg(not(feature = "desktop"))]
+static JOURNAL_STOP_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The journal stopped for good: every write's reply is already an error and nothing more can
+/// become durable, so this process must not keep serving. For a short grace
+/// (`GARDEN_JOURNAL_STOP_GRACE_MS`, default 5 s) it keeps answering, refusing every write with
+/// an explicit error ("storage unavailable: the journal stopped ..."), so clients see why
+/// rather than a reset connection; then it stops admitting work, lets what is in flight
+/// receive its error (at most 5 s), testifies and exits. No final checkpoint (a fenced
+/// process's would be the zombie write; an unfenced one's journal can no longer be truncated
+/// behind it).
+#[cfg(not(feature = "desktop"))]
+async fn exit_on_journal_stop(
+    lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
+    testimony: &garden_lib::headless::testimony::CaptureWriter,
+    stop: &garden_lib::headless::durability::JournalStop,
+) -> String {
+    use garden_lib::headless::testimony::{ErrorCode, FailedFinalFlush, StopReason};
+    let code = if stop.fenced { 4 } else { 5 };
+    let grace = std::env::var("GARDEN_JOURNAL_STOP_GRACE_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(std::time::Duration::from_secs(5));
+    log::error!(
+        "the journal stopped ({}); refusing every write, exiting with code {code} in {} ms: {}",
+        if stop.fenced { "fenced" } else { "not fenced" },
+        grace.as_millis(),
+        stop.reason
+    );
+    tokio::time::sleep(grace).await;
+    lifecycle.begin_draining();
+    JOURNAL_STOP_EXIT_CODE.store(code, std::sync::atomic::Ordering::Release);
+    let _ = lifecycle
+        .wait_for_quiescence(std::time::Duration::from_secs(5))
+        .await;
+    testimony.emit_terminal_failed(
+        if stop.fenced {
+            StopReason::LeaseTerminal
+        } else {
+            StopReason::RuntimeFailure
+        },
+        FailedFinalFlush::SkippedFenced,
+        if stop.fenced {
+            ErrorCode::LeaseLost
+        } else {
+            ErrorCode::DurableFlushFailed
+        },
+    );
+    format!("the journal stopped: {}", stop.reason)
 }
 
 /// Stop the supervised local services first, before the drain and the final
@@ -1249,6 +1333,9 @@ enum ShutdownReason {
     /// `TerminalReason` is not — every call site below borrows via
     /// `label()`/`testimony()` rather than relying on implicit copies.
     LeaseTerminal(garden_lib::headless::lease::TerminalReason),
+    /// The journal of a journaled plane stopped for good (`PlaneSelection::journal_stopped`):
+    /// exit 4 when fenced, 5 otherwise, with no final checkpoint.
+    JournalTerminal(garden_lib::headless::durability::JournalStop),
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -1258,6 +1345,7 @@ impl ShutdownReason {
             Self::Signal => "signal",
             Self::Idle => "idle",
             Self::LeaseTerminal(_) => "lease-terminal",
+            Self::JournalTerminal(_) => "journal-terminal",
         }
     }
 
@@ -1266,6 +1354,7 @@ impl ShutdownReason {
             Self::Signal => garden_lib::headless::testimony::StopReason::Signal,
             Self::Idle => garden_lib::headless::testimony::StopReason::Idle,
             Self::LeaseTerminal(_) => garden_lib::headless::testimony::StopReason::LeaseTerminal,
+            Self::JournalTerminal(_) => garden_lib::headless::testimony::StopReason::RuntimeFailure,
         }
     }
 }
@@ -1360,17 +1449,20 @@ fn configured_quiesce_timeout() -> std::time::Duration {
 async fn wait_for_shutdown(
     lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
     idle_ttl: Option<std::time::Duration>,
+    plane: &garden_lib::headless::durability::PlaneSelection,
 ) -> ShutdownReason {
     let Some(idle_ttl) = idle_ttl else {
         tokio::select! {
             _ = wait_for_shutdown_signal() => return ShutdownReason::Signal,
             reason = wait_for_lease_terminal() => return ShutdownReason::LeaseTerminal(reason),
+            stop = plane.journal_stopped() => return ShutdownReason::JournalTerminal(stop),
         }
     };
     tokio::select! {
         _ = wait_for_shutdown_signal() => ShutdownReason::Signal,
         _ = lifecycle.wait_until_idle(idle_ttl) => ShutdownReason::Idle,
         reason = wait_for_lease_terminal() => ShutdownReason::LeaseTerminal(reason),
+        stop = plane.journal_stopped() => ShutdownReason::JournalTerminal(stop),
     }
 }
 

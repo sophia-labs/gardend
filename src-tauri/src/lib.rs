@@ -577,6 +577,41 @@ pub mod headless {
         )));
     }
 
+    /// On an object boot that found nothing of its graph (no checkpoint, an empty journal),
+    /// create the graph the cell was started for (`GARDEN_CELL_GRAPH_ID`), so the cell comes
+    /// up with it present, as a graph's first wake should. Call once, after `setup` and
+    /// `register_rooms_with_plane`. Returns the graph created, if any; every other plane and
+    /// boot does nothing.
+    pub fn create_pristine_cell_graph(
+        plane: &crate::durable_plane::PlaneSelection,
+        handle: &crate::app_runtime::AppHandle,
+    ) -> Result<Option<String>, String> {
+        let Some(graph_id) = plane.pristine_cell_graph() else {
+            return Ok(None);
+        };
+        if graph_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let graph_dir = crate::profile_paths::graphs_dir(handle)?.join(&graph_id);
+        if graph_dir.join("graph.json").is_file() {
+            return Ok(None);
+        }
+        match crate::graph_service::create_graph_service(
+            handle,
+            crate::graph_service::CreateGraphInput {
+                graph_id: Some(graph_id.clone()),
+                title: graph_id.clone(),
+                description: None,
+                operation_id: None,
+            },
+        ) {
+            Ok(_) => Ok(Some(graph_id)),
+            // A client reached the API first and created it: the graph is present.
+            Err(_) if graph_dir.join("graph.json").is_file() => Ok(None),
+            Err(error) => Err(format!("create the cell's graph {graph_id}: {error}")),
+        }
+    }
+
     /// Pay every owed full flush now (barrier-only persists reach the media), synchronously. Gardend's final
     /// durable flush calls this at exit; `flush_dirty_rooms` already does.
     pub fn flush_ordered_writes() -> Result<(), String> {
@@ -668,8 +703,8 @@ pub mod headless {
         };
         pub use crate::cell_durability_trace::FlushTrigger;
         pub use crate::durable_plane::{
-            select_plane, select_plane_from_env, PlaneKind, PlaneSelection, PlaneSelectionError,
-            STORAGE_ENV,
+            select_plane, select_plane_from_env, JournalStop, PlaneKind, PlaneSelection,
+            PlaneSelectionError, STORAGE_ENV,
         };
     }
 
