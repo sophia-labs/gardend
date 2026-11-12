@@ -148,6 +148,8 @@ mod ids;
 mod ingestion_approach_static;
 mod ingestion_approach_types;
 mod ingestion_approaches;
+/// The write journal behind the durable plane (cloud-4 storage design, section 5 row 4).
+mod journal;
 mod json_utils;
 mod jsonl_mutation_lock;
 mod kg_ultra_intuition_mo;
