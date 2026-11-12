@@ -2,9 +2,7 @@ use crate::app_runtime::AppHandle;
 use crate::{
     crdt_projection_flush::flush_document_projection_phase,
     crdt_queue::{enqueue_crdt_operation_outcome, EnqueueCrdtOperationInput},
-    document_mcp_write_payloads::{
-        mcp_write_document_payload, mcp_write_document_response, write_durability_verdict,
-    },
+    document_mcp_write_payloads::{mcp_write_document_payload, mcp_write_document_response},
     document_projection_service::{
         document_blocks_for_read, hosted_document_response, hosted_document_write_payload,
     },
@@ -146,12 +144,10 @@ pub(super) async fn mcp_local_write_document(
     let requested_durability_check =
         mcp_arg_bool(arguments, &["awaitDurable", "await_durable"], true);
     let write_epoch = crate::cell_durability::current_write_epoch();
-    let durability = write_durability_verdict(
-        requested_durability_check,
-        crate::cell_durability::durable_plane_semantics(),
-        crate::cell_durability::durability_watermarks(),
-        write_epoch,
-    );
+    // Cloud-4 storage design section 5 row 10 fills this: the reply waits for
+    // `durable(seq)` here, then reports. Today it is the same verdict as before.
+    let durability =
+        crate::durable_plane::hooks::reply_durability(requested_durability_check, write_epoch);
 
     let document = serde_json::to_value(hosted_document_response(&app, &graph_id, &document_id)?)
         .map_err(|error| format!("serialize document envelope: {error}"))?;

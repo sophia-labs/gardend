@@ -1,7 +1,7 @@
 use crate::{
     app_runtime::AppHandle,
     crdt_queue::{enqueue_crdt_operation_outcome, EnqueueCrdtOperationInput},
-    document_mcp_write_payloads::{mcp_write_document_response, write_durability_verdict},
+    document_mcp_write_payloads::mcp_write_document_response,
 };
 use serde_json::{json, Value};
 
@@ -69,13 +69,14 @@ pub(crate) async fn create_document_once(
                 .await
                 .map_err(|error| format!("durable flush task failed: {error}"))??;
         }
-        let durability = write_durability_verdict(
+        // Cloud-4 storage design section 5 row 10 fills this: the reply waits
+        // for `durable(seq)` here, then reports. Today it is the same verdict
+        // as before.
+        let durability = crate::durable_plane::hooks::reply_durability(
             arguments
                 .get("awaitDurable")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            crate::cell_durability::durable_plane_semantics(),
-            crate::cell_durability::durability_watermarks(),
             epoch,
         );
         if require_durable && !durability.checked() {

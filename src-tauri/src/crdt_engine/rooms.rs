@@ -1738,6 +1738,13 @@ impl Room {
         // An empty transaction still encodes a few framing bytes; only
         // broadcast when content actually changed.
         if update.len() > 3 {
+            // Cloud-4 storage design section 5 row 5 fills this: the delta is
+            // journaled after its local effect (the sidecar above), before
+            // collaborators see it. A no-op today.
+            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ydoc {
+                room: &self.state_path,
+                update: &update,
+            });
             let message = Message::Sync(SyncMessage::Update(update)).encode_v1();
             self.publish(None, FrameKind::State, message);
         }
@@ -1942,6 +1949,14 @@ impl Room {
             } else {
                 self.persist().await?;
             }
+            // Cloud-4 storage design section 5 row 5 fills this: the client's
+            // update is journaled after its local effect (the sidecar, or, for
+            // a deferred websocket frame, the in-memory doc whose group commit
+            // follows), before it is rebroadcast. A no-op today.
+            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ydoc {
+                room: &self.state_path,
+                update,
+            });
             let rebroadcast = Message::Sync(SyncMessage::Update(update.to_vec())).encode_v1();
             self.publish(origin, FrameKind::State, rebroadcast);
         }

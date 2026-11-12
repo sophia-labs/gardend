@@ -702,6 +702,17 @@ impl LedgerRoom {
             let appended = ledger
                 .append(&mut clock, wall_ms(), draft)
                 .map_err(from_ledger)?;
+            // Cloud-4 storage design section 5 row 6 fills this: the frame is
+            // journaled after it is in the stream, under the ledger lock, so
+            // records keep the stream's order. A no-op today.
+            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ledger {
+                vocab: &self.vocab,
+                origin: &ledger.local().0,
+                change: crate::durable_plane::LedgerChange::Appended {
+                    seq: appended.seq,
+                    offset: appended.offset,
+                },
+            });
             // Under the lock, so an eviction that lands after this append sees what it owes.
             self.mark_dirty();
             self.changes.send_replace(ledger.version());
@@ -879,7 +890,18 @@ impl Convergent for LedgerRoom {
         }
         let mut new_frames = 0usize;
         for (origin, raw) in entries {
-            new_frames += ledger.apply(&origin, raw).map_err(from_ledger)?;
+            let applied = ledger.apply(&origin, raw).map_err(from_ledger)?;
+            if applied > 0 {
+                // Cloud-4 storage design section 5 row 6 fills this: a peer's
+                // frames are journaled after they are in the stream, under the
+                // ledger lock. A no-op today.
+                crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ledger {
+                    vocab: &self.vocab,
+                    origin: &origin.0,
+                    change: crate::durable_plane::LedgerChange::Applied { frames: raw },
+                });
+            }
+            new_frames += applied;
         }
         if new_frames > 0 {
             // Under the lock, so an eviction that lands after this apply sees what it owes.

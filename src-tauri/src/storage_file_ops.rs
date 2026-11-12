@@ -1,5 +1,6 @@
 use crate::{
     app_error::{AppError, AppResult},
+    durable_plane::JournalRecord,
     storage_atomic::{
         atomic_temp_path, copy_file_atomic_inner, display_path, sync_parent_dir,
         sync_parent_dir_with, write_bytes_atomic, write_bytes_atomic_durable, Durability,
@@ -41,6 +42,10 @@ fn write_bytes_at(path: &Path, bytes: &[u8], durability: Durability) -> AppResul
         .map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // Cloud-4 storage design section 5 row 7 fills this (after the rename:
+        // effect, then log). A no-op today.
+        crate::durable_plane::hooks::journal(JournalRecord::FilePut { path, bytes });
     }
     result
 }
@@ -89,6 +94,9 @@ pub fn write_bytes_deferred_dir_sync(path: &Path, bytes: &[u8]) -> AppResult<()>
             .map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // Storage design section 5 row 7 fills this. A no-op today.
+        crate::durable_plane::hooks::journal(JournalRecord::FilePut { path, bytes });
     }
     result
 }
@@ -101,7 +109,16 @@ pub fn write_bytes_deferred_dir_sync(path: &Path, bytes: &[u8]) -> AppResult<()>
 /// temp-file-plus-rename, which gives the replacement a new inode and leaves other links untouched.
 pub fn link_or_copy_deferred_dir_sync(source: &Path, target: &Path) -> AppResult<bool> {
     match fs::hard_link(source, target) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            // Storage design section 5 row 7 fills this (a new name for the
+            // same bytes; the copy fallback below journals as a put). A no-op
+            // today.
+            crate::durable_plane::hooks::journal(JournalRecord::FileCopy {
+                source,
+                path: target,
+            });
+            Ok(true)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(AppError::from(crate::app_error::PersistenceError::io(
                 error,
@@ -130,6 +147,12 @@ pub fn copy_file_atomic(source: &Path, target: &Path) -> AppResult<u64> {
     let result = copy_file_atomic_inner(source, target, &temp_path).map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // Storage design section 5 row 7 fills this. A no-op today.
+        crate::durable_plane::hooks::journal(JournalRecord::FileCopy {
+            source,
+            path: target,
+        });
     }
     result
 }
@@ -153,6 +176,8 @@ pub fn remove_dir_all(path: &Path) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         sync_parent_dir(parent).map_err(AppError::from)?;
     }
+    // Storage design section 5 row 7 fills this. A no-op today.
+    crate::durable_plane::hooks::journal(JournalRecord::TreeRemove { path });
     Ok(())
 }
 
@@ -162,6 +187,8 @@ fn remove_file_inner(path: &Path, allow_missing: bool) -> AppResult<bool> {
             if let Some(parent) = path.parent() {
                 sync_parent_dir(parent).map_err(AppError::from)?;
             }
+            // Storage design section 5 row 7 fills this. A no-op today.
+            crate::durable_plane::hooks::journal(JournalRecord::FileRemove { path });
             Ok(true)
         }
         Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -271,6 +298,11 @@ fn append_line(path: &Path, line: &str, sync: AppendSync) -> AppResult<()> {
                 format!("append {}", display_path(path)),
             ))
         })?;
+    // Storage design section 5 row 7 fills this. A no-op today.
+    crate::durable_plane::hooks::journal(JournalRecord::FileAppend {
+        path,
+        bytes: &record,
+    });
     Ok(())
 }
 

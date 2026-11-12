@@ -1895,6 +1895,10 @@ pub(crate) fn import_into_store(
     loader
         .commit()
         .map_err(|e| ImportError::Store(format!("bulk commit: {e}")))?;
+    // Storage design section 5 rows 4 and 9 fill this (oxigraph-wal.md section
+    // 3.3): the load bypassed RocksDB's WAL, so the vocabulary transaction
+    // below must not ship before a checkpoint covers it. A no-op today.
+    crate::durable_plane::hooks::ingest_barrier(store);
     load_vocabulary(store, graph_id)?;
     crate::cell_durability::mark_rdf_store_written(store);
     Ok(ImportReport {
