@@ -36,6 +36,9 @@
 // cell build today.
 #![cfg_attr(not(test), allow(dead_code))]
 
+#[cfg(test)]
+mod tests;
+
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
