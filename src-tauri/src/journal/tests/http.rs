@@ -373,7 +373,7 @@ fn a_batch_above_the_request_size_travels_in_parts() {
     assert!(receiver.parts_received.load(Ordering::SeqCst) >= 5);
     let records = all_records(&*file_sink, 0);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].1, put("artifacts/a/original/scan.pdf", &big)[0]);
+    assert_eq!(records[0].1, put_record("artifacts/a/original/scan.pdf", &big)[0]);
     journal.shutdown();
     drop(served);
     let _ = fs::remove_dir_all(&dir);
