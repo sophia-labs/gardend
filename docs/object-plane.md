@@ -58,7 +58,9 @@ sophia-object-manifest 1 <BLAKE3 hex of the body>\n
   again, and a reader checks both: verification needs nothing but the object and, optionally, the pointer's hash.
 - `graph` is `{owner, graph_id, generation}`; hydration refuses a manifest bound to another graph or generation.
 - `engine.storage_format` is gardend's `STORAGE_FORMAT`; hydration refuses another.
-- `journal_watermark`: every journal batch at or below it is in the checkpoint (`null` without a journal).
+- `journal_watermark`: every journal batch at or below it is in the checkpoint. `null` means the plane that took the
+  checkpoint had no journal and the checkpoint claims nothing about one (not "position 0": a journal that has issued
+  nothing writes `0`).
 - `stores`: each RocksDB store the checkpoint holds and the write epoch its checkpoint covers (`S_c`).
 - `packs`: every pack the files reference, with its whole size (so a repack can see its live fraction).
 - `files`: sorted by path, each once, `/`-separated, never absolute, never `.` or `..`, no backslash. `loc` is one of
@@ -74,19 +76,23 @@ else.
 Through the `DurablePlane` seam (`begin_checkpoint`, the capture, `checkpoint`):
 
 1. **Begin.** Refused at once if this cell was fenced. The base is the committed checkpoint, held in memory (read from
-   the pointer once). A journal, if attached, is sealed here, before the capture: its newest sealed batch is `H0`. The
-   capture gets a fresh sequence (never reused) and the base's directory form.
+   the pointer once). On the joined plane the journal was sealed and the dirty rooms flushed just before, by
+   `JournaledPlane`, and the cut (`H0`, and the last effect at or below it) is passed in
+   (`CheckpointLog::begin_checkpoint_covering`); through the plain `begin_checkpoint` there is no cut. The capture gets a
+   fresh sequence (never reused) and the base's directory form.
 2. **Capture**, unchanged (`cell_durability`): gates, RocksDB checkpoints of dirty stores, the hard-link freeze.
 3. **Completeness**, the one read of the live profile, under the store lifecycle gate; the gate is released right after,
    before any byte is hashed or sent.
 4. **Inventory and upload**, 16 at once, with at most 128 MiB of object bytes in memory: staged files, plus what is
    carried from the base without reading the disk (the RocksDB files of every clean store, and any cold file that is not
    resident). Every byte uploaded is a byte that was hashed.
-5. **Unchanged?** If the content (paths, sizes, hashes, classes) equals the base and the journal has not passed the
-   base's watermark: `Unchanged`. The funnel advances the resolved watermark, as for the snapshot plane.
-6. **Manifest**: PUT at `m/{seq}-e{epoch}.mf`, read back at its size.
+5. **Unchanged?** If the content (paths, sizes, hashes, classes) equals the base and the base's watermark is at or above
+   the cut's last effect (checkpoint markers do not count): `Unchanged`. The funnel advances the resolved watermark, as
+   for the snapshot plane.
+6. **Manifest**: PUT at `m/{seq}-e{epoch}.mf` with `journal_watermark = H0`, read back at its size.
 7. **Commit** through the pointer (below). Only now: `mark_visible`, the store acknowledgements, the new base in memory,
-   the profile-origin marker, and the journal's truncation to `H0`.
+   the profile-origin marker. The commit's `Coverage::journal` is `H0`; the plane never calls the journal itself, and
+   `JournaledPlane` truncates it only after this returns `Published`.
 
 A failure before the commit leaves the previous checkpoint current and whole; the next trigger retries with a new
 sequence. What was uploaded is garbage. A refusal on the epoch is `Fenced` and latches. A refusal because the pointer
@@ -120,6 +126,12 @@ then opened is clean at the first checkpoint and is carried forward, not backed 
 
 The state dir is `GARDEN_OBJECT_STATE_DIR` or `.{profile name}.object-plane` beside the profile; it may never lie inside
 the profile. Staging trees another process left beside the profile (`.object-*.staging`) are removed at hydrate.
+
+**On the joined plane** hydrate runs with the cache policy (`CheckpointLog::hydrate_onto_cache`): step 2's same-disk
+shortcut is off, because the journal is replayed after hydrate and a disk an earlier process left may hold effects the
+journal never received. A non-empty profile is moved aside whenever a checkpoint exists; with none, it is moved aside if
+the journal holds batches and kept (owed a barrier) only if the journal is empty too. Hydrate records the checkpoint's
+`journal_watermark` for replay (`CheckpointLog::hydrated_watermark`).
 
 **Projection stamps (storage design section 5 row 12).** A hydrated file has a new inode, so every projection stamp
 mismatches after a hydrate. The plane keeps the committed manifest in memory and answers the content hash of any profile
@@ -172,8 +184,9 @@ boot fences an earlier process at its first commit.
 
 ## Environment
 
-With `GARDEN_STORAGE=object` (and `GARDEN_DURABLE_DIR` unset: the plane refuses it, because gardend's periodic flush
-still follows that variable):
+`GARDEN_STORAGE=object` selects the joined plane, whose whole environment, the journal's variables included, is listed
+in one place: [durable-plane.md](durable-plane.md), "Environment". The object plane reads these (and refuses
+`GARDEN_DURABLE_DIR`, because gardend's periodic flush still follows that variable):
 
 | Variable | Meaning |
 |---|---|
@@ -206,11 +219,16 @@ find itself fenced.
 
 ## The journal
 
-The plane takes a journal behind `CheckpointJournal`: `seal_for_checkpoint` (before the capture; returns `H0`) and
-`truncate_through` (after the commit). The journal's write path (`journal`, `durable`, `seal_and_ship`, `ingest_barrier`,
-`replay`) is the journal lane's. Without a journal the plane is checkpoint-only, with the snapshot plane's promise: those
-methods answer as a plane that keeps no journal, and a write is durable once a committed checkpoint covers its epoch.
-With a journal attached they refuse until the journal lane wires them.
+This plane never calls a journal. It is the checkpoint half of the joined plane (`durable_plane::joined`), which wraps it
+in `journal::plane::JournaledPlane` and talks to it through `CheckpointLog`: `hydrate_onto_cache`, `hydrated_watermark`
+(the hydrated manifest's `journal_watermark`), and `begin_checkpoint_covering(cut)`. The journaled plane seals the
+journal and flushes the dirty rooms before the capture, and truncates the journal only after this plane's commit
+returns; the order is in [durable-plane.md](durable-plane.md), "The joined plane". (An earlier draft declared a
+`CheckpointJournal` trait the plane would call at begin and after the commit; nothing implemented it, and it is gone:
+with the plane calling the journal, the room flush could not sit between the seal and the capture without the plane
+knowing about rooms, and truncation had two owners.) Through the plain `DurablePlane` methods the plane is
+checkpoint-only, with the snapshot plane's promise: `journal`, `durable`, `seal_and_ship`, `ingest_barrier` and `replay`
+answer as a plane that keeps no journal, and a write is durable once a committed checkpoint covers its epoch.
 
 ## Invariants
 
@@ -236,6 +254,7 @@ fetch-on-miss; and, if manifests of the largest graphs grow too big, moving cold
 
 ## Not yet wired into gardend
 
-gardend hydrates through the object plane at boot. Its periodic checkpoints and its stop sequence still follow
-`GARDEN_DURABLE_DIR`, which the object plane refuses, so with `GARDEN_STORAGE=object` nothing checkpoints until the boot
-lane wires them (storage design section 5 row 13), together with exit code 4 on a fence.
+gardend hydrates and replays through the joined plane at boot, and registers its rooms with it after setup. Its periodic
+checkpoints and its stop sequence still follow `GARDEN_DURABLE_DIR`, which the object plane refuses, so with
+`GARDEN_STORAGE=object` nothing checkpoints until the boot lane wires them (storage design section 5 row 13), together
+with exit code 4 on a fence; and nothing is journaled until the write-path lane routes the hooks to the plane.

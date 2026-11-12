@@ -45,9 +45,12 @@ Sequence numbers are one process-wide counter, from 1, issued under one mutex, i
 records. Write sites append after their local effect and before the write is observable, under the lock that orders the
 path (effect, then log). So the sequence is a linearization consistent with happens-before, and per path it is the disk's
 order. A **batch** is a contiguous range of sequence numbers, the concatenated record frames, sealed at a cut and
-committed whole. A sink accepts a batch only when it starts at `max(head, floor) + 1`. So what a sink holds is always a
-prefix of the sequence at a batch boundary, which is a state a local disk could have been left in by a power cut at that
-boundary. The module documentation of `journal/mod.rs` gives the argument in full.
+committed whole. A sink accepts a batch only when it starts at `max(head, floor) + 1`: the floor is the newest committed
+checkpoint's watermark, and it can be above the head, because a checkpoint can cover batches that never shipped (held
+behind an ingest barrier, or unshipped when it committed), which are then dropped rather than sent. So what a sink holds,
+over the checkpoint at its floor, is always a prefix of the sequence at a batch boundary, which is a state a local disk
+could have been left in by a power cut at that boundary. The module documentation of `journal/mod.rs` gives the argument
+in full.
 
 One call's records are never split across batches. Batches are sealed:
 
@@ -60,8 +63,10 @@ One call's records are never split across batches. Batches are sealed:
 Time cuts happen only when no sealed batch waits to ship: while a request is in flight, what arrives joins the open batch
 and rides the next request. One request is in flight at a time. A retryable error is retried with the same batch (same
 range, same digest) after 20 ms, doubling to 1 s. The **lag bound**: when the oldest unshipped record is 1 s old,
-`status().lagging` turns on and `admission()` answers `Lagging`; the write path stops admitting writes and closes
-sockets. An epoch refusal, or an answer only a bug explains, is **terminal**: every waiter gets `Failed`, every later call
+`status().lagging` is true and `admission()` answers `Lagging`; the write path stops admitting writes and closes
+sockets. Lag is a function of the clock, computed whenever the status is read or published, never a flag the shipper
+sets: the shipper may be blocked inside a request to a sink that hangs. A small per-journal thread, the lag watch,
+publishes the status the moment the bound passes, so `subscribe()` watchers are woken then too. An epoch refusal, or an answer only a bug explains, is **terminal**: every waiter gets `Failed`, every later call
 errors, and the process must stop (exit 4); nothing it does can become durable.
 
 ## The HTTP sink protocol
@@ -180,24 +185,39 @@ encoded, and a seam record the journal cannot hold, are treated the same way, so
 
 ## Checkpoints
 
-1. `H0 = journal.seal_for_checkpoint()`. Every record at or below `H0` had its effect applied before it was appended.
-2. Flush the dirty rooms (`flush_dirty_rooms`): a deferred websocket frame is journaled when it is applied in memory, and
-   only this flush puts it in the sidecar.
-3. Capture, inventory, upload, commit with `journal_watermark = H0` (the object plane; `Capture::coverage().journal`
-   carries `H0`).
-4. Once committed: `journal.checkpoint_committed(H0)`. `JournaledPlane::checkpoint` does this when the inner plane's
-   commit reports `covers.journal`.
+`JournaledPlane` (`journal/plane.rs`) enforces the order for every checkpoint through it; no caller arranges it:
 
-An `Unchanged` checkpoint does not truncate the journal or release a barrier: its base holds an older watermark.
+1. `journal.checkpoint_cut()`: seal the open batch; `H0` is the last sequence issued (every record at or below it had its
+   effect applied before it was appended), and `effects` the last one at or below `H0` that changed the disk (anything
+   but a checkpoint marker).
+2. Flush the dirty rooms (`DirtyRooms`, registered by the process; for gardend the app's `RoomRegistry`): a deferred
+   websocket frame is journaled when it is applied in memory, and only a flush puts it in the sidecar. A room that cannot
+   be written fails the checkpoint. A plane with no rooms registered refuses to checkpoint.
+3. Capture, inventory, upload, commit with `journal_watermark = H0` (the object plane, through
+   `CheckpointLog::begin_checkpoint_covering`; the commit's `Coverage::journal` is `H0`).
+4. Once the pointer commit has succeeded: `journal.checkpoint_committed(H0)`.
+
+An `Unchanged` checkpoint (same content as the base, and the base's watermark at or above `effects`) does not truncate the
+journal or release a barrier: its base holds an older watermark. The marker `checkpoint_committed` sequences is not an
+effect, so a checkpoint with nothing new after a commit stays `Unchanged`. A refused, failed or killed commit truncates
+nothing; a commit whose answer was lost leaves the sink untruncated until the next commit or the next boot (replay
+starts above the newest checkpoint, and `resume` truncates the sink to it).
 
 ## Replay on boot
 
+`JournaledPlane::hydrate` treats the disk as a cache: it never keeps a profile an earlier process left when a checkpoint
+exists or the journal holds batches (the profile is moved aside, never deleted), because replaying older records onto a
+disk that holds effects the journal never received would mix the two. A non-empty profile with neither behind it (the
+first boot of an imported profile) is kept, and is owed an ingest barrier at resume.
+
 After `hydrate`, `JournaledPlane::replay` reads the batches above the hydrated checkpoint's `W` and hands each record, in
 order, to the applier for its kind (`journal::replay::Appliers`): files (`ProfileFiles`) and Y.Doc sidecars
-(`YdocSidecars`) are built in; ledger (`LedgerApplier`) and store (`StoreApplier`) plug in. It refuses a gap, a floor above
-`W`, a head beyond the batches returned, and a record after a barrier with no covering checkpoint marker. It is
-idempotent: run it again after it dies. Then `Journal::resume` continues the sequence above `max(head, floor, W)`, and
-truncates the sink to `W` first if the floor is below it. Read `boot_write_epoch` after this.
+(`YdocSidecars`) are built in; ledger (`LedgerApplier`) and store (`StoreApplier`) plug in. `W` is `0` with no checkpoint;
+a checkpoint whose manifest has `journal_watermark: null` (taken without a journal) is accepted only over an empty
+journal. It refuses a gap, a floor above `W`, a head beyond the batches returned, and a record after a barrier with no
+covering checkpoint marker. It is idempotent: run it again after it dies. Then `Journal::resume` continues the sequence
+above `max(head, floor, W)`, and truncates the sink to `W` first if the floor is below it. Read `boot_write_epoch` after
+this.
 
 ## What the write-path lane must do at each hook
 
@@ -230,4 +250,11 @@ write then waits for a checkpoint):
 
 `cargo test --lib journal::tests::` (groups: `records`, `file_sink`, `shipper`, `barrier`, `replay`, `http`, `plane`;
 `pilot_lost_edit` for the October pilot's regression). Real files, a real receiver on a real socket, real yrs documents;
-failures come from a fault-injecting hop in front of a real file sink.
+failures come from a fault-injecting hop in front of a real file sink. The journal joined with the object plane, end to
+end (kill, fresh disk, hydrate, replay, compare with what was confirmed), is `cargo test --lib durable_plane::joined::`.
+
+Not yet covered end to end: `journal.ledger` (the seam's ledger record still carries no stream directory and no frame
+bytes, so it stands in as a barrier; and `Ledger::apply` wants a one-frame overlap with the frames a stream already holds,
+so a ledger applier must either journal the previous tip frame with the new ones or append below `apply`), and
+`journal.store` (no write tap exists until the Oxigraph patch, so an ordinary store write is durable only through a
+checkpoint).
