@@ -319,6 +319,9 @@ impl Process {
     fn append(&self, rel: &str, bytes: &[u8]) -> JournalSeq {
         let path = self.path(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let offset = fs::metadata(&path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         OpenOptions::new()
             .create(true)
             .append(true)
@@ -326,7 +329,11 @@ impl Process {
             .unwrap()
             .write_all(bytes)
             .unwrap();
-        self.record(&[JournalRecord::FileAppend { path: &path, bytes }])
+        self.record(&[JournalRecord::FileAppend {
+            path: &path,
+            offset,
+            bytes,
+        }])
     }
 
     fn copy(&self, from: &str, to: &str) -> JournalSeq {
@@ -797,7 +804,7 @@ fn bulk_load(process: &Process, count: usize) -> Arc<oxigraph::store::Store> {
     crate::cell_durability::mark_rdf_store_written(&store);
     process
         .plane
-        .ingest_barrier(&store)
+        .ingest_barrier(Some(&graph_dir.join("store.oxigraph")), None)
         .expect("the ingest barrier");
     store
 }

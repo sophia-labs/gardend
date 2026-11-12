@@ -41,10 +41,13 @@ mod tests;
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use fs4::fs_std::FileExt;
 
+use super::hooks;
 use super::object::pointer::FilePointer;
 use super::object::{
     Endpoint, ObjectPlane, ObjectPlaneConfig, OBJECT_TOKEN_ENV, POINTER_ENV, POINTER_TOKEN_ENV,
@@ -159,6 +162,12 @@ fn claim_local(config: &JoinedConfig, sink: &FileSink, pointer: &Path) -> Result
         .map_err(|error| format!("admit epoch {} in the pointer: {error}", fence.epoch))
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The lock file a local journal directory is held by.
 const JOURNAL_LOCK_FILE: &str = ".journal.lock";
 
@@ -190,6 +199,16 @@ struct Joined {
     plane: JournaledPlane<ObjectPlane>,
     /// The lock on a local journal directory, held for the plane's life.
     _journal_lock: Option<fs::File>,
+    /// The write hooks' routing to this plane, once it has hydrated its profile
+    /// (`hooks::activate`). Dropped with the plane.
+    hooks: Mutex<Option<hooks::Activation>>,
+    /// How long a reply waits for its write's journal records to commit before it
+    /// answers with an error; and the same for a write behind an ingest barrier, which
+    /// waits for a checkpoint.
+    reply_timeout: Mutex<Duration>,
+    strict_timeout: Mutex<Duration>,
+    /// A checkpoint requested by a barrier is running (`hooks::request_checkpoint`).
+    checkpoint_requested: AtomicBool,
 }
 
 /// The cloud-4 durable plane: object checkpoints joined with the write
@@ -197,6 +216,16 @@ struct Joined {
 #[derive(Clone)]
 pub struct JoinedPlane {
     inner: Arc<Joined>,
+}
+
+/// A handle that does not keep the plane alive (the hooks' registry holds these).
+#[derive(Clone)]
+pub(crate) struct WeakJoinedPlane(Weak<Joined>);
+
+impl WeakJoinedPlane {
+    pub(crate) fn upgrade(&self) -> Option<JoinedPlane> {
+        self.0.upgrade().map(|inner| JoinedPlane { inner })
+    }
 }
 
 impl std::fmt::Debug for JoinedPlane {
@@ -276,13 +305,64 @@ impl JoinedPlane {
         let journal = Journal::start(sink.clone(), config.fence(), journal_config)
             .map_err(|error| format!("start the journal: {error}"))?;
         let plane = JournaledPlane::unbound(object, journal, sink);
+        let reply_timeout = hooks::default_reply_timeout();
         Ok(Self {
             inner: Arc::new(Joined {
                 config,
                 plane,
                 _journal_lock: journal_lock,
+                hooks: Mutex::new(None),
+                reply_timeout: Mutex::new(reply_timeout),
+                strict_timeout: Mutex::new(reply_timeout.max(Duration::from_secs(120))),
+                checkpoint_requested: AtomicBool::new(false),
             }),
         })
+    }
+
+    /// Route every write hook under `profile_dir` to this plane, for as long as the
+    /// plane lives (`PlaneSelection::hydrate_and_replay` does this after replay).
+    pub(crate) fn activate_hooks(&self, profile_dir: &Path) {
+        let activation = hooks::activate(profile_dir, self);
+        *lock(&self.inner.hooks) = Some(activation);
+    }
+
+    /// Stop routing the write hooks here (a test that hands its profile to another plane).
+    pub(crate) fn deactivate_hooks(&self) {
+        lock(&self.inner.hooks).take();
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakJoinedPlane {
+        WeakJoinedPlane(Arc::downgrade(&self.inner))
+    }
+
+    /// The profile this plane hydrated, once it has.
+    pub(crate) fn profile_dir(&self) -> Option<std::path::PathBuf> {
+        self.inner.plane.profile_dir()
+    }
+
+    pub(crate) fn reply_timeout(&self) -> Duration {
+        *lock(&self.inner.reply_timeout)
+    }
+
+    pub(crate) fn strict_timeout(&self) -> Duration {
+        *lock(&self.inner.strict_timeout)
+    }
+
+    /// Set the reply bound (and the strict bound, a write behind an ingest barrier).
+    pub(crate) fn set_reply_timeouts(&self, reply: Duration, strict: Duration) {
+        *lock(&self.inner.reply_timeout) = reply;
+        *lock(&self.inner.strict_timeout) = strict;
+    }
+
+    /// Claim the one checkpoint a barrier may request at a time.
+    pub(crate) fn claim_checkpoint_request(&self) -> bool {
+        !self.inner.checkpoint_requested.swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn release_checkpoint_request(&self) {
+        self.inner
+            .checkpoint_requested
+            .store(false, Ordering::Release);
     }
 
     pub(crate) fn config(&self) -> &JoinedConfig {
@@ -356,8 +436,12 @@ impl DurablePlane for JoinedPlane {
         self.inner.plane.seal_and_ship()
     }
 
-    fn ingest_barrier(&self, store: &oxigraph::store::Store) -> Result<(), String> {
-        self.inner.plane.ingest_barrier(store)
+    fn ingest_barrier(
+        &self,
+        store: Option<&Path>,
+        ingest_epoch: Option<u64>,
+    ) -> Result<Option<JournalSeq>, String> {
+        self.inner.plane.ingest_barrier(store, ingest_epoch)
     }
 
     fn fetch_cold(&self, path: &Path) -> Result<ColdFetch, String> {

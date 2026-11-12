@@ -84,9 +84,42 @@ struct Shipping {
     outbox: Vec<Vec<u8>>,
 }
 
+/// The local stream's bytes from `from` (a frame boundary: the tip before an append, or the new
+/// frame when there was none) to its end: the frames a journal record of the append carries.
+fn appended_frames(ledger: &Ledger, from: u64) -> Result<Vec<u8>, String> {
+    let stream = ledger
+        .stream(ledger.local())
+        .ok_or_else(|| "the local stream is missing".to_string())?;
+    let end = stream.len();
+    let len = usize::try_from(end.saturating_sub(from))
+        .map_err(|_| "the appended frames do not fit in memory".to_string())?;
+    let mut bytes = vec![0u8; len];
+    let file = std::fs::File::open(stream.path())
+        .map_err(|error| format!("open {}: {error}", stream.path().display()))?;
+    read_exact_at(&file, &mut bytes, from)
+        .map_err(|error| format!("read {}: {error}", stream.path().display()))?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(not(unix))]
+fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = file;
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buf)
+}
+
 /// A ledger hosted as a room. Share it as `Arc<LedgerRoom>`.
 pub(crate) struct LedgerRoom {
     vocab: String,
+    /// The ledger's directory (`graph_dir/ledger/{vocab}`): what its journal records name.
+    dir: std::path::PathBuf,
     /// In an `Arc` so a flush can take an owned guard onto a blocking thread.
     ledger: Arc<Mutex<Ledger>>,
     clock: StdMutex<HlcClock>,
@@ -511,6 +544,7 @@ impl LedgerRoom {
         let (changes, _) = watch::channel(shipping.durable_vv.clone());
         Ok(Arc::new_cyclic(|me| LedgerRoom {
             vocab: vocab.to_string(),
+            dir,
             ledger: Arc::new(Mutex::new(ledger)),
             clock: StdMutex::new(HlcClock::new()),
             shipping: Arc::new(StdMutex::new(shipping)),
@@ -695,24 +729,44 @@ impl LedgerRoom {
     /// so a connected peer receives it without sending a frame.
     pub(crate) async fn append(&self, draft: Draft) -> Result<Appended, ConvergeError> {
         self.check_live()?;
+        crate::durable_plane::hooks::admit_write(&self.dir).map_err(ConvergeError::Unavailable)?;
         let appended = {
             let mut ledger = self.ledger.lock().await;
             self.check_live()?;
             let mut clock = lock(&self.clock);
+            // The stream's tip before the append: its record carries that frame too, the
+            // one-frame overlap `Ledger::apply` needs to replay the new one.
+            let tip = ledger
+                .stream(ledger.local())
+                .and_then(|stream| stream.last_offset());
             let appended = ledger
                 .append(&mut clock, wall_ms(), draft)
                 .map_err(from_ledger)?;
-            // Cloud-4 storage design section 5 row 6 fills this: the frame is
-            // journaled after it is in the stream, under the ledger lock, so
-            // records keep the stream's order. A no-op today.
-            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ledger {
-                vocab: &self.vocab,
-                origin: &ledger.local().0,
-                change: crate::durable_plane::LedgerChange::Appended {
-                    seq: appended.seq,
-                    offset: appended.offset,
-                },
-            });
+            // Cloud-4 storage design section 5 row 6: the frame is journaled after it
+            // is in the stream, under the ledger lock, so records keep the stream's
+            // order. The bytes are read back only when a journal will hold them.
+            let frames = if crate::durable_plane::hooks::active() {
+                appended_frames(&ledger, tip.unwrap_or(appended.offset))
+            } else {
+                Ok(Vec::new())
+            };
+            match &frames {
+                Ok(frames) => {
+                    crate::durable_plane::hooks::journal(
+                        crate::durable_plane::JournalRecord::Ledger {
+                            dir: &self.dir,
+                            vocab: &self.vocab,
+                            origin: &ledger.local().0,
+                            change: crate::durable_plane::LedgerChange::Appended {
+                                seq: appended.seq,
+                                offset: appended.offset,
+                                frames,
+                            },
+                        },
+                    );
+                }
+                Err(reason) => crate::durable_plane::hooks::write_without_record(&self.dir, reason),
+            }
             // Under the lock, so an eviction that lands after this append sees what it owes.
             self.mark_dirty();
             self.changes.send_replace(ledger.version());
@@ -864,6 +918,7 @@ impl Convergent for LedgerRoom {
     async fn apply(&self, payload: &[u8], _from: ConnectionId) -> Result<Applied, ConvergeError> {
         let entries = decode_bundle(payload)?;
         self.check_live()?;
+        crate::durable_plane::hooks::admit_write(&self.dir).map_err(ConvergeError::Unavailable)?;
         let mut ledger = self.ledger.lock().await;
         self.check_live()?;
         // The server never appends a peer's frames to its own stream. A peer that is in step still sends our
@@ -892,10 +947,11 @@ impl Convergent for LedgerRoom {
         for (origin, raw) in entries {
             let applied = ledger.apply(&origin, raw).map_err(from_ledger)?;
             if applied > 0 {
-                // Cloud-4 storage design section 5 row 6 fills this: a peer's
-                // frames are journaled after they are in the stream, under the
-                // ledger lock. A no-op today.
+                // Cloud-4 storage design section 5 row 6: a peer's frames are
+                // journaled after they are in the stream, under the ledger lock,
+                // as the chunk that was applied (it carries its own overlap).
                 crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ledger {
+                    dir: &self.dir,
                     vocab: &self.vocab,
                     origin: &origin.0,
                     change: crate::durable_plane::LedgerChange::Applied { frames: raw },
@@ -1037,6 +1093,10 @@ impl Convergent for LedgerRoom {
 
     fn is_evicted(&self) -> bool {
         LedgerRoom::is_evicted(self)
+    }
+
+    fn journal_root(&self) -> Option<std::path::PathBuf> {
+        Some(self.dir.clone())
     }
 
     fn awareness(&self) -> &AwarenessTable {

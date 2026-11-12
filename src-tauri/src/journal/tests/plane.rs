@@ -13,8 +13,8 @@ use super::{all_records, block_on, fast_config, open_sink, start, temp_dir, tree
 use crate::cell_durability::HydrateOutcome;
 use crate::cell_durability_trace::FlushTrace;
 use crate::durable_plane::{
-    CheckpointStart, DurableAck, DurablePlane, JournalCut, JournalRecord, JournalSeq, LedgerChange,
-    NoPlane, PlaneKind,
+    CheckpointStart, DurableAck, DurablePlane, JournalCut, JournalRecord, JournalSeq, NoPlane,
+    PlaneKind,
 };
 
 /// The local profile as the ground: no checkpoints, replay from the start.
@@ -76,10 +76,15 @@ fn the_adapter_journals_seam_records_and_a_fresh_profile_replays_to_the_same_fil
         .unwrap();
     let log = profile.join("worklog/operation-completion.jsonl");
     for line in [&b"{\"op\":1}\n"[..], &b"{\"op\":2}\n"[..]] {
+        // The seam's append record carries the offset the bytes landed at.
+        let offset = fs::metadata(&log)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         append_line(&log, line);
         plane
             .journal(&[JournalRecord::FileAppend {
                 path: &log,
+                offset,
                 bytes: line,
             }])
             .unwrap();
@@ -176,19 +181,22 @@ fn a_record_the_journal_cannot_hold_stands_in_as_a_barrier() {
     let sink = open_sink(&sink_dir);
     let journal = start(sink.clone(), 0, fast_config());
     let plane = JournaledPlane::new(NoPlane, journal.clone(), sink.clone(), profile.clone());
-    // The seam's ledger record carries no stream directory and no frame bytes.
+    // A copy whose target cannot be read back: the journal cannot hold its bytes. (Until the
+    // write-path lane the ledger record stood here: it carried no stream directory and no frame
+    // bytes. It now carries both.)
+    let source = profile.join("graphs/g/a.bin");
     let seq = plane
-        .journal(&[JournalRecord::Ledger {
-            vocab: "emporium",
-            origin: "cell-0123456789abcdef",
-            change: LedgerChange::Appended { seq: 1, offset: 0 },
+        .journal(&[JournalRecord::FileCopy {
+            source: &source,
+            path: &profile.join("graphs/g/never-written.bin"),
         }])
         .unwrap()
         .unwrap();
     assert_eq!(journal.status().barrier, Some(seq.0));
-    // A store handed to the seam's barrier hook does the same.
-    let store = oxigraph::store::Store::new().unwrap();
-    plane.ingest_barrier(&store).unwrap();
+    // The seam's barrier hook (a bulk load) does the same.
+    plane
+        .ingest_barrier(Some(&profile.join("graphs/g/store.oxigraph")), None)
+        .unwrap();
     assert_eq!(journal.status().barrier, Some(seq.0));
     let after = plane
         .journal(&[JournalRecord::FilePut {

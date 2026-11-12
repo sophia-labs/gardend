@@ -249,6 +249,16 @@ pub(crate) fn evict_graph_store(graph_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The path of `store` when it is one of the cached graph stores (every
+/// graph store a write path opens): what the journal's ingest barrier names.
+pub(crate) fn cached_store_path(store: &Store) -> Option<PathBuf> {
+    let stores = GRAPH_STORES.get()?.lock().ok()?;
+    stores
+        .iter()
+        .find(|(_, cached)| std::ptr::eq(cached.as_ref(), store))
+        .map(|(path, _)| path.clone())
+}
+
 /// Snapshot the currently-open per-graph stores as `(store_path, store)` pairs.
 /// Used by the durable-plane flusher to back up live RocksDB dirs via a
 /// consistent checkpoint rather than copying their files underneath writers.

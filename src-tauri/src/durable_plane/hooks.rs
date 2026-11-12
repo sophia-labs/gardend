@@ -1,46 +1,315 @@
-//! The hook sites later cloud-4 lanes fill, as documented no-ops.
+//! The hook sites in the engine's write paths, and where they lead.
 //!
 //! Each write path calls [`journal`] after its local effect ("effect, then
 //! log", storage design section 3.1); each reply that reports durability goes
-//! through [`reply_durability`]; each bulk load calls [`ingest_barrier`] after
-//! it commits. Boot and stop go through `durable_plane::boot_sequence` and
-//! `stop_sequence`. None of these dispatches anywhere yet: outside tests every
-//! body here compiles to nothing (or, for `reply_durability`, to exactly the
-//! verdict the reply computed before), so no write path's timing changes.
+//! through [`reply_durability_awaited`] (or [`reply_wait`]); each bulk load
+//! calls [`ingest_barrier`] after it commits. Boot and stop go through
+//! `durable_plane::boot_sequence` and `stop_sequence`.
 //!
-//! | Hook | Called from | Filled by (storage.md section 5) |
+//! | Hook | Called from | Storage design section 5 |
 //! |---|---|---|
 //! | `journal(Ydoc)` | `Room::update_doc_classified`, `Room::apply_client_update_inner` | row 5 |
 //! | `journal(Ledger)` | `LedgerRoom::append`, `LedgerRoom::apply` | row 6 |
 //! | `journal(File*)` | `storage_file_ops` write, copy, link, append and remove helpers | row 7 (row 8 audits the writers that bypass them) |
-//! | `reply_durability` | `document_mutation_service`, `document_create_once_mcp` | row 10 |
-//! | `ingest_barrier` | `datasheet_import::import_into_store`, `ledger_fold::tail` rebuild | rows 4 and 9 (`oxigraph-wal.md` section 3.3) |
+//! | `reply_wait`, `reply_durability_awaited` | the CRDT operation queue, `document_mutation_service`, `document_create_once_mcp` | row 10 |
+//! | `admit_write`, `journal_status_watch` | the queue's admission, the websocket loop | row 10 |
+//! | `ingest_barrier` | `datasheet_import::import_into_store`, `ledger_fold::tail` rebuild | rows 4 and 9 |
 //! | boot: hydrate, replay | `PlaneSelection::hydrate_and_replay` (gardend boot) | rows 4 and 13 |
 //! | stop: seal and ship | `PlaneSelection::final_checkpoint` (gardend stop) | rows 4 and 13 |
+//!
+//! # Where a hook leads
+//!
+//! A journaled plane (`GARDEN_STORAGE=object`) is **activated** for its
+//! profile once it has hydrated and replayed it
+//! (`PlaneSelection::hydrate_and_replay`): from then on every hook whose path
+//! lies under that profile reaches the plane. Routing by path keeps two planes
+//! in one process (the tests) apart. With no plane activated, which is the
+//! desktop app, `gardend serve` and a cell on the snapshot plane, every hook
+//! returns after one atomic load: nothing is allocated, looked up or awaited,
+//! and a reply keeps exactly the verdict it computed before the seam.
+//!
+//! The registry holds planes weakly: a plane every handle has dropped (a
+//! process "killed" in a test) is gone, and so is its activation.
 //!
 //! Under `cfg(test)` every hook also reports a [`HookEvent`] to a recorder
 //! armed on the current thread (see [`recorder`]), which is how the tests pin
 //! the order of these calls against the real writes around them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::RwLock;
+use std::time::Duration;
 
-use super::JournalRecord;
+use super::joined::{JoinedPlane, WeakJoinedPlane};
+use super::{DurableAck, DurablePlane, DurableWait, JournalRecord, JournalSeq};
 use crate::document_mcp_write_payloads::{write_durability_verdict, WriteDurability};
+use crate::journal::{Admission, Journal, JournalStatus};
 
-/// A write's record, handed over after the write's local effect. A no-op
-/// until the journal (row 4) routes it to `DurablePlane::journal` on the
-/// process's plane.
-#[inline(always)]
-pub(crate) fn journal(record: JournalRecord<'_>) {
-    witness(|| HookEvent::journal(&record));
-    let _ = record;
+/// How a reply that could not be confirmed starts its error: the write may
+/// have happened here, but it is not stored away from this machine.
+pub(crate) const NOT_STORED: &str = "not stored durably";
+
+/// How a refusal starts when the journal cannot take writes now (it lags, is
+/// full, or has stopped).
+pub(crate) const UNAVAILABLE: &str = "storage unavailable";
+
+// ----------------------------------------------------------------- activation
+
+static ACTIVE_PLANES: AtomicUsize = AtomicUsize::new(0);
+static NEXT_ACTIVATION: AtomicU64 = AtomicU64::new(1);
+static PLANES: RwLock<Vec<Active>> = RwLock::new(Vec::new());
+
+struct Active {
+    id: u64,
+    root: PathBuf,
+    plane: WeakJoinedPlane,
 }
 
-/// The durability a reply reports (row 10 fills this: await
-/// `DurablePlane::durable` for the journal sequence the write's records got,
-/// and answer `journaled`). Today it is exactly the verdict the reply sites
-/// computed before the seam, read after the hook: the plane semantics, then
-/// the three watermarks.
+/// A journaled plane's hold on the hooks for one profile. Dropping it (the
+/// plane drops it with its last handle) ends the routing.
+pub(crate) struct Activation {
+    id: u64,
+}
+
+impl Drop for Activation {
+    fn drop(&mut self) {
+        let mut planes = PLANES
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = planes.len();
+        planes.retain(|active| active.id != self.id);
+        if planes.len() < before {
+            ACTIVE_PLANES.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Route every hook under `root` to `plane` until the returned activation is
+/// dropped.
+pub(crate) fn activate(root: &Path, plane: &JoinedPlane) -> Activation {
+    let id = NEXT_ACTIVATION.fetch_add(1, Ordering::Relaxed);
+    let mut planes = PLANES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    planes.push(Active {
+        id,
+        root: root.to_path_buf(),
+        plane: plane.downgrade(),
+    });
+    ACTIVE_PLANES.fetch_add(1, Ordering::AcqRel);
+    Activation { id }
+}
+
+/// Whether any journaled plane is activated in this process. The one check a
+/// hook makes when none is.
+#[inline(always)]
+pub(crate) fn active() -> bool {
+    ACTIVE_PLANES.load(Ordering::Acquire) != 0
+}
+
+/// The activated plane whose profile holds `path` (the innermost one).
+pub(crate) fn plane_for(path: &Path) -> Option<JoinedPlane> {
+    if !active() {
+        return None;
+    }
+    let weak = {
+        let planes = PLANES
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        planes
+            .iter()
+            .filter(|active| path.starts_with(&active.root))
+            .max_by_key(|active| active.root.as_os_str().len())
+            .map(|active| active.plane.clone())
+    };
+    // Upgraded outside the registry lock: dropping the last handle of a plane
+    // takes that lock to end its activation.
+    weak?.upgrade()
+}
+
+// ---------------------------------------------------------------- the journal
+
+/// What a journaled write holds: the journal its record went to and its
+/// sequence (or why it has none).
+pub(crate) struct JournalTicket {
+    journal: std::sync::Arc<Journal>,
+    seq: Result<JournalSeq, String>,
+}
+
+impl JournalTicket {
+    pub(crate) fn seq(&self) -> Option<JournalSeq> {
+        self.seq.as_ref().ok().copied()
+    }
+
+    /// Resolves once the record is off the machine (`Committed`), or never
+    /// will be (`Failed`). Does not resolve while the sink is unreachable.
+    pub(crate) fn durable(&self) -> DurableWait {
+        match &self.seq {
+            Ok(seq) => self.journal.durable(*seq),
+            Err(reason) => Box::pin(std::future::ready(DurableAck::Failed(reason.clone()))),
+        }
+    }
+}
+
+/// A write's record, handed over after the write's local effect. Reaches the
+/// plane activated for the record's path, and returns what the write may wait
+/// on; `None` (at the cost of one atomic load) when no plane is activated or
+/// the path is under none.
+#[inline(always)]
+pub(crate) fn journal(record: JournalRecord<'_>) -> Option<JournalTicket> {
+    witness(|| HookEvent::journal(&record));
+    if !active() {
+        return None;
+    }
+    journal_routed(record)
+}
+
+#[inline(never)]
+fn journal_routed(record: JournalRecord<'_>) -> Option<JournalTicket> {
+    let plane = plane_for(record.path())?;
+    let seq = match plane.journal(&[record]) {
+        Ok(Some(seq)) => Ok(seq),
+        Ok(None) => Err("the plane keeps no journal".to_string()),
+        Err(reason) => {
+            // The effect is on disk and its record is not in the journal: the
+            // journal has stopped for good (or never started), and the process
+            // must stop. Nothing waiting on this write is told it is stored.
+            log::error!("journal hook: {reason}");
+            Err(reason)
+        }
+    };
+    Some(JournalTicket {
+        journal: plane.journal_handle().clone(),
+        seq,
+    })
+}
+
+/// A write reached the disk under `path` and no record can describe it (a
+/// ledger frame that could not be read back): an ingest barrier stands in for
+/// it, so nothing after it is relied on until a checkpoint covers the disk.
+pub(crate) fn write_without_record(path: &Path, reason: &str) {
+    let Some(plane) = plane_for(path) else {
+        return;
+    };
+    log::warn!(
+        "journal: {} cannot be journaled ({reason}); an ingest barrier stands in for it",
+        path.display()
+    );
+    if let Err(error) = plane.ingest_barrier(None, None) {
+        log::error!("journal: the stand-in barrier failed: {error}");
+    }
+    request_checkpoint(&plane);
+}
+
+/// The effect of `seq` (a record journaled for the room at `path`) reached
+/// no file and never will in this process: see `Journal::effect_lost`.
+pub(crate) fn effect_lost(path: &Path, seq: JournalSeq) {
+    if let Some(plane) = plane_for(path) {
+        plane.journal_handle().effect_lost(seq);
+    }
+}
+
+// ------------------------------------------------------------ admission, lag
+
+/// Ask before a write's effect whether the journal under `path` takes writes
+/// now. `Err` while it lags past its bound, holds too much, or has stopped.
+pub(crate) fn admit_write(path: &Path) -> Result<(), String> {
+    let Some(plane) = plane_for(path) else {
+        return Ok(());
+    };
+    match plane.journal_handle().admission() {
+        Admission::Open => Ok(()),
+        Admission::Lagging { oldest } => Err(format!(
+            "{UNAVAILABLE}: changes are not reaching storage (the oldest has waited {} ms); \
+             try again shortly",
+            oldest.as_millis()
+        )),
+        Admission::Full { unshipped_bytes } => Err(format!(
+            "{UNAVAILABLE}: {unshipped_bytes} bytes are waiting to be stored; try again shortly"
+        )),
+        Admission::Failed(reason) => Err(format!("{UNAVAILABLE}: {reason}")),
+    }
+}
+
+/// The status of the journal under `path`, to watch for lag and failure
+/// (the websocket loop closes its socket on either).
+pub(crate) fn journal_status_watch(
+    path: &Path,
+) -> Option<tokio::sync::watch::Receiver<JournalStatus>> {
+    plane_for(path).map(|plane| plane.journal_handle().subscribe())
+}
+
+// -------------------------------------------------------------------- replies
+
+/// What a reply for a write under `path` must wait for before it is sent:
+/// `None` when no journaled plane holds `path` (the reply keeps its old
+/// verdict); otherwise `Ok` once every record issued so far, the write's
+/// among them, has committed off the machine, or an error once that cannot be
+/// reached within the plane's reply bound. A write behind an ingest barrier
+/// is strict: a checkpoint is requested and the bound is the strict one.
+pub(crate) async fn reply_wait(path: &Path) -> Option<Result<(), String>> {
+    if !active() {
+        return None;
+    }
+    let plane = plane_for(path)?;
+    Some(wait_for_plane(&plane).await)
+}
+
+async fn wait_for_plane(plane: &JoinedPlane) -> Result<(), String> {
+    let journal = plane.journal_handle().clone();
+    let seq = journal.last_issued();
+    let strict = journal
+        .status()
+        .barrier
+        .is_some_and(|barrier| barrier <= seq.0);
+    let bound = if strict {
+        request_checkpoint(plane);
+        plane.strict_timeout()
+    } else {
+        plane.reply_timeout()
+    };
+    match tokio::time::timeout(bound, journal.durable(seq)).await {
+        Ok(DurableAck::Committed) | Ok(DurableAck::NoJournal) => Ok(()),
+        Ok(DurableAck::Failed(reason)) => Err(format!("{NOT_STORED}: {reason}")),
+        Err(_) => Err(format!(
+            "{NOT_STORED}: the change was not confirmed by storage within {} ms{}; it may \
+             still be stored, so read before retrying",
+            bound.as_millis(),
+            if strict {
+                " (it follows a bulk load, which a checkpoint must cover)"
+            } else {
+                ""
+            }
+        )),
+    }
+}
+
+/// The durability a reply reports, after it waited (row 10). With a journaled
+/// plane under `path`: `journaled` once the write's records are off the
+/// machine, an error otherwise (never a success). Without one: exactly the
+/// verdict [`reply_durability`] computes.
+pub(crate) async fn reply_durability_awaited(
+    requested: bool,
+    write_epoch: u64,
+    path: &Path,
+) -> Result<WriteDurability, String> {
+    match reply_wait(path).await {
+        None => Ok(reply_durability(requested, write_epoch)),
+        Some(Ok(())) => {
+            witness(|| HookEvent::ReplyDurable { write_epoch });
+            Ok(if requested {
+                WriteDurability::Journaled
+            } else {
+                WriteDurability::Unchecked
+            })
+        }
+        Some(Err(reason)) => Err(reason),
+    }
+}
+
+/// The durability a reply reports without a journal: the plane semantics,
+/// then the three watermarks, read after the hook (the verdict the reply
+/// sites computed before the seam).
 pub(crate) fn reply_durability(requested: bool, write_epoch: u64) -> WriteDurability {
     witness(|| HookEvent::ReplyDurable { write_epoch });
     write_durability_verdict(
@@ -51,15 +320,91 @@ pub(crate) fn reply_durability(requested: bool, write_epoch: u64) -> WriteDurabi
     )
 }
 
+// ----------------------------------------------------------- ingest barriers
+
 /// A bulk load into `store` has committed. Bulk loads ingest SST files and
-/// bypass RocksDB's write-ahead log, so the journal (rows 4 and 9) must hold
-/// this store's later batches until a checkpoint covering the load commits
-/// (`oxigraph-wal.md` section 3.3). A no-op today; call it after the load's
-/// commit and before the next write to the store.
+/// bypass RocksDB's write-ahead log, so the journal holds every later batch
+/// until a checkpoint covering the load commits (`oxigraph-wal.md` section
+/// 3.3); one is requested at once. Call it after the load's commit and before
+/// the next write to the store. The store is found by its path in the graph
+/// store cache, which holds every graph store a write path opens; a store
+/// outside it (an in-memory or test store) is no graph's state.
 #[inline(always)]
-pub(crate) fn ingest_barrier(store: &oxigraph::store::Store) {
+pub(crate) fn ingest_barrier(store: &oxigraph::store::Store) -> Option<JournalTicket> {
     witness(|| HookEvent::IngestBarrier);
-    let _ = store;
+    if !active() {
+        return None;
+    }
+    ingest_barrier_routed(store)
+}
+
+#[inline(never)]
+fn ingest_barrier_routed(store: &oxigraph::store::Store) -> Option<JournalTicket> {
+    let path = crate::rdf_store_service::cached_store_path(store)?;
+    let plane = plane_for(&path)?;
+    let seq = match plane.ingest_barrier(Some(&path), None) {
+        Ok(Some(seq)) => Ok(seq),
+        Ok(None) => Err("the plane keeps no journal".to_string()),
+        Err(reason) => {
+            log::error!("ingest barrier: {reason}");
+            Err(reason)
+        }
+    };
+    request_checkpoint(&plane);
+    Some(JournalTicket {
+        journal: plane.journal_handle().clone(),
+        seq,
+    })
+}
+
+/// Run a checkpoint of `plane` on its own thread, unless one requested this
+/// way is already running (it runs again if a barrier is still owed when it
+/// ends). What a barrier owes: nothing behind it ships until one commits.
+pub(crate) fn request_checkpoint(plane: &JoinedPlane) {
+    if !plane.claim_checkpoint_request() {
+        return;
+    }
+    let plane = plane.clone();
+    let spawned = std::thread::Builder::new()
+        .name("journal-checkpoint".to_string())
+        .spawn(move || {
+            for _ in 0..3 {
+                let Some(profile) = plane.profile_dir() else {
+                    break;
+                };
+                let result = crate::cell_durability::checkpoint_forced_through(
+                    &plane,
+                    &profile,
+                    crate::cell_durability_trace::FlushTrigger::PostImport,
+                );
+                if let Err(error) = result {
+                    log::warn!("journal: the checkpoint a barrier owes failed: {error}");
+                    break;
+                }
+                let status = plane.journal_handle().status();
+                if status.failure.is_some()
+                    || status
+                        .barrier
+                        .is_none_or(|barrier| barrier <= status.checkpointed)
+                {
+                    break;
+                }
+            }
+            plane.release_checkpoint_request();
+        });
+    if let Err(error) = spawned {
+        log::error!("journal: start the checkpoint a barrier owes: {error}");
+    }
+}
+
+/// The default bound on a reply's wait for the journal (`GARDEN_JOURNAL_ACK_TIMEOUT_MS`).
+pub(crate) fn default_reply_timeout() -> Duration {
+    std::env::var("GARDEN_JOURNAL_ACK_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(10))
 }
 
 /// Report a seam point to the test recorder. Compiles to nothing outside

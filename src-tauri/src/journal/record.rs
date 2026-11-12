@@ -135,6 +135,19 @@ pub(crate) enum FileOp<'a> {
     RemoveTree { path: Cow<'a, str> },
 }
 
+impl FileOp<'_> {
+    /// The profile-relative path the operation changes.
+    pub(crate) fn path(&self) -> &str {
+        match self {
+            FileOp::Put { path, .. }
+            | FileOp::PutPart { path, .. }
+            | FileOp::WriteAt { path, .. }
+            | FileOp::Remove { path }
+            | FileOp::RemoveTree { path } => path,
+        }
+    }
+}
+
 /// The kind of a record, for errors and logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordKind {

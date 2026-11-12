@@ -1374,8 +1374,12 @@ impl DurablePlane for ObjectPlane {
 
     /// Without a journal a bulk load is captured by the next checkpoint like
     /// any other write.
-    fn ingest_barrier(&self, _store: &oxigraph::store::Store) -> Result<(), String> {
-        Ok(())
+    fn ingest_barrier(
+        &self,
+        _store: Option<&Path>,
+        _ingest_epoch: Option<u64>,
+    ) -> Result<Option<JournalSeq>, String> {
+        Ok(None)
     }
 
     /// Write an absent cold file from its objects. Every file is resident in

@@ -28,7 +28,6 @@ use crate::{
     },
     backlinks_service::mcp_local_get_backlinks,
     datasheet_facts::mcp_local_datasheet_facts,
-    datasheet_import::mcp_local_datasheet_import,
     document_digest_service::mcp_local_document_digest,
     document_history_mcp::{mcp_local_get_document_history, mcp_local_read_document_at_snapshot},
     document_mcp_blocks::{mcp_local_get_block, mcp_local_query_blocks, mcp_local_read_blocks},
@@ -285,7 +284,9 @@ fn tramp_datasheet_import<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHa
         args,
         "datasheetImport",
         crate::source_sync::AuthoredScope::Authored,
-        Box::pin(async move { mcp_local_datasheet_import(app, args) }),
+        Box::pin(
+            async move { crate::datasheet_import::mcp_datasheet_import_replied(app, args).await },
+        ),
     )
 }
 

@@ -1553,7 +1553,7 @@ fn trait_a_full_cycle_through_the_durable_plane_trait_object() {
         crate::app_runtime::async_runtime::block_on(handle.durable(JournalSeq(1))),
         DurableAck::NoJournal
     );
-    handle.ingest_barrier(&store).unwrap();
+    handle.ingest_barrier(None, None).unwrap();
     let snapshot = profile.join("graphs/g1/documents/doc-1/history/snapshots/s1.json");
     assert_eq!(handle.fetch_cold(&snapshot), Ok(ColdFetch::Resident));
     handle.materialize(&profile.join("graphs")).unwrap();

@@ -558,6 +558,17 @@ async fn enqueue_crdt_operation_outcome_inner(
             .authorize_crdt_operation(&input.kind, &input.graph_id, &input.payload)
             .map_err(|error| error.mcp_message())?;
     }
+    // On a journaled plane, refuse a new write while the journal cannot take one (it lags past
+    // its bound, holds too much, or has stopped): nothing is queued, nothing has an effect
+    // (storage design section 5 row 10, admission). Free without one.
+    let journal_profile = if crate::durable_plane::hooks::active() {
+        crate::paths::profile_dir(&app).ok()
+    } else {
+        None
+    };
+    if let Some(profile) = &journal_profile {
+        crate::durable_plane::hooks::admit_write(profile)?;
+    }
     if let Some(payload) = input.payload.as_object_mut() {
         payload.remove(RECOVERED_OPERATION_PAYLOAD_KEY);
         payload.remove(TRUSTED_RECREATION_PAYLOAD_KEY);
@@ -680,6 +691,21 @@ async fn enqueue_crdt_operation_outcome_inner(
             queue.detach_responder(&operation.operation_id);
             Err(CRDT_OPERATION_STILL_QUEUED_ERROR.to_string())
         }
+    };
+
+    // The operation has completed and released the graph's queue. On a journaled plane its
+    // caller hears of it only once its journal records (and everything sequenced before them)
+    // have committed off the machine; if that cannot be reached within the reply bound the
+    // answer is an error, never a success (storage design section 3.4, section 5 row 10).
+    let outcome = match (outcome, &journal_profile) {
+        (Ok(done), Some(profile)) => match crate::durable_plane::hooks::reply_wait(profile).await {
+            Some(Err(reason)) => Err(format!(
+                "{reason} (operation {} ran on this cell)",
+                operation.operation_id
+            )),
+            _ => Ok(done),
+        },
+        (outcome, _) => outcome,
     };
 
     audit_crdt_operation(&app, &operation, &outcome);

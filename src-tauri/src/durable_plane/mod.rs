@@ -215,7 +215,10 @@ pub(crate) enum JournalRecord<'a> {
     /// A yrs v1 update applied to the room whose sidecar is `room` (row 5).
     Ydoc { room: &'a Path, update: &'a [u8] },
     /// Frames of one ledger stream, appended here or applied from a peer (row 6).
+    /// `dir` is the ledger's directory (`graphs/{g}/ledger/{vocab}`), whose
+    /// `{origin}.log` holds the stream.
     Ledger {
+        dir: &'a Path,
         vocab: &'a str,
         origin: &'a str,
         change: LedgerChange<'a>,
@@ -224,12 +227,32 @@ pub(crate) enum JournalRecord<'a> {
     FilePut { path: &'a Path, bytes: &'a [u8] },
     /// A file made a copy of, or a new link to, `source` (row 7).
     FileCopy { source: &'a Path, path: &'a Path },
-    /// Bytes appended to a file in place (row 7).
-    FileAppend { path: &'a Path, bytes: &'a [u8] },
+    /// Bytes appended to a file in place, landed at `offset` (row 7).
+    FileAppend {
+        path: &'a Path,
+        offset: u64,
+        bytes: &'a [u8],
+    },
     /// A file removed (row 7).
     FileRemove { path: &'a Path },
     /// A directory tree removed (row 7).
     TreeRemove { path: &'a Path },
+}
+
+impl JournalRecord<'_> {
+    /// The path the record is about, which decides the plane it reaches: the
+    /// room's sidecar, the ledger's directory, or the file.
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Ydoc { room, .. } => room,
+            Self::Ledger { dir, .. } => dir,
+            Self::FilePut { path, .. }
+            | Self::FileCopy { path, .. }
+            | Self::FileAppend { path, .. }
+            | Self::FileRemove { path }
+            | Self::TreeRemove { path } => path,
+        }
+    }
 }
 
 /// What changed in a ledger stream (row 6).
@@ -237,7 +260,15 @@ pub(crate) enum JournalRecord<'a> {
 #[allow(dead_code)] // read by the journal (storage.md section 5 row 6)
 pub(crate) enum LedgerChange<'a> {
     /// This cell appended the frame at `seq`, stored at `offset` in its stream.
-    Appended { seq: u64, offset: u64 },
+    /// `frames` is the stream's previous tip frame (when the stream held one)
+    /// followed by the new frame, garden-ledger encoding: `Ledger::apply`
+    /// needs a one-frame overlap with what a stream already holds, so replay
+    /// hands it exactly what a peer's sync would.
+    Appended {
+        seq: u64,
+        offset: u64,
+        frames: &'a [u8],
+    },
     /// A peer's frames (garden-ledger frame encoding) that added at least one
     /// new frame.
     Applied { frames: &'a [u8] },
@@ -366,19 +397,24 @@ pub(crate) trait DurablePlane: Send + Sync {
 
     /// Record writes, after their local effect, in local order. `Ok(None)`:
     /// this plane keeps no journal.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the hooks once row 4 wires them
     fn journal(&self, records: &[JournalRecord<'_>]) -> Result<Option<JournalSeq>, String>;
 
     /// Resolves once the journal batch holding `seq` has committed.
-    #[cfg_attr(not(test), allow(dead_code))] // awaited by reply paths (row 10)
     fn durable(&self, seq: JournalSeq) -> DurableWait;
 
     /// Stop: seal the open batch and wait until every batch has committed.
     fn seal_and_ship(&self) -> Result<(), String>;
 
-    /// After a bulk load into `store`, which bypasses RocksDB's WAL.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the hooks once rows 4 and 9 wire them
-    fn ingest_barrier(&self, store: &oxigraph::store::Store) -> Result<(), String>;
+    /// After a write that reached the disk without a record: a bulk load into
+    /// the store at `store` (its directory, when known), which bypasses
+    /// RocksDB's WAL, at the store's `ingest_epoch` when it has one. Returns
+    /// the barrier's sequence on a plane with a journal (`None` otherwise): a
+    /// strict operation replies once a checkpoint covers it.
+    fn ingest_barrier(
+        &self,
+        store: Option<&Path>,
+        ingest_epoch: Option<u64>,
+    ) -> Result<Option<JournalSeq>, String>;
 
     /// Make a cold file resident before it is read (design section 2.2).
     #[cfg_attr(not(test), allow(dead_code))] // called by the cold seam (row 11)
@@ -452,8 +488,12 @@ impl DurablePlane for NoPlane {
         Ok(())
     }
 
-    fn ingest_barrier(&self, _store: &oxigraph::store::Store) -> Result<(), String> {
-        Ok(())
+    fn ingest_barrier(
+        &self,
+        _store: Option<&Path>,
+        _ingest_epoch: Option<u64>,
+    ) -> Result<Option<JournalSeq>, String> {
+        Ok(None)
     }
 
     fn fetch_cold(&self, _path: &Path) -> Result<ColdFetch, String> {
@@ -598,8 +638,16 @@ impl PlaneSelection {
     /// Boot (design section 4.4 steps 3 and 4): hydrate `profile_dir` from
     /// the plane, then replay. The caller reads `boot_write_epoch` after this
     /// returns and before anything can write.
+    ///
+    /// A journaled plane is then activated for `profile_dir`: from here every
+    /// write hook under it journals (`hooks`), so nothing setup writes is
+    /// missed. The other planes keep no journal and activate nothing.
     pub fn hydrate_and_replay(&self, profile_dir: &Path) -> Result<HydrateOutcome, String> {
-        boot_sequence(&*self.plane(), profile_dir)
+        let outcome = boot_sequence(&*self.plane(), profile_dir)?;
+        if let Self::Object(plane) = self {
+            plane.activate_hooks(profile_dir);
+        }
+        Ok(outcome)
     }
 
     /// Stop (design section 4.3): after the drain and the dirty-room flush,

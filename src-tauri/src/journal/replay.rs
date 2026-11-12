@@ -37,9 +37,13 @@ pub(crate) trait YdocApplier: Send + Sync {
 }
 
 /// Applies ledger frames to the stream `dir/{origin}.log` (`Ledger::apply`, which
-/// deduplicates by position). Plugged in by the write-path lane (design row 6).
+/// deduplicates by position). [`ProfileLedgers`] is the one replay uses (design row 6).
 pub(crate) trait LedgerApplier: Send + Sync {
     fn apply_ledger(&self, dir: &str, origin: &str, frames: &[u8]) -> Result<(), String>;
+
+    /// A file record is about to change `path` (profile-relative): let go of any ledger held
+    /// open at or under it, so a removed (or recreated) ledger is reopened from the disk.
+    fn release(&self, _path: &str) {}
 }
 
 /// Applies one tapped RocksDB batch to the store at `store`
@@ -87,6 +91,9 @@ impl Appliers {
         if self.ydoc.is_none() {
             self.ydoc = Some(Arc::new(YdocSidecars::new(profile_dir)));
         }
+        if self.ledger.is_none() {
+            self.ledger = Some(Arc::new(ProfileLedgers::new(profile_dir)));
+        }
         self
     }
 
@@ -94,7 +101,12 @@ impl Appliers {
         let kind = record.kind();
         let missing = || ReplayError::NoApplier { seq: seq.0, kind };
         let result = match record {
-            Record::File(op) => self.files.as_ref().ok_or_else(missing)?.apply_file(op),
+            Record::File(op) => {
+                if let Some(ledger) = &self.ledger {
+                    ledger.release(op.path());
+                }
+                self.files.as_ref().ok_or_else(missing)?.apply_file(op)
+            }
             Record::Ydoc { room, update } => self
                 .ydoc
                 .as_ref()
@@ -477,6 +489,62 @@ impl FileApplier for ProfileFiles {
                 }
             }
         }
+    }
+}
+
+/// Ledger frames replayed into the profile's ledgers with `Ledger::apply`, the call a peer's
+/// sync makes: it checks the frames' crcs, their chain and the one-frame overlap with what the
+/// stream holds, skips what it holds already, and appends the rest. An append's record carries
+/// the stream's previous tip frame for that overlap (`LedgerChange::Appended`); a peer's chunk
+/// carries its own. Each ledger is opened once per replay, with the record's origin as the local
+/// writer (`Ledger::open` writes no `origin` file; that file is journaled where it is minted), and
+/// let go before a file record touches it and when the replay ends.
+pub(crate) struct ProfileLedgers {
+    root: PathBuf,
+    open: std::sync::Mutex<std::collections::BTreeMap<String, garden_ledger::Ledger>>,
+}
+
+impl ProfileLedgers {
+    pub(crate) fn new(root: &Path) -> ProfileLedgers {
+        ProfileLedgers {
+            root: root.to_path_buf(),
+            open: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+}
+
+impl LedgerApplier for ProfileLedgers {
+    fn apply_ledger(&self, dir: &str, origin: &str, frames: &[u8]) -> Result<(), String> {
+        let origin = garden_ledger::OriginId(origin.to_string());
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ledger = match open.entry(dir.to_string()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let path = resolve(&self.root, dir)?;
+                let (ledger, _recoveries) = garden_ledger::Ledger::open(&path, origin.clone())
+                    .map_err(|error| format!("open the ledger {dir}: {error}"))?;
+                entry.insert(ledger)
+            }
+        };
+        ledger
+            .apply(&origin, frames)
+            .map(|_| ())
+            .map_err(|error| format!("{dir}/{}.log: {error}", origin.0))
+    }
+
+    fn release(&self, path: &str) {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        open.retain(|dir, _| {
+            !(dir == path
+                || dir.starts_with(&format!("{path}/"))
+                || path.starts_with(&format!("{dir}/")))
+        });
     }
 }
 

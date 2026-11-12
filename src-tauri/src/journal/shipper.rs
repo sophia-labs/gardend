@@ -110,6 +110,10 @@ pub(super) struct State {
     pub(super) backoff: Duration,
     /// Bytes sequenced and not yet committed (open and sealed).
     pub(super) unshipped_bytes: usize,
+    /// The first record whose effect reached no file and never will in this process (a room
+    /// evicted with journaled edits its sidecar lacks): no checkpoint may claim it, so the
+    /// journal keeps it for replay. Cleared only by a restart.
+    pub(super) lost_floor: Option<u64>,
 }
 
 fn earliest(current: Option<Instant>, candidate: Instant) -> Option<Instant> {
@@ -142,6 +146,7 @@ impl State {
             retry_at: None,
             backoff: config.retry_initial,
             unshipped_bytes: 0,
+            lost_floor: None,
         }
     }
 

@@ -180,7 +180,11 @@ fn the_no_op_plane_does_nothing_observable() {
         DurableAck::NoJournal
     );
     plane.seal_and_ship().expect("seal");
-    plane.ingest_barrier(&store).expect("ingest barrier");
+    assert_eq!(
+        plane.ingest_barrier(Some(&store_dir), None),
+        Ok(None),
+        "ingest barrier"
+    );
     assert_eq!(plane.fetch_cold(&document), Ok(ColdFetch::Resident));
     assert_eq!(
         plane.fetch_cold(&profile.join("never/written.json")),

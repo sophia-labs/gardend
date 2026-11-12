@@ -144,10 +144,17 @@ pub(super) async fn mcp_local_write_document(
     let requested_durability_check =
         mcp_arg_bool(arguments, &["awaitDurable", "await_durable"], true);
     let write_epoch = crate::cell_durability::current_write_epoch();
-    // Cloud-4 storage design section 5 row 10 fills this: the reply waits for
-    // `durable(seq)` here, then reports. Today it is the same verdict as before.
-    let durability =
-        crate::durable_plane::hooks::reply_durability(requested_durability_check, write_epoch);
+    // Cloud-4 storage design section 5 row 10: on a journaled plane the reply
+    // waits until every journal record issued so far (the write's and its
+    // projection flush's among them) has committed off the machine, and says
+    // `journaled`; an error, never a success, when that cannot be reached in
+    // the reply bound. Without one, the same verdict as before.
+    let durability = crate::durable_plane::hooks::reply_durability_awaited(
+        requested_durability_check,
+        write_epoch,
+        &crate::paths::profile_dir(&app)?,
+    )
+    .await?;
 
     let document = serde_json::to_value(hosted_document_response(&app, &graph_id, &document_id)?)
         .map_err(|error| format!("serialize document envelope: {error}"))?;

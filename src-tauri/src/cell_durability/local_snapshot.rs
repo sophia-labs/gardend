@@ -528,8 +528,12 @@ impl DurablePlane for LocalSnapshotPlane {
     }
 
     /// A bulk load is captured by the next snapshot like any other write.
-    fn ingest_barrier(&self, _store: &oxigraph::store::Store) -> Result<(), String> {
-        Ok(())
+    fn ingest_barrier(
+        &self,
+        _store: Option<&Path>,
+        _ingest_epoch: Option<u64>,
+    ) -> Result<Option<JournalSeq>, String> {
+        Ok(None)
     }
 
     /// Every file of a directory snapshot is hydrated, so every file is local.

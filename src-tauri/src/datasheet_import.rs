@@ -2080,3 +2080,20 @@ pub(crate) fn mcp_local_datasheet_import(app: AppHandle, arguments: &Value) -> A
         import_into_store(&store, &graph_id, &input).map_err(ImportError::into_app_error)?;
     Ok(report.to_json())
 }
+
+/// The datasheet import's reply, on a journaled plane: a bulk load is a strict operation
+/// (storage design section 3.1), so the reply waits until a checkpoint covers the load and the
+/// journal holds what followed it; an error past the bound. Nothing to wait for without one.
+pub(crate) async fn mcp_datasheet_import_replied(
+    app: AppHandle,
+    arguments: &Value,
+) -> AppResult<Value> {
+    let value = mcp_local_datasheet_import(app.clone(), arguments)?;
+    if crate::durable_plane::hooks::active() {
+        let profile = crate::paths::profile_dir(&app).map_err(AppError::storage)?;
+        if let Some(Err(reason)) = crate::durable_plane::hooks::reply_wait(&profile).await {
+            return Err(AppError::storage(reason));
+        }
+    }
+    Ok(value)
+}

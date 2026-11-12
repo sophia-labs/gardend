@@ -32,13 +32,18 @@
 //! it at resume: nothing after it is relied on until a checkpoint holds the profile.
 //!
 //! The seam's `JournalRecord`s are converted to journal [`Record`]s with paths relative
-//! to the profile. Two of them carry less than replay needs; until the write-path lane
-//! extends them (see `docs/journal.md`), the adapter stands in an ingest barrier for the
-//! write, which makes it durable only once a checkpoint covers the disk:
+//! to the profile. What is left out, and what stands in a barrier:
 //!
-//! * `Ledger` has neither the stream's directory nor, for `Appended`, the frame bytes;
-//! * `FileAppend` has no offset, so the adapter reads the file's length after the
-//!   append, which is right only while appends to that path are serialized.
+//! * the cache class (`models/`, lock and temp files) and the derived indexes
+//!   (`graphs/{g}/indexes/`, rebuilt from the documents; a disk cut by a power failure can
+//!   hold an index older than its documents too, and every checkpoint holds the index):
+//!   not journaled;
+//! * a file written inside a RocksDB store directory (`*.oxigraph/`, `omphalos/`) through a
+//!   file helper: the store changed outside its write-ahead log, like a bulk load, so an
+//!   ingest barrier stands in for it;
+//! * a record the journal cannot hold (a path that is not UTF-8, a copy whose target cannot be
+//!   read back): an ingest barrier stands in for it, so the write is durable only once a
+//!   checkpoint covers the disk.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -53,7 +58,7 @@ use crate::cell_durability::{Capture, HydrateMode, HydrateOutcome};
 use crate::cell_durability_trace::FlushTrace;
 use crate::durable_plane::{
     CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, DirtyRooms, DurablePlane,
-    DurableWait, JournalCut, JournalRecord, JournalSeq, PlaneKind,
+    DurableWait, JournalCut, JournalRecord, JournalSeq, LedgerChange, PlaneKind,
 };
 
 /// What a plane that pairs with a journal must offer: the checkpoint half of a journaled
@@ -158,6 +163,11 @@ impl<P: CheckpointLog> JournaledPlane<P> {
         self
     }
 
+    /// The profile the plane journals for, once given or hydrated.
+    pub(crate) fn profile_dir(&self) -> Option<PathBuf> {
+        lock(&self.profile_dir).clone()
+    }
+
     pub(crate) fn inner(&self) -> &P {
         &self.inner
     }
@@ -220,15 +230,25 @@ fn relative(profile_dir: &Path, path: &Path) -> Result<Option<String>, String> {
     Ok(Some(text.to_string()))
 }
 
+/// Not graph state the journal must hold: the cache class (design section 2.1) and the
+/// derived indexes under a graph (`graphs/{g}/indexes/`).
+fn not_journaled(rel: &str) -> bool {
+    if crate::durable_plane::object::layout::is_cache(rel) {
+        return true;
+    }
+    let parts: Vec<&str> = rel.splitn(4, '/').collect();
+    parts.len() == 4 && parts[0] == "graphs" && parts[2] == "indexes"
+}
+
+/// Inside a RocksDB store directory: a file write there bypasses the store's write-ahead log.
+fn inside_store(rel: &str) -> bool {
+    crate::durable_plane::object::layout::store_root(rel).is_some()
+}
+
 fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> {
     let path = match *record {
         JournalRecord::Ydoc { room, .. } => room,
-        JournalRecord::Ledger { vocab, origin, .. } => {
-            return Converted::Unjournaled(format!(
-                "ledger record {vocab}/{origin}: the hook carries neither the stream's directory \
-                 nor the frame bytes replay needs"
-            ))
-        }
+        JournalRecord::Ledger { dir, .. } => dir,
         JournalRecord::FilePut { path, .. }
         | JournalRecord::FileCopy { path, .. }
         | JournalRecord::FileAppend { path, .. }
@@ -240,11 +260,35 @@ fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> 
         Ok(None) => return Converted::Outside,
         Err(reason) => return Converted::Unjournaled(reason),
     };
+    if !matches!(
+        record,
+        JournalRecord::Ledger { .. } | JournalRecord::Ydoc { .. }
+    ) {
+        if not_journaled(&rel) {
+            return Converted::Outside;
+        }
+        if inside_store(&rel) {
+            return Converted::Unjournaled(format!(
+                "{rel} is inside a RocksDB store: a file write there bypasses the store's \
+                 write-ahead log"
+            ));
+        }
+    }
     match *record {
         JournalRecord::Ydoc { update, .. } => Converted::Records(vec![Record::Ydoc {
             room: Cow::Owned(rel),
             update: Cow::Borrowed(update),
         }]),
+        JournalRecord::Ledger { origin, change, .. } => {
+            let frames = match change {
+                LedgerChange::Appended { frames, .. } | LedgerChange::Applied { frames } => frames,
+            };
+            Converted::Records(vec![Record::Ledger {
+                dir: Cow::Owned(rel),
+                origin: Cow::Owned(origin.to_string()),
+                frames: Cow::Borrowed(frames),
+            }])
+        }
         JournalRecord::FilePut { bytes, .. } => Converted::Records(Record::put(rel, bytes)),
         // A copy or a new link: what matters is the bytes the target now holds (replaying
         // "copy source" would copy whatever the source holds at replay time).
@@ -254,21 +298,11 @@ fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> 
                 Converted::Unjournaled(format!("read {} after its copy: {error}", path.display()))
             }
         },
-        JournalRecord::FileAppend { path, bytes } => match std::fs::metadata(path) {
-            Ok(metadata) => match metadata.len().checked_sub(bytes.len() as u64) {
-                Some(offset) => Converted::Records(vec![Record::write_at(rel, offset, bytes)]),
-                None => Converted::Unjournaled(format!(
-                    "{} is shorter than the bytes just appended to it",
-                    path.display()
-                )),
-            },
-            Err(error) => {
-                Converted::Unjournaled(format!("stat {} after its append: {error}", path.display()))
-            }
-        },
+        JournalRecord::FileAppend { offset, bytes, .. } => {
+            Converted::Records(vec![Record::write_at(rel, offset, bytes)])
+        }
         JournalRecord::FileRemove { .. } => Converted::Records(vec![Record::remove(rel)]),
         JournalRecord::TreeRemove { .. } => Converted::Records(vec![Record::remove_tree(rel)]),
-        JournalRecord::Ledger { .. } => Converted::Outside,
     }
 }
 
@@ -368,8 +402,21 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
                 cut.sealed.0
             );
         }
+        // A room evicted with journaled edits its sidecar never received (a failed flush, at
+        // this checkpoint or before) leaves records whose effect is in no file: the checkpoint
+        // claims only below the first of them, so the journal keeps them (see
+        // `Journal::effect_lost`). Read after the flush, so an eviction during it counts.
+        let bounded = self.journal.bounded_cut(cut);
+        if bounded != cut {
+            log::warn!(
+                "checkpoint: claims the journal only through {} (sealed {}): a room was evicted \
+                 with journaled edits its sidecar lacks; the journal keeps them for replay",
+                bounded.sealed.0,
+                cut.sealed.0
+            );
+        }
         self.inner
-            .begin_checkpoint_covering(profile_dir, trace, cut)
+            .begin_checkpoint_covering(profile_dir, trace, bounded)
     }
 
     fn abandon_checkpoint(&self, base: CheckpointBase) -> Result<(), String> {
@@ -440,12 +487,21 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
             .map_err(|error| error.to_string())
     }
 
-    /// The seam hands a `Store`, which names no path; the barrier holds every later batch
-    /// whatever the store, so it needs none.
-    fn ingest_barrier(&self, _store: &oxigraph::store::Store) -> Result<(), String> {
+    /// The barrier names the store (profile-relative) when the seam knows it; it holds every
+    /// later batch whatever the store.
+    fn ingest_barrier(
+        &self,
+        store: Option<&Path>,
+        ingest_epoch: Option<u64>,
+    ) -> Result<Option<JournalSeq>, String> {
+        let profile_dir = lock(&self.profile_dir).clone();
+        let rel = match (store, profile_dir) {
+            (Some(store), Some(profile_dir)) => relative(&profile_dir, store).ok().flatten(),
+            _ => None,
+        };
         self.journal
-            .ingest_barrier(None, None)
-            .map(|_| ())
+            .ingest_barrier(rel.as_deref(), ingest_epoch)
+            .map(Some)
             .map_err(|error| error.to_string())
     }
 

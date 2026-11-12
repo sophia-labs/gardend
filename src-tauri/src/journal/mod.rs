@@ -499,6 +499,65 @@ impl Journal {
         })
     }
 
+    /// The effect of record `seq` reached no file and never will in this process: a room was
+    /// evicted holding journaled edits its sidecar lacks (its flush failed, or it was discarded
+    /// before its group commit). No checkpoint may claim `seq` from now on
+    /// ([`Journal::bounded_cut`]), so the journal keeps it and replay restores the edit on the
+    /// next boot. Idempotent; the lowest `seq` wins.
+    pub(crate) fn effect_lost(&self, seq: JournalSeq) {
+        let mut state = self.shared.lock();
+        if seq.0 == 0 || seq.0 > state.issued() {
+            return;
+        }
+        if seq.0 <= state.checkpointed {
+            // A checkpoint already claims it. Only a flush that reported success for state it
+            // did not write could lead here; say so rather than pretend.
+            log::error!(
+                "journal: record {} lost its effect but checkpoint {} already claims it",
+                seq.0,
+                state.checkpointed
+            );
+            return;
+        }
+        let floor = state.lost_floor.map_or(seq.0, |floor| floor.min(seq.0));
+        if state.lost_floor != Some(floor) {
+            log::warn!(
+                "journal: record {} has no effect on disk (a room was evicted before its sidecar \
+                 held it); checkpoints claim the journal only below it until the next boot replays it",
+                floor
+            );
+        }
+        state.lost_floor = Some(floor);
+    }
+
+    /// `cut`, lowered below the first record whose effect is lost ([`Journal::effect_lost`]),
+    /// to a batch boundary, so a checkpoint never claims (and the sink never drops) a record
+    /// that no file holds. A boundary matters because a watermark inside a batch that has not
+    /// shipped would leave that batch below the sink's floor. Unchanged when nothing is lost.
+    pub(crate) fn bounded_cut(&self, cut: JournalCut) -> JournalCut {
+        let state = self.shared.lock();
+        let Some(lost) = state.lost_floor else {
+            return cut;
+        };
+        if lost > cut.sealed.0 {
+            return cut;
+        }
+        let mut below = lost - 1;
+        for pending in state.sealed.iter().rev() {
+            let (first, last) = (pending.batch.first_seq.0, pending.batch.last_seq.0);
+            if first <= below && below < last {
+                below = first - 1;
+            }
+        }
+        // A committed checkpoint's watermark is a floor the sink already holds: never claim
+        // below it (`effect_lost` refuses to record a loss there).
+        let below = below.max(state.checkpointed.min(cut.sealed.0));
+        JournalCut {
+            sealed: JournalSeq(below),
+            effects: JournalSeq(cut.effects.0.min(below)),
+        }
+    }
+
     /// A checkpoint whose watermark is `watermark` (an `H0` from
     /// [`Journal::seal_for_checkpoint`]) has committed. Records at or below it are
     /// durable; their unshipped batches are dropped; the sink is truncated to it before the
