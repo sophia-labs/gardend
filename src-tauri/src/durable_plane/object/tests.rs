@@ -966,7 +966,7 @@ fn capture_a_second_checkpoint_uploads_only_what_changed() {
     assert!(outcome.bytes_copied < inserted.len() as u64 / 2);
 
     let hydrated = root.join("hydrated");
-    plane(&root, 4).hydrate(&hydrated).expect("hydrate");
+    self::plane(&root, 4).hydrate(&hydrated).expect("hydrate");
     assert_eq!(tree(&hydrated), tree(&profile));
 }
 
@@ -1401,7 +1401,7 @@ fn gc_keeps_everything_the_last_manifests_reference() {
     assert!(!report.deleted.is_empty());
 
     let hydrated = root.join("hydrated");
-    plane(&root, 2)
+    self::plane(&root, 2)
         .hydrate(&hydrated)
         .expect("the newest still hydrates");
     assert_eq!(tree(&hydrated), newest);
@@ -1465,7 +1465,7 @@ fn gc_repack_rewrites_sparse_packs_and_collection_frees_them() {
     assert!(plan_repack(&repacked, &RepackPolicy::default()).is_empty());
 
     let hydrated = root.join("hydrated");
-    plane(&root, 2)
+    self::plane(&root, 2)
         .hydrate(&hydrated)
         .expect("hydrate the repacked checkpoint");
     assert_eq!(tree(&hydrated), tree(&profile));
