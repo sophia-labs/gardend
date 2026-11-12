@@ -13,10 +13,11 @@
 //!   directories under `GARDEN_DURABLE_DIR`, used by today's hosted cells.
 //!   Its behaviour is exactly the code it replaced; the U8 write lease
 //!   (`cell_lease`, Gates A, B and C) and `boot_repair` belong to it.
-//! * The object plane (content-addressed checkpoints in object storage plus
-//!   a per-graph journal off the machine): selected by `GARDEN_STORAGE=object`,
-//!   **not built**.
-//!   Selecting it fails at boot with [`PlaneSelectionError::NotBuilt`].
+//! * [`object::ObjectPlane`] (content-addressed checkpoints in object storage
+//!   plus a per-graph journal off the machine): selected by
+//!   `GARDEN_STORAGE=object` with its own variables (`docs/object-plane.md`);
+//!   an incomplete configuration fails at boot with
+//!   [`PlaneSelectionError::ObjectConfig`].
 //!
 //! # A checkpoint, as the source does it
 //!
@@ -108,6 +109,7 @@
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
 pub(crate) mod hooks;
+pub(crate) mod object;
 #[cfg(test)]
 mod tests;
 
@@ -425,13 +427,16 @@ pub enum PlaneSelection {
     None,
     /// Today's snapshot plane under `durable_dir`.
     LocalSnapshot { durable_dir: PathBuf },
+    /// The object plane (cloud-4), configured from the environment.
+    Object(object::ObjectPlane),
 }
 
 /// Why no plane could be selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaneSelectionError {
-    /// The plane is designed but not built in this gardend.
-    NotBuilt(PlaneKind),
+    /// `GARDEN_STORAGE=object`, but the object plane's configuration is
+    /// missing, malformed, or mixed with `GARDEN_DURABLE_DIR`.
+    ObjectConfig(String),
     /// `GARDEN_STORAGE` holds a value this gardend does not know.
     UnknownStorage(String),
 }
@@ -439,12 +444,10 @@ pub enum PlaneSelectionError {
 impl std::fmt::Display for PlaneSelectionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotBuilt(kind) => write!(
+            Self::ObjectConfig(reason) => write!(
                 formatter,
-                "{STORAGE_ENV}={name} selects the {name} durable plane, which is not built in \
-                 this gardend (cloud-4 storage design, section 5 row 3); unset {STORAGE_ENV} to \
-                 use GARDEN_DURABLE_DIR",
-                name = kind.name()
+                "{STORAGE_ENV}=object selects the object durable plane, but {reason} \
+                 (docs/object-plane.md)"
             ),
             Self::UnknownStorage(value) => write!(
                 formatter,
@@ -461,8 +464,11 @@ impl std::error::Error for PlaneSelectionError {}
 ///
 /// Unset or blank `storage` keeps the selection gardend always made:
 /// `durable_dir` present means the snapshot plane, absent means none.
-/// `object` names the object plane, which is not built. Anything else is
-/// refused, so a misspelling cannot run a cell without a plane.
+/// `object` names the object plane, configured from its own environment
+/// variables; it refuses `durable_dir` (gardend's periodic flush still
+/// follows that variable, and would publish to the snapshot plane beside it).
+/// Anything else is refused, so a misspelling cannot run a cell without a
+/// plane.
 pub fn select_plane(
     storage: Option<&str>,
     durable_dir: Option<&Path>,
@@ -474,7 +480,15 @@ pub fn select_plane(
             },
             None => PlaneSelection::None,
         }),
-        Some("object") => Err(PlaneSelectionError::NotBuilt(PlaneKind::Object)),
+        Some("object") => match durable_dir {
+            Some(_) => Err(PlaneSelectionError::ObjectConfig(
+                "GARDEN_DURABLE_DIR is also set; the object plane does not use it, unset it".into(),
+            )),
+            None => object::ObjectPlaneConfig::from_env()
+                .and_then(object::ObjectPlane::from_config)
+                .map(PlaneSelection::Object)
+                .map_err(PlaneSelectionError::ObjectConfig),
+        },
         Some(other) => Err(PlaneSelectionError::UnknownStorage(other.to_string())),
     }
 }
@@ -498,6 +512,7 @@ impl PlaneSelection {
             Self::LocalSnapshot { durable_dir } => {
                 Box::new(LocalSnapshotPlane::new(durable_dir.clone()))
             }
+            Self::Object(plane) => Box::new(plane.clone()),
         }
     }
 

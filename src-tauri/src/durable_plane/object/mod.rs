@@ -1,0 +1,1373 @@
+//! The object plane (cloud-4 `design/storage.md` sections 2.3, 4 and 5 row 3;
+//! `docs/object-plane.md`): a graph's checkpoints as immutable,
+//! content-addressed objects with one manifest each, committed by a
+//! compare-and-set on a checkpoint pointer that lives outside the object
+//! store, and hydration of a fresh disk from them.
+//!
+//! * [`store`]: the transport (`ObjectStore`), a directory and an HTTP one.
+//! * [`pointer`]: the checkpoint pointer (`CheckpointPointer`), a file and an
+//!   HTTP one (the graph's Durable Object in production).
+//! * [`manifest`]: manifest v1, its encoding and its rules.
+//! * [`layout`], [`chunk`], [`pack`]: what each file is and how its bytes are
+//!   stored.
+//! * [`upload`]: capture to objects; [`hydrate`]: objects to a profile.
+//! * [`residency`]: the cold seam's map (everything is resident in the first
+//!   ship).
+//! * [`gc`]: garbage collection and repack, for a scheduled job.
+//!
+//! # A checkpoint
+//!
+//! 1. `begin_checkpoint`: refuse if this cell was fenced; take the base (the
+//!    committed checkpoint, held in memory, read from the pointer once);
+//!    seal the journal if one is attached (`H0`, before the capture); give
+//!    the capture the base's directory form (a skeleton of its store
+//!    directories, which is all the clean-store rule and the hydrated-clean
+//!    proof read) and a fresh sequence, never reused.
+//! 2. The capture (`cell_durability`, unchanged).
+//! 3. `checkpoint`: check completeness against the live profile, then
+//!    release the store lifecycle gate before reading a byte; hash, skip what
+//!    the base holds, upload the rest in parallel; if the content equals the
+//!    base, `Unchanged`; else PUT the manifest and commit it through the
+//!    pointer. Only after the commit: `mark_visible`, the watermark
+//!    acknowledgements, the in-memory base, the journal's truncation. A kill
+//!    anywhere before the commit leaves the previous checkpoint current and
+//!    whole; what was uploaded is garbage for [`gc`].
+//!
+//! # The journal
+//!
+//! The plane takes a journal behind [`CheckpointJournal`] (seal before the
+//! capture, truncate after the commit). The journal's write path (`journal`,
+//! `durable`, `seal_and_ship`, `ingest_barrier`, `replay`) is the journal
+//! lane's (storage design section 5 row 4). Without a journal, this plane is
+//! a checkpoint-only plane with the snapshot plane's promise: those methods
+//! answer as a plane that keeps no journal (a write is durable once a
+//! committed checkpoint covers its epoch). With one attached, they refuse,
+//! until the journal lane wires them.
+
+// The cold seam's calls (`fetch_cold` callers, storage design section 5 row
+// 11), garbage collection and repack (a scheduled job) and the tests are the
+// only callers of much of this module in a cell build.
+#![cfg_attr(not(test), allow(dead_code))]
+
+pub(crate) mod chunk;
+pub(crate) mod gc;
+pub(crate) mod hydrate;
+pub(crate) mod layout;
+pub(crate) mod manifest;
+pub(crate) mod pack;
+pub(crate) mod parallel;
+pub(crate) mod pointer;
+pub(crate) mod residency;
+pub(crate) mod store;
+#[cfg(test)]
+mod tests;
+pub(crate) mod upload;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, Commit, Coverage, DurableAck,
+    DurablePlane, DurableWait, JournalRecord, JournalSeq, PlaneKind,
+};
+use crate::cell_durability::{
+    begin_profile_hydration, finish_profile_hydration, Capture, CapturedStore, FlushOutcome,
+    HydrateMode, HydrateOutcome,
+};
+use crate::cell_durability_trace::{FailedPhase, FlushTrace, TimingPhase};
+use layout::{is_under, Layout};
+use manifest::{
+    manifest_key, same_content, EngineStamp, FileEntry, GraphBinding, Manifest, ParentRef,
+    StoreRecord, MANIFEST_FORMAT,
+};
+use pointer::{
+    now_ms, CheckpointPointer, CommitError, CommitRequest, FilePointer, HttpPointer, PointerRecord,
+    Refusal,
+};
+use residency::Residency;
+use store::{DirObjectStore, HttpObjectStore, ObjectStore};
+use upload::{rel_string, BuildInput, ContentIndex, HashCache};
+
+/// Where the checkpoint objects are: an absolute directory (or `file://`
+/// URL), or the object route's `https://` base URL.
+pub(crate) const OBJECT_STORE_ENV: &str = "GARDEN_OBJECT_STORE";
+/// Bearer capability for the object route.
+pub(crate) const OBJECT_TOKEN_ENV: &str = "GARDEN_OBJECT_TOKEN";
+/// Where the checkpoint pointer is: an absolute file path (or `file://`
+/// URL), or the graph's pointer `https://` URL.
+pub(crate) const POINTER_ENV: &str = "GARDEN_CHECKPOINT_POINTER";
+/// Bearer capability for the pointer (default: `GARDEN_OBJECT_TOKEN`).
+pub(crate) const POINTER_TOKEN_ENV: &str = "GARDEN_CHECKPOINT_TOKEN";
+/// The epoch this cell writes for (minted by the graph's Durable Object).
+pub(crate) const EPOCH_ENV: &str = "GARDEN_PLANE_EPOCH";
+/// This cell's holder name within its epoch.
+pub(crate) const HOLDER_ENV: &str = "GARDEN_PLANE_HOLDER";
+/// The plane's local state (hash-cache-free: the profile-origin marker and
+/// the base's skeleton). Default: `.{profile name}.object-plane` beside the
+/// profile.
+pub(crate) const STATE_DIR_ENV: &str = "GARDEN_OBJECT_STATE_DIR";
+const GRAPH_ID_ENV: &str = "GARDEN_CELL_GRAPH_ID";
+const OWNER_ENV: &str = "GARDEN_CELL_OWNER";
+const GENERATION_ENV: &str = "GARDEN_CELL_GRAPH_GENERATION";
+
+const ORIGIN_FILE: &str = "profile-origin.json";
+const SKELETON_DIR: &str = "skeleton";
+/// The authored files a RocksDB store directory may hold beside its own
+/// (`cell_durability::copy_registered_store_sidecars`): they come from the
+/// capture, never from the base.
+const STORE_SIDECARS: [&str; 1] = ["constitution.ttl"];
+const JOURNAL_NOT_WIRED: &str = "a journal is attached to this object plane, but its write path \
+     belongs to the journal lane (cloud-4 storage design section 5 row 4) and is not wired here";
+
+/// A local path or an HTTP(S) URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Endpoint {
+    Local(PathBuf),
+    Http(String),
+}
+
+impl Endpoint {
+    fn parse(variable: &str, value: &str) -> Result<Self, String> {
+        if let Some(rest) = value.strip_prefix("file://") {
+            let path = PathBuf::from(rest);
+            return if path.is_absolute() {
+                Ok(Self::Local(path))
+            } else {
+                Err(format!(
+                    "{variable}: a file:// URL must name an absolute path"
+                ))
+            };
+        }
+        if value.starts_with("https://") || value.starts_with("http://") {
+            let url = url::Url::parse(value).map_err(|error| format!("{variable}: {error}"))?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(format!(
+                    "{variable}: the URL may not carry credentials; put the capability in the \
+                     token variable"
+                ));
+            }
+            if url.query().is_some() || url.fragment().is_some() {
+                return Err(format!(
+                    "{variable}: the URL may not have a query or a fragment"
+                ));
+            }
+            if url.scheme() == "http" {
+                let loopback = match url.host() {
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    Some(url::Host::Domain(name)) => name == "localhost",
+                    None => false,
+                };
+                if !loopback {
+                    return Err(format!(
+                        "{variable}: plain http:// is allowed only to a loopback host; use https://"
+                    ));
+                }
+            }
+            return Ok(Self::Http(value.trim_end_matches('/').to_string()));
+        }
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            Ok(Self::Local(path))
+        } else {
+            Err(format!(
+                "{variable} must be an absolute path, a file:// URL or an https:// URL"
+            ))
+        }
+    }
+}
+
+/// Everything the object plane is configured with (`docs/object-plane.md`,
+/// "Environment").
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ObjectPlaneConfig {
+    pub(crate) store: Endpoint,
+    pub(crate) store_token: Option<String>,
+    pub(crate) pointer: Endpoint,
+    pub(crate) pointer_token: Option<String>,
+    pub(crate) graph: GraphBinding,
+    pub(crate) epoch: u64,
+    pub(crate) holder: String,
+    pub(crate) state_dir: Option<PathBuf>,
+    pub(crate) layout: Layout,
+}
+
+impl std::fmt::Debug for ObjectPlaneConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |token: &Option<String>| token.as_ref().map(|_| "<redacted>");
+        formatter
+            .debug_struct("ObjectPlaneConfig")
+            .field("store", &self.store)
+            .field("store_token", &redacted(&self.store_token))
+            .field("pointer", &self.pointer)
+            .field("pointer_token", &redacted(&self.pointer_token))
+            .field("graph", &self.graph)
+            .field("epoch", &self.epoch)
+            .field("holder", &self.holder)
+            .field("state_dir", &self.state_dir)
+            .field("layout", &self.layout)
+            .finish()
+    }
+}
+
+impl ObjectPlaneConfig {
+    pub(crate) fn from_env() -> Result<Self, String> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// The configuration `lookup` (an environment) describes.
+    pub(crate) fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        let store = get(OBJECT_STORE_ENV).ok_or_else(|| {
+            format!("{OBJECT_STORE_ENV} is not set (a directory or an https:// URL for the checkpoint objects)")
+        })?;
+        let store = Endpoint::parse(OBJECT_STORE_ENV, &store)?;
+        let pointer = get(POINTER_ENV).ok_or_else(|| {
+            format!(
+                "{POINTER_ENV} is not set (a file or an https:// URL for the checkpoint pointer)"
+            )
+        })?;
+        let pointer = Endpoint::parse(POINTER_ENV, &pointer)?;
+        let graph_id = get(GRAPH_ID_ENV).ok_or_else(|| {
+            format!("{GRAPH_ID_ENV} is not set: every manifest names the graph it belongs to")
+        })?;
+        let generation = match get(GENERATION_ENV) {
+            Some(value) => value
+                .parse::<u64>()
+                .map_err(|_| format!("{GENERATION_ENV}={value:?} is not a whole number"))?,
+            None => 0,
+        };
+        let remote_pointer = matches!(pointer, Endpoint::Http(_));
+        let epoch = match get(EPOCH_ENV) {
+            Some(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|epoch| *epoch > 0)
+                .ok_or_else(|| format!("{EPOCH_ENV}={value:?} is not a positive whole number"))?,
+            None if remote_pointer => {
+                return Err(format!(
+                    "{EPOCH_ENV} is not set: the graph's Durable Object names the epoch this cell \
+                     writes for"
+                ))
+            }
+            // A file pointer admits any epoch at or above the newest it has
+            // seen, so a later boot (a later time) fences an earlier one.
+            None => now_ms().max(1),
+        };
+        let holder = match get(HOLDER_ENV) {
+            Some(value) => value,
+            None if remote_pointer => {
+                return Err(format!(
+                    "{HOLDER_ENV} is not set: the graph's Durable Object names this cell's holder"
+                ))
+            }
+            None => format!("pid-{}", std::process::id()),
+        };
+        let state_dir = match get(STATE_DIR_ENV) {
+            Some(value) => {
+                let path = PathBuf::from(&value);
+                if !path.is_absolute() {
+                    return Err(format!("{STATE_DIR_ENV} must be an absolute path"));
+                }
+                Some(path)
+            }
+            None => None,
+        };
+        let store_token = get(OBJECT_TOKEN_ENV);
+        let pointer_token = get(POINTER_TOKEN_ENV).or_else(|| store_token.clone());
+        Ok(Self {
+            store,
+            store_token,
+            pointer,
+            pointer_token,
+            graph: GraphBinding {
+                owner: get(OWNER_ENV).unwrap_or_default(),
+                graph_id,
+                generation,
+            },
+            epoch,
+            holder,
+            state_dir,
+            layout: Layout::default(),
+        })
+    }
+}
+
+/// What a checkpoint needs from the journal (storage design section 4.2
+/// steps 1 and 7). The journal lane implements it.
+pub(crate) trait CheckpointJournal: Send + Sync {
+    /// Seal the open batch and return the newest sealed batch (`H0`), or
+    /// `None` if nothing was ever journaled. Every record in a batch at or
+    /// below it has its local effect applied. Called before the capture.
+    fn seal_for_checkpoint(&self) -> Result<Option<JournalSeq>, String>;
+
+    /// A checkpoint covering every batch at or below `through` has
+    /// committed: the journal may drop them.
+    fn truncate_through(&self, through: JournalSeq) -> Result<(), String>;
+}
+
+/// The committed checkpoint this plane checkpoints against.
+pub(crate) struct BaseCheckpoint {
+    pub(crate) pointer: PointerRecord,
+    pub(crate) manifest: Manifest,
+    pub(crate) index: ContentIndex,
+}
+
+struct Attempt {
+    label: String,
+    seq: u64,
+    journal: Option<JournalSeq>,
+    base: Option<Arc<BaseCheckpoint>>,
+}
+
+#[derive(Default)]
+struct PlaneState {
+    base: Option<Arc<BaseCheckpoint>>,
+    /// The next sequence this process may use; sequences are never reused.
+    next_seq: u64,
+    profile_dir: Option<PathBuf>,
+    /// Set by a refused commit; every later checkpoint is refused.
+    fenced: Option<String>,
+    attempt: Option<Attempt>,
+    /// Manifest keys this process stored and has not seen superseded, to
+    /// recognise a commit of its own whose answer was lost.
+    own_manifests: BTreeSet<String>,
+    residency: Residency,
+}
+
+struct Inner {
+    config: ObjectPlaneConfig,
+    store: Box<dyn ObjectStore>,
+    pointer: Box<dyn CheckpointPointer>,
+    journal: Option<Arc<dyn CheckpointJournal>>,
+    state: Mutex<PlaneState>,
+    cache: Mutex<HashCache>,
+    labels: AtomicU64,
+}
+
+/// The object plane. Clones share one state (the base checkpoint in memory,
+/// the hash cache, the residency map), which is what lets gardend's plane
+/// selection hand out a fresh handle per call.
+#[derive(Clone)]
+pub struct ObjectPlane {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for ObjectPlane {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObjectPlane")
+            .field("config", &self.inner.config)
+            .finish()
+    }
+}
+
+impl PartialEq for ObjectPlane {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.config == other.inner.config
+    }
+}
+
+impl Eq for ObjectPlane {}
+
+/// The local marker that a profile descends from one committed checkpoint
+/// (written after a hydrate and after each commit, outside the profile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ProfileOrigin {
+    graph: GraphBinding,
+    profile: String,
+    seq: u64,
+    manifest_b3: String,
+}
+
+impl ProfileOrigin {
+    fn of(graph: &GraphBinding, record: &PointerRecord, profile: &Path) -> Self {
+        Self {
+            graph: graph.clone(),
+            profile: profile.to_string_lossy().into_owned(),
+            seq: record.seq,
+            manifest_b3: record.manifest_b3.clone(),
+        }
+    }
+}
+
+/// The name a checkpoint goes by in hydrate testimony.
+pub(crate) fn checkpoint_id(record: &PointerRecord) -> String {
+    format!("ckpt-{:012}-e{:010}", record.seq, record.epoch)
+}
+
+impl ObjectPlane {
+    /// The plane `config` describes. No I/O: nothing is read or written until
+    /// the first hydrate or checkpoint.
+    pub(crate) fn from_config(config: ObjectPlaneConfig) -> Result<Self, String> {
+        let store: Box<dyn ObjectStore> = match &config.store {
+            Endpoint::Local(path) => Box::new(DirObjectStore::new(path.clone())),
+            Endpoint::Http(url) => Box::new(HttpObjectStore::new(url, config.store_token.clone())?),
+        };
+        let pointer: Box<dyn CheckpointPointer> = match &config.pointer {
+            Endpoint::Local(path) => Box::new(FilePointer::new(path.clone())),
+            Endpoint::Http(url) => Box::new(HttpPointer::new(url, config.pointer_token.clone())?),
+        };
+        Ok(Self::with_parts(config, store, pointer, None))
+    }
+
+    /// The plane over a given transport, pointer and journal.
+    pub(crate) fn with_parts(
+        config: ObjectPlaneConfig,
+        store: Box<dyn ObjectStore>,
+        pointer: Box<dyn CheckpointPointer>,
+        journal: Option<Arc<dyn CheckpointJournal>>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                store,
+                pointer,
+                journal,
+                state: Mutex::new(PlaneState::default()),
+                cache: Mutex::new(HashCache::default()),
+                labels: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    pub(crate) fn store(&self) -> &dyn ObjectStore {
+        &*self.inner.store
+    }
+
+    /// The content hash the current checkpoint records for a profile file:
+    /// what a projection stamp can be rewritten from after a hydrate (storage
+    /// design section 5 row 12), since a hydrated file has a new inode.
+    pub(crate) fn checkpoint_file_hash(&self, rel: &str) -> Option<String> {
+        self.lock()
+            .base
+            .as_ref()
+            .and_then(|base| base.manifest.entry(rel).map(|entry| entry.b3.clone()))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, PlaneState> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn state_dir(&self, profile_dir: &Path) -> Result<PathBuf, String> {
+        let dir = match &self.inner.config.state_dir {
+            Some(dir) => dir.clone(),
+            None => {
+                let parent = profile_dir.parent().ok_or_else(|| {
+                    format!("profile dir {} has no parent", profile_dir.display())
+                })?;
+                let name = profile_dir
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "profile".into());
+                parent.join(format!(".{name}.object-plane"))
+            }
+        };
+        if dir.starts_with(profile_dir) {
+            return Err(format!(
+                "the object plane's state dir {} lies inside the profile it describes",
+                dir.display()
+            ));
+        }
+        Ok(dir)
+    }
+
+    fn load_base(&self, record: PointerRecord) -> Result<Arc<BaseCheckpoint>, String> {
+        let manifest = gc::fetch_manifest(self.store(), &record, &self.inner.config.graph)?;
+        let ours = crate::storage_format::STORAGE_FORMAT;
+        if manifest.engine.storage_format != ours {
+            return Err(format!(
+                "checkpoint {} was written by gardend {} in storage format {}; this gardend reads {ours}",
+                record.seq, manifest.engine.gardend, manifest.engine.storage_format
+            ));
+        }
+        Ok(Arc::new(BaseCheckpoint {
+            index: ContentIndex::of(&manifest),
+            pointer: record,
+            manifest,
+        }))
+    }
+
+    /// The base: in memory, or read from the pointer once.
+    fn current_base(&self) -> Result<Option<Arc<BaseCheckpoint>>, String> {
+        let cached = self.lock().base.clone();
+        if let Some(base) = cached {
+            return Ok(Some(base));
+        }
+        let Some(record) = self.inner.pointer.read()? else {
+            return Ok(None);
+        };
+        let base = self.load_base(record)?;
+        self.lock().base = Some(Arc::clone(&base));
+        Ok(Some(base))
+    }
+
+    fn take_attempt(&self, label: &str) -> Result<Attempt, String> {
+        let mut state = self.lock();
+        match state.attempt.take() {
+            Some(attempt) if attempt.label == label => Ok(attempt),
+            Some(other) => {
+                let message = format!(
+                    "checkpoint {label} was not begun on this plane (it began {})",
+                    other.label
+                );
+                state.attempt = Some(other);
+                Err(message)
+            }
+            None => Err(format!("checkpoint {label} was not begun on this plane")),
+        }
+    }
+
+    /// A refused commit: either our own earlier commit applied and its answer
+    /// was lost (adopt it; this attempt's objects are garbage), or another
+    /// writer holds the graph (fenced, latched).
+    fn refused(
+        &self,
+        seq: u64,
+        reason: Refusal,
+        current: Option<PointerRecord>,
+        mut outcome: FlushOutcome,
+    ) -> Result<CheckpointOutcome, String> {
+        outcome.published = false;
+        if reason == Refusal::Stale {
+            if let Some(record) = current.clone() {
+                let ours = record.epoch == self.inner.config.epoch
+                    && self.lock().own_manifests.contains(&record.manifest_key);
+                if ours {
+                    let adopted = record.seq;
+                    let base = self.load_base(record)?;
+                    self.lock().base = Some(base);
+                    return Err(format!(
+                        "checkpoint {seq} not committed: this cell's own checkpoint {adopted} had \
+                         already committed (its answer was lost); it is now the base, retry"
+                    ));
+                }
+            }
+        }
+        let message = format!(
+            "checkpoint {seq} refused by {} ({reason:?}): the pointer holds checkpoint {:?} of \
+             epoch {:?}; this cell (epoch {}) is fenced: lost work, never corruption",
+            self.inner.pointer.describe(),
+            current.as_ref().map(|record| record.seq),
+            current.as_ref().map(|record| record.epoch),
+            self.inner.config.epoch
+        );
+        log::warn!("{message}");
+        self.lock().fenced = Some(message);
+        Ok(CheckpointOutcome::Fenced(outcome))
+    }
+
+    /// After a commit: the new base, the hash cache and residency follow it,
+    /// and the local marker names it.
+    fn committed(&self, profile_dir: &Path, record: PointerRecord, manifest: Manifest) {
+        let base = Arc::new(BaseCheckpoint {
+            index: ContentIndex::of(&manifest),
+            pointer: record,
+            manifest,
+        });
+        self.inner
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(&base.manifest);
+        {
+            let mut state = self.lock();
+            state.residency.rebase(&base.manifest);
+            state.base = Some(Arc::clone(&base));
+            state.own_manifests.clear();
+        }
+        match self.state_dir(profile_dir) {
+            Ok(state_dir) => {
+                let origin =
+                    ProfileOrigin::of(&self.inner.config.graph, &base.pointer, profile_dir);
+                if let Err(error) = write_origin(&state_dir, &origin) {
+                    log::warn!("object plane: could not record the profile's origin: {error}");
+                }
+                prune_skeletons(&state_dir, &skeleton_path(&state_dir, &base));
+            }
+            Err(error) => log::warn!("object plane: {error}"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl ObjectPlane {
+    /// Evict a cold file of the current checkpoint from the local disk, as
+    /// the cold seam will (tests only; the first ship never evicts).
+    pub(crate) fn evict_for_test(&self, rel: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let mut path = state
+            .profile_dir
+            .clone()
+            .ok_or("the plane knows no profile")?;
+        let entry = state
+            .base
+            .as_ref()
+            .and_then(|base| base.manifest.entry(rel).cloned())
+            .ok_or_else(|| format!("{rel} is not in the current checkpoint"))?;
+        state.residency.mark_absent(&entry)?;
+        for part in rel.split('/') {
+            path.push(part);
+        }
+        fs::remove_file(&path).map_err(|error| format!("evict {}: {error}", path.display()))
+    }
+}
+
+// ------------------------------------------------------------- local state
+
+fn has_content(profile_dir: &Path) -> bool {
+    fs::read_dir(profile_dir)
+        .map(|entries| entries.flatten().any(|entry| entry.file_name() != ".lock"))
+        .unwrap_or(false)
+}
+
+fn write_origin(state_dir: &Path, origin: &ProfileOrigin) -> Result<(), String> {
+    fs::create_dir_all(state_dir)
+        .map_err(|error| format!("create {}: {error}", state_dir.display()))?;
+    let path = state_dir.join(ORIGIN_FILE);
+    let temp = state_dir.join(format!(".{ORIGIN_FILE}.tmp-{}", std::process::id()));
+    let bytes =
+        serde_json::to_vec_pretty(origin).map_err(|error| format!("encode origin: {error}"))?;
+    let mut file =
+        fs::File::create(&temp).map_err(|error| format!("create {}: {error}", temp.display()))?;
+    file.write_all(&bytes)
+        .and_then(|()| crate::storage_atomic::traced_sync(&file, "object_plane_origin"))
+        .map_err(|error| format!("write {}: {error}", temp.display()))?;
+    drop(file);
+    fs::rename(&temp, &path).map_err(|error| format!("rename {}: {error}", path.display()))
+}
+
+fn read_origin(state_dir: &Path) -> Option<ProfileOrigin> {
+    fs::read(state_dir.join(ORIGIN_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn remove_origin(state_dir: &Path) -> Result<(), String> {
+    match fs::remove_file(state_dir.join(ORIGIN_FILE)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("remove the profile-origin marker: {error}")),
+    }
+}
+
+fn skeleton_path(state_dir: &Path, base: &BaseCheckpoint) -> PathBuf {
+    let b3 = &base.pointer.manifest_b3;
+    state_dir.join(SKELETON_DIR).join(format!(
+        "{:012}-{}",
+        base.pointer.seq,
+        &b3[..16.min(b3.len())]
+    ))
+}
+
+static SKELETON_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The base's directory form: one directory per RocksDB store it holds,
+/// nothing else. The clean-store rule asks only whether the base holds a
+/// store (`previous.join(rel).is_dir()`), and the hydrated-clean proof only
+/// whether that path is the one hydrate recorded; the store's files are
+/// carried forward from the manifest, never read from here.
+fn ensure_skeleton(state_dir: &Path, base: &BaseCheckpoint) -> Result<PathBuf, String> {
+    let dir = skeleton_path(state_dir, base);
+    if dir.is_dir() {
+        return Ok(dir);
+    }
+    let parent = state_dir.join(SKELETON_DIR);
+    fs::create_dir_all(&parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
+    let building = parent.join(format!(
+        ".building-{}-{}",
+        std::process::id(),
+        SKELETON_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&building);
+    let mut roots: BTreeSet<String> = base
+        .manifest
+        .stores
+        .iter()
+        .map(|store| store.path.clone())
+        .collect();
+    roots.extend(
+        base.manifest
+            .files
+            .iter()
+            .filter_map(|entry| layout::store_root(&entry.path)),
+    );
+    fs::create_dir_all(&building)
+        .map_err(|error| format!("create {}: {error}", building.display()))?;
+    for root in roots.iter().filter(|root| layout::safe_relative(root)) {
+        let path = building.join(root);
+        fs::create_dir_all(&path).map_err(|error| format!("create {}: {error}", path.display()))?;
+    }
+    match fs::rename(&building, &dir) {
+        Ok(()) => Ok(dir),
+        Err(_) if dir.is_dir() => {
+            let _ = fs::remove_dir_all(&building);
+            Ok(dir)
+        }
+        Err(error) => Err(format!("create {}: {error}", dir.display())),
+    }
+}
+
+fn prune_skeletons(state_dir: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(state_dir.join(SKELETON_DIR)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.path() != keep {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Staging trees an earlier process left beside the profile (`capture_profile`
+/// stages there as `.{label}.staging`, and a kill leaves one behind). Only
+/// another process's: the label carries the pid that staged it.
+fn remove_stale_staging(profile_dir: &Path) {
+    let Some(parent) = profile_dir.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let ours = std::process::id().to_string();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(label) = name
+            .strip_prefix(".object-")
+            .and_then(|rest| rest.strip_suffix(".staging"))
+        else {
+            continue;
+        };
+        // `{seq}-e{epoch}-{pid}-{counter}`
+        let pid = label.split('-').nth(2);
+        if pid.is_some_and(|pid| pid != ours) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Move a profile that does not descend from the committed checkpoint aside
+/// (never delete it: on a self-hosted disk it may hold the only copy of
+/// something).
+fn displace(profile_dir: &Path) -> Result<PathBuf, String> {
+    let name = profile_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "profile".into());
+    let target = profile_dir.with_file_name(format!("{name}.displaced-{}", now_ms()));
+    fs::rename(profile_dir, &target).map_err(|error| {
+        format!(
+            "the profile {} does not descend from the committed checkpoint and could not be \
+             moved aside to {} ({error}); empty it or point GARDEN_PROFILE_DIR at an empty \
+             directory",
+            profile_dir.display(),
+            target.display()
+        )
+    })?;
+    Ok(target)
+}
+
+// ---------------------------------------------------------- checkpoint parts
+
+fn is_store_sidecar(path: &str, store: &str) -> bool {
+    STORE_SIDECARS
+        .iter()
+        .any(|name| path.len() == store.len() + 1 + name.len() && path.ends_with(*name))
+}
+
+/// Entries taken from the base without reading the local disk: every file of
+/// each clean store (its RocksDB files; its authored sidecars come from the
+/// capture), and every cold file not resident.
+fn carried_entries(
+    base: Option<&BaseCheckpoint>,
+    clean: &[String],
+    residency: &Residency,
+) -> Result<Vec<FileEntry>, String> {
+    let mut carried = Vec::new();
+    if !clean.is_empty() {
+        let base = base.ok_or_else(|| {
+            "the capture left stores out as clean, but the plane has no checkpoint to carry \
+             them from"
+                .to_string()
+        })?;
+        for rel in clean {
+            let before = carried.len();
+            carried.extend(
+                base.manifest
+                    .files
+                    .iter()
+                    .filter(|entry| {
+                        is_under(&entry.path, rel) && !is_store_sidecar(&entry.path, rel)
+                    })
+                    .cloned(),
+            );
+            if carried.len() == before {
+                return Err(format!(
+                    "store {rel} is clean, but checkpoint {} holds none of its files: refusing to \
+                     publish a checkpoint without it",
+                    base.pointer.seq
+                ));
+            }
+        }
+    }
+    carried.extend(residency.carried_forward());
+    Ok(carried)
+}
+
+fn store_records(
+    captured: &[CapturedStore],
+    base: Option<&BaseCheckpoint>,
+    clean: &[String],
+) -> Result<Vec<StoreRecord>, String> {
+    let mut records: BTreeMap<String, StoreRecord> = BTreeMap::new();
+    for store in captured {
+        let path = rel_string(&store.rel)?;
+        records.insert(
+            path.clone(),
+            StoreRecord {
+                path,
+                covered_write_epoch: store.covered_write_epoch,
+                rocks_sequence: store.rocks_sequence,
+            },
+        );
+    }
+    if let Some(base) = base {
+        for record in &base.manifest.stores {
+            if clean.contains(&record.path) && !records.contains_key(&record.path) {
+                records.insert(record.path.clone(), record.clone());
+            }
+        }
+    }
+    Ok(records.into_values().collect())
+}
+
+/// Every top-level profile entry the capture should hold is in the
+/// checkpoint: the snapshot plane's completeness insurance, for an
+/// inventory (a walk or skip regression must not silently drop a subtree).
+fn verify_complete(
+    profile_dir: &Path,
+    staging: &Path,
+    carried: &[FileEntry],
+) -> Result<(), String> {
+    let mut present: BTreeSet<String> = BTreeSet::new();
+    if let Ok(entries) = fs::read_dir(staging) {
+        for entry in entries.flatten() {
+            present.insert(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    for entry in carried {
+        if let Some(top) = entry.path.split('/').next() {
+            present.insert(top.to_string());
+        }
+    }
+    let entries = fs::read_dir(profile_dir)
+        .map_err(|error| format!("read profile dir {}: {error}", profile_dir.display()))?;
+    let mut missing = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("read profile entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        let skipped = if is_dir {
+            name == "models" || crate::cell_durability::dir_is_effectively_empty(&entry.path())
+        } else {
+            crate::cell_durability::is_ephemeral_profile_file(&name)
+        };
+        if !skipped && !present.contains(&name) {
+            missing.push(name);
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        missing.sort();
+        Err(format!(
+            "checkpoint is missing top-level profile entries {missing:?}: refusing to publish"
+        ))
+    }
+}
+
+/// Test-only kill points: the checkpoint returns at the named step exactly
+/// as a killed process would stop there (nothing after it runs, nothing is
+/// cleaned up), so a test can wake a fresh plane over what is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KillPoint {
+    /// Objects uploaded, no manifest stored.
+    AfterUploads,
+    /// Manifest stored, commit not sent.
+    AfterManifestPut,
+    /// Commit applied, nothing local recorded (a lost reply, or a kill).
+    AfterCommit,
+}
+
+#[cfg(test)]
+thread_local! {
+    static KILL_AT: std::cell::Cell<Option<KillPoint>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn kill_at(point: Option<KillPoint>) {
+    KILL_AT.with(|slot| slot.set(point));
+}
+
+fn kill_point(point: KillPoint) -> Result<(), String> {
+    #[cfg(test)]
+    let killed = KILL_AT.with(|slot| slot.get()) == Some(point);
+    #[cfg(not(test))]
+    let killed = false;
+    if killed {
+        return Err(format!("killed at {point:?} (test)"));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------- the plane
+
+impl DurablePlane for ObjectPlane {
+    fn kind(&self) -> PlaneKind {
+        PlaneKind::Object
+    }
+
+    /// Make the profile hold the committed checkpoint (`docs/object-plane.md`,
+    /// "Hydrate"):
+    ///
+    /// * no checkpoint yet: the profile is used as it is (`Fresh` when empty;
+    ///   `WarmProfile` otherwise, and the first checkpoint uploads it);
+    /// * an empty profile: every file of the checkpoint, verified (`Restored`);
+    /// * a non-empty profile: kept (`WarmProfile`) only when the local marker
+    ///   says it descends from exactly the committed checkpoint; otherwise it
+    ///   is moved aside, never deleted, and the checkpoint is hydrated.
+    fn hydrate(&self, profile_dir: &Path) -> Result<HydrateOutcome, String> {
+        let epoch_before_copy = begin_profile_hydration(profile_dir);
+        let state_dir = self.state_dir(profile_dir)?;
+        remove_stale_staging(profile_dir);
+        {
+            let mut state = self.lock();
+            state.profile_dir = Some(profile_dir.to_path_buf());
+            state.residency = Residency::all_resident();
+            state.base = None;
+        }
+        let non_empty = has_content(profile_dir);
+        let Some(record) = self.inner.pointer.read()? else {
+            log::info!(
+                "object hydrate: {} holds no checkpoint yet; {} profile {}",
+                self.inner.pointer.describe(),
+                if non_empty {
+                    "keeping the existing"
+                } else {
+                    "starting a fresh"
+                },
+                profile_dir.display()
+            );
+            return Ok(HydrateOutcome {
+                mode: if non_empty {
+                    HydrateMode::WarmProfile
+                } else {
+                    HydrateMode::Fresh
+                },
+                snapshot_id: None,
+                hydrated_bytes: None,
+            });
+        };
+        let base = self.load_base(record)?;
+        let origin = ProfileOrigin::of(&self.inner.config.graph, &base.pointer, profile_dir);
+        if non_empty {
+            if read_origin(&state_dir).as_ref() == Some(&origin) {
+                log::info!(
+                    "object hydrate skipped: {} descends from checkpoint {} (same-disk restart)",
+                    profile_dir.display(),
+                    base.pointer.seq
+                );
+                self.lock().base = Some(base);
+                return Ok(HydrateOutcome {
+                    mode: HydrateMode::WarmProfile,
+                    snapshot_id: None,
+                    hydrated_bytes: None,
+                });
+            }
+            let displaced = displace(profile_dir)?;
+            log::warn!(
+                "object hydrate: {} does not descend from checkpoint {}; moved it aside to {}",
+                profile_dir.display(),
+                base.pointer.seq,
+                displaced.display()
+            );
+        }
+
+        let started = Instant::now();
+        // A hydrate that dies part way leaves no marker, so the next boot
+        // moves the partial profile aside instead of trusting it.
+        remove_origin(&state_dir)?;
+        fs::create_dir_all(profile_dir)
+            .map_err(|error| format!("create profile dir {}: {error}", profile_dir.display()))?;
+        let report = hydrate::write_tree(self.store(), &base.manifest, profile_dir, |_| true)?;
+        let (files, bytes, objects) = (report.files, report.bytes, report.objects);
+        {
+            let mut cache = self
+                .inner
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *cache = HashCache::default();
+            for (rel, identity, b3) in report.written {
+                cache.insert(rel, identity, b3);
+            }
+        }
+        let skeleton = ensure_skeleton(&state_dir, &base)?;
+        prune_skeletons(&state_dir, &skeleton);
+        finish_profile_hydration(profile_dir, &skeleton, epoch_before_copy);
+        write_origin(&state_dir, &origin)?;
+        let snapshot_id = checkpoint_id(&base.pointer);
+        log::info!(
+            "object hydrate: restored checkpoint {} ({files} files, {bytes} bytes, {objects} \
+             objects) from {} into {} in {:?}",
+            base.pointer.seq,
+            self.inner.store.describe(),
+            profile_dir.display(),
+            started.elapsed()
+        );
+        self.lock().base = Some(base);
+        Ok(HydrateOutcome {
+            mode: HydrateMode::Restored,
+            snapshot_id: Some(snapshot_id),
+            hydrated_bytes: Some(bytes),
+        })
+    }
+
+    fn replay(&self, _profile_dir: &Path) -> Result<(), String> {
+        match &self.inner.journal {
+            None => Ok(()),
+            Some(_) => Err(format!("journal replay: {JOURNAL_NOT_WIRED}")),
+        }
+    }
+
+    fn begin_checkpoint(
+        &self,
+        profile_dir: &Path,
+        trace: &FlushTrace,
+    ) -> Result<CheckpointStart, String> {
+        let started = Instant::now();
+        let fenced = self.lock().fenced.clone();
+        if let Some(reason) = fenced {
+            log::warn!("object checkpoint refused before any work: {reason}");
+            return Ok(CheckpointStart::Fenced);
+        }
+        let base = self.current_base()?;
+        trace.set_previous_sequence(base.as_ref().map(|base| base.pointer.seq));
+        let state_dir = self.state_dir(profile_dir)?;
+        let previous = match &base {
+            Some(base) => Some(ensure_skeleton(&state_dir, base)?),
+            None => None,
+        };
+        // H0 before the capture (design section 4.2 step 1): every record in
+        // a batch at or below it has its effect on the disk the capture reads.
+        let journal = match &self.inner.journal {
+            Some(journal) => journal.seal_for_checkpoint()?,
+            None => None,
+        };
+        let base_seq = base.as_ref().map_or(0, |base| base.pointer.seq);
+        let mut state = self.lock();
+        let seq = state.next_seq.max(base_seq + 1);
+        state.next_seq = seq + 1;
+        state.profile_dir = Some(profile_dir.to_path_buf());
+        let label = format!(
+            "object-{seq:012}-e{:010}-{}-{}",
+            self.inner.config.epoch,
+            std::process::id(),
+            self.inner.labels.fetch_add(1, Ordering::Relaxed)
+        );
+        state.attempt = Some(Attempt {
+            label: label.clone(),
+            seq,
+            journal,
+            base,
+        });
+        drop(state);
+        Ok(CheckpointStart::Ready(CheckpointBase {
+            sequence: seq,
+            staging_label: label,
+            previous,
+            started,
+        }))
+    }
+
+    /// Nothing was uploaded for an attempt whose capture deferred.
+    fn abandon_checkpoint(&self, base: CheckpointBase) -> Result<(), String> {
+        let _ = self.take_attempt(&base.staging_label);
+        Ok(())
+    }
+
+    fn checkpoint(
+        &self,
+        base: CheckpointBase,
+        mut capture: Capture,
+        trace: &FlushTrace,
+    ) -> Result<CheckpointOutcome, String> {
+        let attempt = self.take_attempt(&base.staging_label)?;
+        let seq = attempt.seq;
+        let config = &self.inner.config;
+        let profile_dir = capture.profile_dir().to_path_buf();
+        let staging = capture.staging_dir().to_path_buf();
+        let clean: Vec<String> = capture
+            .clean_store_rels()
+            .iter()
+            .map(|rel| rel_string(rel))
+            .collect::<Result<_, _>>()?;
+        let mut outcome = capture.outcome();
+        let carried = {
+            let state = self.lock();
+            carried_entries(attempt.base.as_deref(), &clean, &state.residency)?
+        };
+        // The one read of the live profile, under the store lifecycle gate the
+        // capture still holds; the gate is released here, before any byte is
+        // hashed or sent (holding it across a ship walk is what stalled
+        // queries for 20 minutes once).
+        {
+            let _lifecycle_hold = capture.take_lifecycle_hold();
+            trace.set_phase(FailedPhase::Decision);
+            verify_complete(&profile_dir, &staging, &carried)?;
+        }
+
+        trace.set_phase(FailedPhase::Walk);
+        let walk = trace.timer(TimingPhase::Walk);
+        let built = upload::build(BuildInput {
+            store: self.store(),
+            layout: config.layout,
+            staging: &staging,
+            carried,
+            index: attempt.base.as_ref().map(|base| &base.index),
+            cache: &self.inner.cache,
+        })?;
+        drop(walk);
+        outcome.files_copied += built.report.objects_put;
+        outcome.files_linked += built.report.files_reused;
+        outcome.bytes_copied += built.report.bytes_put;
+        trace.observe_io(
+            outcome.files_copied,
+            outcome.files_linked,
+            outcome.stores_backed_up,
+            outcome.bytes_copied,
+        );
+        kill_point(KillPoint::AfterUploads)?;
+
+        trace.set_phase(FailedPhase::Decision);
+        let decision = trace.timer(TimingPhase::Decision);
+        let journal = attempt.journal.map(|journal| journal.0);
+        if let Some(base) = &attempt.base {
+            let journal_covered = match (journal, base.manifest.journal_watermark) {
+                (None, _) => true,
+                (Some(sealed), Some(covered)) => sealed <= covered,
+                (Some(_), None) => false,
+            };
+            if journal_covered && same_content(&base.manifest.files, &built.files) {
+                // The committed base holds every byte of this capture: the
+                // capture's epochs are covered by a committed checkpoint, so
+                // its stores are acknowledged as they would be on a commit.
+                capture.acknowledge_committed(trace);
+                log::debug!(
+                    "object checkpoint unchanged: checkpoint {} already holds this capture \
+                     ({} files read, none uploaded)",
+                    base.pointer.seq,
+                    built.report.files_read
+                );
+                return Ok(CheckpointOutcome::Unchanged);
+            }
+        }
+        drop(decision);
+
+        trace.set_phase(FailedPhase::Publish);
+        let publish = trace.timer(TimingPhase::Publish);
+        let manifest = Manifest {
+            format: MANIFEST_FORMAT,
+            graph: config.graph.clone(),
+            seq,
+            epoch: config.epoch,
+            parent: attempt.base.as_ref().map(|base| ParentRef {
+                seq: base.pointer.seq,
+                b3: base.pointer.manifest_b3.clone(),
+            }),
+            created_ms: now_ms(),
+            engine: EngineStamp::current(),
+            journal_watermark: journal,
+            stores: store_records(capture.stores(), attempt.base.as_deref(), &clean)?,
+            packs: built.packs,
+            files: built.files,
+        };
+        let encoded = manifest.encode()?;
+        let key = manifest_key(seq, config.epoch);
+        self.lock().own_manifests.insert(key.clone());
+        gc::put_manifest(self.store(), &key, &encoded)?;
+        kill_point(KillPoint::AfterManifestPut)?;
+        let request = CommitRequest {
+            epoch: config.epoch,
+            holder: config.holder.clone(),
+            parent_seq: attempt.base.as_ref().map_or(0, |base| base.pointer.seq),
+            seq,
+            manifest_key: key.clone(),
+            manifest_b3: encoded.b3.clone(),
+            manifest_size: encoded.bytes.len() as u64,
+            journal_watermark: journal,
+        };
+        let record = match self.inner.pointer.commit(&request) {
+            Ok(record) => record,
+            Err(CommitError::Unavailable(message)) => {
+                // Not fatal: the previous checkpoint is current and whole; the
+                // next trigger retries with a fresh sequence.
+                return Err(format!("checkpoint {seq} not committed: {message}"));
+            }
+            Err(CommitError::Refused { reason, current }) => {
+                return self.refused(seq, reason, current, outcome);
+            }
+        };
+        kill_point(KillPoint::AfterCommit)?;
+        drop(publish);
+
+        outcome.published = true;
+        trace.set_snapshot_sequence(seq);
+        // Readable by any successor from the commit on, whatever happens next.
+        capture.mark_visible();
+        // Committed and current; nothing older is retired here (that is the
+        // scheduled garbage collection's).
+        capture.acknowledge_committed(trace);
+        let covers = Coverage {
+            write_epoch: capture.coverage().write_epoch,
+            journal: attempt.journal,
+        };
+        let files = manifest.files.len();
+        self.committed(&profile_dir, record, manifest);
+        if let (Some(journal), Some(through)) = (&self.inner.journal, attempt.journal) {
+            if let Err(error) = journal.truncate_through(through) {
+                log::warn!("object checkpoint {seq} committed; journal truncation failed: {error}");
+            }
+        }
+        log::info!(
+            "object checkpoint {seq} committed as {key}: {files} files, {} objects uploaded \
+             ({} bytes), {} files reused, {} stores backed up, in {:?}",
+            built.report.objects_put,
+            built.report.bytes_put,
+            built.report.files_reused,
+            outcome.stores_backed_up,
+            base.started.elapsed()
+        );
+        Ok(CheckpointOutcome::Published(Commit { outcome, covers }))
+    }
+
+    fn journal(&self, _records: &[JournalRecord<'_>]) -> Result<Option<JournalSeq>, String> {
+        match &self.inner.journal {
+            None => Ok(None),
+            Some(_) => Err(JOURNAL_NOT_WIRED.to_string()),
+        }
+    }
+
+    fn durable(&self, _seq: JournalSeq) -> DurableWait {
+        let ack = match &self.inner.journal {
+            None => DurableAck::NoJournal,
+            Some(_) => DurableAck::Failed(JOURNAL_NOT_WIRED.to_string()),
+        };
+        Box::pin(std::future::ready(ack))
+    }
+
+    fn seal_and_ship(&self) -> Result<(), String> {
+        match &self.inner.journal {
+            None => Ok(()),
+            Some(_) => Err(JOURNAL_NOT_WIRED.to_string()),
+        }
+    }
+
+    /// Without a journal a bulk load is captured by the next checkpoint like
+    /// any other write.
+    fn ingest_barrier(&self, _store: &oxigraph::store::Store) -> Result<(), String> {
+        match &self.inner.journal {
+            None => Ok(()),
+            Some(_) => Err(JOURNAL_NOT_WIRED.to_string()),
+        }
+    }
+
+    /// Write an absent cold file from its objects. Every file is resident in
+    /// the first ship, so this fetches only after a later eviction.
+    fn fetch_cold(&self, path: &Path) -> Result<ColdFetch, String> {
+        let (profile, rel, base) = {
+            let state = self.lock();
+            let Some(profile) = state.profile_dir.clone() else {
+                return Ok(ColdFetch::Resident);
+            };
+            let Ok(relative) = path.strip_prefix(&profile) else {
+                return Ok(ColdFetch::Resident);
+            };
+            let rel = rel_string(relative)?;
+            if !state.residency.is_absent(&rel) {
+                return Ok(ColdFetch::Resident);
+            }
+            let base = state
+                .base
+                .clone()
+                .ok_or_else(|| format!("{rel} is absent, but the plane holds no checkpoint"))?;
+            (profile, rel, base)
+        };
+        hydrate::write_tree(self.store(), &base.manifest, &profile, |entry| {
+            entry.path == rel
+        })?;
+        self.lock().residency.mark_resident(&rel);
+        Ok(ColdFetch::Resident)
+    }
+
+    fn cold_delete(&self, path: &Path) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(profile) = state.profile_dir.clone() else {
+            return Ok(());
+        };
+        if let Ok(relative) = path.strip_prefix(&profile) {
+            let rel = rel_string(relative)?;
+            state.residency.record_delete(&rel);
+        }
+        Ok(())
+    }
+
+    fn materialize(&self, prefix: &Path) -> Result<(), String> {
+        let (profile, wanted, base) = {
+            let state = self.lock();
+            let Some(profile) = state.profile_dir.clone() else {
+                return Ok(());
+            };
+            let rel = match prefix.strip_prefix(&profile) {
+                Ok(relative) if relative.as_os_str().is_empty() => String::new(),
+                Ok(relative) => rel_string(relative)?,
+                Err(_) => return Ok(()),
+            };
+            let wanted: BTreeSet<String> = state
+                .residency
+                .absent_under(&rel)
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect();
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let base = state.base.clone().ok_or_else(|| {
+                "cold files are absent, but the plane holds no checkpoint".to_string()
+            })?;
+            (profile, wanted, base)
+        };
+        hydrate::write_tree(self.store(), &base.manifest, &profile, |entry| {
+            wanted.contains(&entry.path)
+        })?;
+        let mut state = self.lock();
+        for rel in &wanted {
+            state.residency.mark_resident(rel);
+        }
+        Ok(())
+    }
+}

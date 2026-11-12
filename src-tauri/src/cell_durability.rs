@@ -263,7 +263,7 @@ fn same_store(
 /// hydrate copies a snapshot. The bookkeeping lock is the same lock every
 /// Garden persistence-completion hook takes before advancing the epoch, so a
 /// write racing the copy is observable at finish time.
-fn begin_profile_hydration(profile_dir: &Path) -> Option<u64> {
+pub(crate) fn begin_profile_hydration(profile_dir: &Path) -> Option<u64> {
     if STORE_DIRTY_UNKNOWN.load(Ordering::Acquire) {
         return None;
     }
@@ -278,7 +278,7 @@ fn begin_profile_hydration(profile_dir: &Path) -> Option<u64> {
 /// Commit a clean-hydration proof only when no Garden write completed while
 /// the snapshot was being copied. A later write advances the same epoch and
 /// invalidates the proof when the store is first observed.
-fn finish_profile_hydration(
+pub(crate) fn finish_profile_hydration(
     profile_dir: &Path,
     snapshot_dir: &Path,
     epoch_before_copy: Option<u64>,
@@ -2657,7 +2657,7 @@ fn verify_snapshot_complete(profile_dir: &Path, snap_dir: &Path) -> Result<(), S
 
 /// True if the directory contains no regular files anywhere (the walker would
 /// have produced nothing for it).
-fn dir_is_effectively_empty(dir: &Path) -> bool {
+pub(crate) fn dir_is_effectively_empty(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return true;
     };
@@ -2676,7 +2676,7 @@ fn dir_is_effectively_empty(dir: &Path) -> bool {
     true
 }
 
-fn is_ephemeral_profile_file(name: &str) -> bool {
+pub(crate) fn is_ephemeral_profile_file(name: &str) -> bool {
     name == ".lock" || name.ends_with(".tmp") || name.contains(".tmp-")
 }
 

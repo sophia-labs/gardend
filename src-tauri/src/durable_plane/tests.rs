@@ -108,14 +108,26 @@ fn selection_keeps_todays_choice_when_storage_is_unset() {
 }
 
 #[test]
-fn selecting_the_object_plane_fails_clearly_as_not_built() {
-    for durable in [None, Some(Path::new("/srv/durable"))] {
-        for value in ["object", " object\n"] {
-            let error = select_plane(Some(value), durable).unwrap_err();
-            assert_eq!(error, PlaneSelectionError::NotBuilt(PlaneKind::Object));
+fn selecting_the_object_plane_without_its_configuration_fails_clearly() {
+    for value in ["object", " object\n"] {
+        // Beside GARDEN_DURABLE_DIR it is refused whatever else is set.
+        let error = select_plane(Some(value), Some(Path::new("/srv/durable"))).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            matches!(error, PlaneSelectionError::ObjectConfig(_)),
+            "{error:?}"
+        );
+        assert!(message.contains("GARDEN_STORAGE=object"), "{message}");
+        assert!(message.contains("GARDEN_DURABLE_DIR"), "{message}");
+        // Alone, it needs its own variables (docs/object-plane.md).
+        if std::env::var_os(object::OBJECT_STORE_ENV).is_none() {
+            let error = select_plane(Some(value), None).unwrap_err();
             let message = error.to_string();
-            assert!(message.contains("GARDEN_STORAGE=object"), "{message}");
-            assert!(message.contains("not built"), "{message}");
+            assert!(
+                matches!(error, PlaneSelectionError::ObjectConfig(_)),
+                "{error:?}"
+            );
+            assert!(message.contains(object::OBJECT_STORE_ENV), "{message}");
         }
     }
     // A misspelling never falls back to running without a plane.

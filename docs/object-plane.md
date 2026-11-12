@@ -1,0 +1,241 @@
+# The object plane
+
+The third durable plane ([durable-plane.md](durable-plane.md)): a graph's checkpoints as immutable, content-addressed
+objects with one manifest each, a checkpoint pointer that names the current manifest, and hydration of a fresh disk from
+them. It is built for hosts where a cell's disk disappears whenever the cell sleeps (cloud-4: R2 behind a Worker route,
+the pointer in the graph's Durable Object), and it runs just as well over a local directory and a pointer file.
+
+Source: `src-tauri/src/durable_plane/object/`. Tests: `cargo test --lib durable_plane::object::`.
+
+## The layout
+
+Every key is relative to one graph generation. The object route decides the prefix (cloud-4 uses
+`o/{owner}/g/{graph_id}/gen-{n}/`); the cell never names it, and a deleted and recreated graph never sees old bytes.
+
+| Key | What | Named by |
+|---|---|---|
+| `m/{seq:012}-e{epoch:010}.mf` | one checkpoint's manifest | its sequence and the epoch that wrote it; unique, never reused |
+| `p/{b3}` | a pack: small files (under 1 MiB), each encoded on its own and concatenated; at most 64 MiB of file bytes; one class (hot or cold) per pack | BLAKE3 of the pack's bytes |
+| `b/{b3[0:2]}/{b3}` | one chunk of a large file (or the whole file) | BLAKE3 of the stored bytes |
+| `s/…`, `j/…` | reserved: cold shards (a later format) and journal spills (the journal lane) | |
+
+Objects are written once and never overwritten. A file of 1 MiB or more is cut into chunks: RocksDB SSTs, blob files and
+uploaded originals (`*/original/*`) at fixed 64 MiB boundaries; everything else (Y.Doc sidecars, `.log`, `.jsonl`,
+indexes) at content-defined boundaries (at least 256 KiB, about 1 MiB on average, at most 4 MiB), so an append or a local
+edit uploads one or two chunks. An object is stored zstd-compressed when that saves at least a sixteenth, except SSTs,
+blob files and formats that are compressed already; the encoding is recorded per chunk and per pack member.
+
+A checkpoint uploads only content its base does not hold: a file whose (path, device, inode, size, modification time)
+is unchanged since it was last hashed is not read again (the hash cache; a file modified in the last two seconds is never
+cached), a file whose content the base holds keeps the base's location, and a chunk the base holds is reused by its hash.
+A typical small change costs two PUTs: one pack and the manifest.
+
+## Classes
+
+| Class | Paths (under the profile) | First ship |
+|---|---|---|
+| hot | everything not below, including `restore-points/index.json`, each restore point's `manifest.json`, each custody folder's `claim.json` | hydrated before the cell serves |
+| cold | `graphs/*/documents/*/history/snapshots/**`; `graphs/*/restore-points/*/**`; `graphs/*/.migration/*/**` | hydrated too |
+| cache | `models/`, `.lock`, `*.tmp`, `*.tmp-*` | never uploaded (the capture never stages them) |
+
+An unknown path is hot. Cold files are recorded as cold in the manifest and packed apart from hot ones, so the cold seam
+can leave them remote without a format change (below).
+
+## Manifest v1
+
+The stored object is zstd over a header line and a JSON body:
+
+```
+sophia-object-manifest 1 <BLAKE3 hex of the body>\n
+{"format":1,"graph":{...},"seq":7,"epoch":3,"parent":{"seq":6,"b3":"..."},"created_ms":...,
+ "engine":{"gardend":"0.1.4","storage_format":1},"journal_watermark":null,
+ "stores":[{"path":"graphs/g/store.oxigraph","covered_write_epoch":12,"rocks_sequence":null}],
+ "packs":[{"b3":"...","size":123456,"class":"hot"}],
+ "files":[{"path":"...","size":10,"b3":"...","mtime_ns":...,"class":"hot","loc":...}, ...]}
+```
+
+- The manifest's identity is the BLAKE3 of the body bytes exactly as stored. The header names it, the pointer names it
+  again, and a reader checks both: verification needs nothing but the object and, optionally, the pointer's hash.
+- `graph` is `{owner, graph_id, generation}`; hydration refuses a manifest bound to another graph or generation.
+- `engine.storage_format` is gardend's `STORAGE_FORMAT`; hydration refuses another.
+- `journal_watermark`: every journal batch at or below it is in the checkpoint (`null` without a journal).
+- `stores`: each RocksDB store the checkpoint holds and the write epoch its checkpoint covers (`S_c`).
+- `packs`: every pack the files reference, with its whole size (so a repack can see its live fraction).
+- `files`: sorted by path, each once, `/`-separated, never absolute, never `.` or `..`, no backslash. `loc` is one of
+  `"empty"` (size 0), `{"pack":{"pack":b3,"offset":n,"size":n,"encoding":"raw"|"zstd"}}`, or
+  `{"chunks":[{"b3":stored,"size":stored,"raw_b3":content,"raw_size":n,"encoding":"raw"|"zstd"},...]}`. A file's `b3` is
+  the BLAKE3 of its whole content; the chunks' `raw_size`s add up to its size.
+
+A reader refuses any manifest that breaks one of these rules, so a manifest is self-sufficient: hydration reads nothing
+else.
+
+## Checkpoint
+
+Through the `DurablePlane` seam (`begin_checkpoint`, the capture, `checkpoint`):
+
+1. **Begin.** Refused at once if this cell was fenced. The base is the committed checkpoint, held in memory (read from
+   the pointer once). A journal, if attached, is sealed here, before the capture: its newest sealed batch is `H0`. The
+   capture gets a fresh sequence (never reused) and the base's directory form.
+2. **Capture**, unchanged (`cell_durability`): gates, RocksDB checkpoints of dirty stores, the hard-link freeze.
+3. **Completeness**, the one read of the live profile, under the store lifecycle gate; the gate is released right after,
+   before any byte is hashed or sent.
+4. **Inventory and upload**, 16 at once, with at most 128 MiB of object bytes in memory: staged files, plus what is
+   carried from the base without reading the disk (the RocksDB files of every clean store, and any cold file that is not
+   resident). Every byte uploaded is a byte that was hashed.
+5. **Unchanged?** If the content (paths, sizes, hashes, classes) equals the base and the journal has not passed the
+   base's watermark: `Unchanged`. The funnel advances the resolved watermark, as for the snapshot plane.
+6. **Manifest**: PUT at `m/{seq}-e{epoch}.mf`, read back at its size.
+7. **Commit** through the pointer (below). Only now: `mark_visible`, the store acknowledgements, the new base in memory,
+   the profile-origin marker, and the journal's truncation to `H0`.
+
+A failure before the commit leaves the previous checkpoint current and whole; the next trigger retries with a new
+sequence. What was uploaded is garbage. A refusal on the epoch is `Fenced` and latches. A refusal because the pointer
+moved is `Fenced` too, unless the pointer names a manifest this process stored (its own commit, whose answer was lost):
+then that checkpoint becomes the base and the attempt reports an error, to be retried.
+
+**The directory form.** The capture's clean-store rule and the hydrated-clean proof both ask one thing of the base: is
+there a directory at `previous/{store}`? The object plane answers with a skeleton under its state dir: one empty
+directory per RocksDB store the base holds. Hydrate records the proof against that same path, so a store hydrated and
+then opened is clean at the first checkpoint and is carried forward, not backed up again.
+
+## Hydrate
+
+1. The pointer is read. No checkpoint: the profile is used as it is (`Fresh` if empty, `WarmProfile` if not; the first
+   checkpoint uploads it).
+2. **A non-empty profile** is kept (`WarmProfile`) only if the plane's marker (`profile-origin.json` in the state dir)
+   names this graph, this profile and exactly the committed checkpoint (sequence and manifest hash): it descends from it,
+   with whatever local writes followed. Otherwise it is moved aside to `{profile}.displaced-{unix ms}`, never deleted,
+   and the checkpoint is hydrated. On a cloud disk that is only a cache the profile is always empty.
+3. The manifest is fetched and verified. The marker is removed, so a hydrate that dies part way is never trusted.
+4. Work units (one pack, or one chunked file) are fetched 32 at once, in the order of their most urgent file: profile
+   root files, `jobs/`, `worklog/` and each `graph.json`; `ydocs/workspace/`; `ledger/`; document records and
+   `ydocs/documents/`; RocksDB stores; `indexes/`; the rest; cold files last. The engine starts only after the last byte is
+   written and verified (readiness is all or nothing in the first ship), so the order matters for a staged-readiness
+   gardend, not this one.
+5. Every object is verified against the manifest (size and hash of the stored bytes; size and hash of each file once
+   decoded). A mismatch or a missing object fails the hydrate and names the object. Each file is written to a temp name,
+   given the capture's modification time, synced, and renamed into place.
+6. The hash cache is seeded with every written file, the skeleton is built, the hydrated-clean proof is recorded, and the
+   marker is written last.
+
+The state dir is `GARDEN_OBJECT_STATE_DIR` or `.{profile name}.object-plane` beside the profile; it may never lie inside
+the profile. Staging trees another process left beside the profile (`.object-*.staging`) are removed at hydrate.
+
+**Projection stamps (storage design section 5 row 12).** A hydrated file has a new inode, so every projection stamp
+mismatches after a hydrate. The plane keeps the committed manifest in memory and answers the content hash of any profile
+file (`ObjectPlane::checkpoint_file_hash`), and hydrate restores each file's recorded modification time: what restamping
+from the manifest, or a stamp identity of content hash in place of inode, needs.
+
+## The object protocol (the Worker route in front of R2)
+
+Base URL: `GARDEN_OBJECT_STORE`, already scoped to one graph generation. Every request carries
+`Authorization: Bearer <GARDEN_OBJECT_TOKEN>`; a refused capability is `401` or `403` (never `404`). Keys use lowercase
+ASCII letters, digits and `/ . - _`, never start with `_`, and have no empty, `.`, `..` or dot-led component.
+
+| Request | Answers |
+|---|---|
+| `PUT {base}/{key}` with `If-None-Match: *` and the bytes (`Content-Length` set) | `201` written; `412` a key that exists (left untouched). Never overwrite. |
+| `GET {base}/{key}` | `200` with the bytes; `404` absent |
+| `GET {base}/{key}` with `Range: bytes=a-b` | `206` with exactly those bytes; `404` absent; `416` past the end. Ignoring `Range` is an error. |
+| `HEAD {base}/{key}` | `200` with `X-Object-Size` (and `Content-Length`) and `X-Uploaded-Ms` (upload time, ms since the Unix epoch); `404` absent |
+| `DELETE {base}/{key}` | `204` (also when absent) |
+| `GET {base}/_list?prefix=p&limit=n&cursor=c` | `200` `{"objects":[{"key","size","uploaded_ms"}...],"cursor":"..."|null}`, ascending, at most `min(n, 1000)`, after `cursor`. Garbage collection only. |
+
+The client retries transport failures and `408`, `429`, `500`, `502`, `503`, `504` with backoff (five attempts); every
+request it repeats is idempotent. Uploads are content-addressed, so they need no epoch check: a zombie's upload is an
+unreferenced object, and the sweep removes it.
+
+## The pointer protocol (the graph's Durable Object)
+
+URL: `GARDEN_CHECKPOINT_POINTER`, with `Authorization: Bearer <GARDEN_CHECKPOINT_TOKEN>`. A pointer record is
+`{"seq","epoch","manifest_key","manifest_b3","manifest_size","journal_watermark","committed_ms"}`.
+
+| Request | Answers |
+|---|---|
+| `GET {url}` | `200` `{"pointer": record|null}` |
+| `POST {url}/commit` with `{"epoch","holder","parent_seq","seq","manifest_key","manifest_b3","manifest_size","journal_watermark"}` | `200` `{"pointer": record}`; `409` `{"refused":"epoch"|"stale","pointer": record|null}` |
+| `GET {url}/checkpoints?limit=N` | `200` `{"checkpoints":[record...]}`, newest first: the retained checkpoints, the roots of garbage collection |
+
+The commit, in one transaction:
+
+1. If the request equals the current pointer (same `seq`, `epoch`, `manifest_key`, `manifest_b3`), answer `200` with it:
+   a retry after a lost reply.
+2. `epoch` and `holder` must be the admitted ones (the Durable Object mints an epoch when it starts a cell); otherwise
+   `409 epoch`. The cell latches fenced.
+3. The pointer's `seq` (0 for none) must equal `parent_seq`, and `seq > parent_seq`; otherwise `409 stale`.
+4. Before the transaction, `HEAD manifest_key` and check its size is `manifest_size` (the cell has also read it back).
+5. Move the pointer, insert the record into the checkpoints table, delete journal rows at or below `journal_watermark`.
+
+The file pointer (`GARDEN_CHECKPOINT_POINTER` a path) is the same compare-and-set on one JSON file under an advisory
+lock, remembering the last 64 commits. A commit from a newer epoch than the file has seen admits that epoch, so a later
+boot fences an earlier process at its first commit.
+
+## Environment
+
+With `GARDEN_STORAGE=object` (and `GARDEN_DURABLE_DIR` unset: the plane refuses it, because gardend's periodic flush
+still follows that variable):
+
+| Variable | Meaning |
+|---|---|
+| `GARDEN_OBJECT_STORE` | required: an absolute directory (or `file://` URL) holding the objects, or the object route's `https://` base URL. Plain `http://` only to a loopback host; no credentials, query or fragment in the URL. |
+| `GARDEN_OBJECT_TOKEN` | the bearer capability for the object route |
+| `GARDEN_CHECKPOINT_POINTER` | required: an absolute pointer file path (or `file://` URL), or the graph's pointer `https://` URL |
+| `GARDEN_CHECKPOINT_TOKEN` | the bearer for the pointer; default `GARDEN_OBJECT_TOKEN` |
+| `GARDEN_CELL_GRAPH_ID`, `GARDEN_CELL_OWNER`, `GARDEN_CELL_GRAPH_GENERATION` | the graph every manifest binds (owner default empty, generation default 0) |
+| `GARDEN_PLANE_EPOCH` | the epoch this cell writes for; required with an HTTP pointer; a file pointer defaults to the boot time in ms |
+| `GARDEN_PLANE_HOLDER` | this cell's holder within the epoch; required with an HTTP pointer; default `pid-{pid}` |
+| `GARDEN_OBJECT_STATE_DIR` | the plane's local state (profile-origin marker, skeleton); default `.{profile}.object-plane` beside the profile |
+
+A missing or malformed variable refuses boot with exit code 2 and names it.
+
+## Garbage collection and repack
+
+Plain functions over the transport (`object::gc`), for a scheduled job; nothing in the cell calls them.
+
+- `collect_graph_garbage(store, pointer, graph, keep_last, min_age)`: the roots are the last `keep_last` committed
+  checkpoints (and the current one, always), each fetched and verified; every object under `m/`, `p/` and `b/` that no root
+  references and that is older than `min_age` (the design's 24 hours) is deleted. With no root it refuses.
+- `plan_repack(manifest, policy)`: the packs whose live bytes are under half their size, or every pack of a class with
+  more than 64. `repack(...)` moves their live members, as stored and verified, into fresh packs and returns the manifest
+  that references them, as a new sequence; `publish_manifest` stores and commits it.
+
+**Run both only while the graph is asleep.** A checkpoint may reuse an object it finds already present (`PUT` answers
+`412`); a sweep deleting that same orphan at that moment would leave the new manifest naming a missing object. The age
+bound narrows the race; only the sleeping graph closes it. A repack commits under its own epoch, so a running cell would
+find itself fenced.
+
+## The journal
+
+The plane takes a journal behind `CheckpointJournal`: `seal_for_checkpoint` (before the capture; returns `H0`) and
+`truncate_through` (after the commit). The journal's write path (`journal`, `durable`, `seal_and_ship`, `ingest_barrier`,
+`replay`) is the journal lane's. Without a journal the plane is checkpoint-only, with the snapshot plane's promise: those
+methods answer as a plane that keeps no journal, and a write is durable once a committed checkpoint covers its epoch.
+With a journal attached they refuse until the journal lane wires them.
+
+## Invariants
+
+1. A checkpoint exists only once its commit applies; nothing is visible before, and `mark_visible` and the
+   acknowledgements run only after.
+2. Objects are never overwritten; a manifest key is never reused with other bytes.
+3. Every object a committed manifest references was read back (the manifest) or written and checked (`201`, or `412` and
+   a size match) before the commit.
+4. A kill at any step before the commit leaves the previous checkpoint current and whole.
+5. Hydration verifies every byte and never trusts a profile it did not finish.
+6. A checkpoint never drops a file it cannot see: clean stores and absent cold files are carried from the base; a cold
+   file leaves the manifest only through `cold_delete` or by being deleted while resident.
+7. The store lifecycle gate is never held across hashing, uploads or the commit.
+
+## What remains for the cold seam
+
+The format, the classes, per-class packs, carrying absent files forward, `fetch_cold`, `cold_delete` and `materialize`
+are in place; the first ship evicts nothing. Still to do: eviction (which cold files leave the disk, and when); routing
+the eight history, time-travel and preservation call sites through `fetch_cold` (storage design section 5 row 11);
+hydrating hot files only (skip cold units in `write_tree`, mark them absent); range GETs of single pack members for
+fetch-on-miss; and, if manifests of the largest graphs grow too big, moving cold entries into per-prefix shards under
+`s/` (a format 2).
+
+## Not yet wired into gardend
+
+gardend hydrates through the object plane at boot. Its periodic checkpoints and its stop sequence still follow
+`GARDEN_DURABLE_DIR`, which the object plane refuses, so with `GARDEN_STORAGE=object` nothing checkpoints until the boot
+lane wires them (storage design section 5 row 13), together with exit code 4 on a fence.

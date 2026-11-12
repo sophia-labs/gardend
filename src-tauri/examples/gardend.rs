@@ -16,9 +16,11 @@
 //!   GARDEN_PROFILE_DIR        profile directory (required in containers)
 //!   GARDEN_DURABLE_DIR        durable NFS/EFS snapshot dir (enables hydrate/flush)
 //!   GARDEN_STORAGE            durable plane; unset = chosen by GARDEN_DURABLE_DIR.
-//!                             `object` names the cloud-4 object plane, which is
-//!                             not built: the cell refuses to boot (see
-//!                             docs/durable-plane.md)
+//!                             `object` selects the cloud-4 object plane, set up
+//!                             by its own variables (docs/object-plane.md); it
+//!                             refuses GARDEN_DURABLE_DIR. Boot hydrates through
+//!                             it; its periodic and stop checkpoints are not
+//!                             wired into gardend yet
 //!   GARDEN_FLUSH_INTERVAL_SECONDS  dirty-driven flush max-RPO ceiling (default 30)
 //!   GARDEN_FLUSH_DEBOUNCE_SECONDS  dirty-driven flush debounce window (default 5)
 //!   GARDEN_FLUSH_CAUSALITY_TRACE  bounded causal/subphase JSON on stderr (default off)
