@@ -563,6 +563,20 @@ pub mod headless {
         }
     }
 
+    /// Give the selected durable plane the app's websocket rooms. A journaled plane
+    /// (`GARDEN_STORAGE=object`) flushes them at every checkpoint between the journal seal
+    /// and the capture (cloud-4 storage design section 4.2 step 2), and refuses to
+    /// checkpoint until they are registered. Call once, after `setup`. The other planes keep
+    /// no journal and ignore it.
+    pub fn register_rooms_with_plane(
+        plane: &crate::durable_plane::PlaneSelection,
+        handle: &crate::app_runtime::AppHandle,
+    ) {
+        plane.register_rooms(std::sync::Arc::new(crate::crdt_engine::rooms::HostedRooms(
+            handle.clone(),
+        )));
+    }
+
     /// Pay every owed full flush now (barrier-only persists reach the media), synchronously. Gardend's final
     /// durable flush calls this at exit; `flush_dirty_rooms` already does.
     pub fn flush_ordered_writes() -> Result<(), String> {

@@ -139,7 +139,7 @@ pub(crate) enum Endpoint {
 }
 
 impl Endpoint {
-    fn parse(variable: &str, value: &str) -> Result<Self, String> {
+    pub(crate) fn parse(variable: &str, value: &str) -> Result<Self, String> {
         if let Some(rest) = value.strip_prefix("file://") {
             let path = PathBuf::from(rest);
             return if path.is_absolute() {
@@ -223,10 +223,6 @@ impl std::fmt::Debug for ObjectPlaneConfig {
 }
 
 impl ObjectPlaneConfig {
-    pub(crate) fn from_env() -> Result<Self, String> {
-        Self::from_lookup(|name| std::env::var(name).ok())
-    }
-
     /// The configuration `lookup` (an environment) describes.
     pub(crate) fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let get = |name: &str| {

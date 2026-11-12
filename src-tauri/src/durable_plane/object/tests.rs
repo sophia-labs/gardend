@@ -1535,7 +1535,7 @@ fn trait_a_full_cycle_through_the_durable_plane_trait_object() {
     let store = crate::rdf_store_service::open_graph_store(&graph_dir).expect("open a store");
     crate::rdf_query_service::execute_sparql_update(&store, INSERT_ONE_QUAD).expect("a quad");
 
-    let selection = PlaneSelection::Object(plane(&root, 1));
+    let selection = PlaneSelection::ObjectCheckpointOnly(plane(&root, 1));
     assert_eq!(selection.kind(), PlaneKind::Object);
     assert_eq!(selection, selection.clone());
     assert_eq!(
@@ -1569,7 +1569,7 @@ fn trait_a_full_cycle_through_the_durable_plane_trait_object() {
     crate::rdf_store_service::evict_graph_store(&graph_dir).expect("evict");
     drop(store);
 
-    let woken = PlaneSelection::Object(plane(&root, 2));
+    let woken = PlaneSelection::ObjectCheckpointOnly(plane(&root, 2));
     let hydrated = root.join("hydrated");
     let outcome = woken.hydrate_and_replay(&hydrated).expect("wake");
     assert_eq!(outcome.mode, HydrateMode::Restored);

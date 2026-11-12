@@ -428,6 +428,9 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             );
         }
     };
+    // A journaled plane flushes the app's dirty rooms at every checkpoint, between the
+    // journal seal and the capture; it refuses to checkpoint until it knows them.
+    garden_lib::headless::register_rooms_with_plane(&plane, app.handle());
     if !mode.is_local() {
         log::error!("gardend requires local runtime mode; hosted mode is not meaningful in a cell");
         testify_startup_failure(

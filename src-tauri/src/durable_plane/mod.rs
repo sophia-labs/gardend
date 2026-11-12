@@ -13,11 +13,15 @@
 //!   directories under `GARDEN_DURABLE_DIR`, used by today's hosted cells.
 //!   Its behaviour is exactly the code it replaced; the U8 write lease
 //!   (`cell_lease`, Gates A, B and C) and `boot_repair` belong to it.
-//! * [`object::ObjectPlane`] (content-addressed checkpoints in object storage
-//!   plus a per-graph journal off the machine): selected by
-//!   `GARDEN_STORAGE=object` with its own variables (`docs/object-plane.md`);
-//!   an incomplete configuration fails at boot with
-//!   [`PlaneSelectionError::ObjectConfig`].
+//! * [`joined::JoinedPlane`]: the cloud-4 plane, content-addressed checkpoints
+//!   in object storage ([`object::ObjectPlane`]) joined with the per-graph write
+//!   journal off the machine (`crate::journal`), wired from one configuration
+//!   so both halves carry the same fence. Selected by `GARDEN_STORAGE=object`
+//!   with its own variables (`docs/durable-plane.md`, "Environment"); an
+//!   incomplete configuration fails at boot with
+//!   [`PlaneSelectionError::ObjectConfig`]. The object plane alone (no journal)
+//!   remains as [`PlaneSelection::ObjectCheckpointOnly`], which nothing in the
+//!   environment selects.
 //!
 //! # A checkpoint, as the source does it
 //!
@@ -109,6 +113,7 @@
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
 pub(crate) mod hooks;
+pub(crate) mod joined;
 pub(crate) mod object;
 #[cfg(test)]
 mod tests;
@@ -472,8 +477,14 @@ pub enum PlaneSelection {
     None,
     /// Today's snapshot plane under `durable_dir`.
     LocalSnapshot { durable_dir: PathBuf },
-    /// The object plane (cloud-4), configured from the environment.
-    Object(object::ObjectPlane),
+    /// `GARDEN_STORAGE=object` (cloud-4): object checkpoints joined with the
+    /// write journal, configured from the environment.
+    Object(joined::JoinedPlane),
+    /// The object plane alone, checkpoint-only: a write is durable once a
+    /// committed checkpoint covers its epoch, as on the snapshot plane. Nothing
+    /// in the environment selects it; it is the pilot's fallback, should one
+    /// ever be wanted, and what the object plane's own tests boot through.
+    ObjectCheckpointOnly(object::ObjectPlane),
 }
 
 /// Why no plane could be selected.
@@ -509,14 +520,27 @@ impl std::error::Error for PlaneSelectionError {}
 ///
 /// Unset or blank `storage` keeps the selection gardend always made:
 /// `durable_dir` present means the snapshot plane, absent means none.
-/// `object` names the object plane, configured from its own environment
-/// variables; it refuses `durable_dir` (gardend's periodic flush still
-/// follows that variable, and would publish to the snapshot plane beside it).
+/// `object` names the joined object plane, configured from its own
+/// environment variables (`docs/durable-plane.md`, "Environment"); opening it
+/// opens the journal sink and, when the pointer and the sink are local files,
+/// admits this process's epoch in both (the authority's act). It refuses
+/// `durable_dir` (gardend's periodic flush still follows that variable, and
+/// would publish to the snapshot plane beside it).
 /// Anything else is refused, so a misspelling cannot run a cell without a
 /// plane.
 pub fn select_plane(
     storage: Option<&str>,
     durable_dir: Option<&Path>,
+) -> Result<PlaneSelection, PlaneSelectionError> {
+    select_plane_with(storage, durable_dir, |name| std::env::var(name).ok())
+}
+
+/// [`select_plane`] with the object plane's variables read through `lookup`
+/// (an environment).
+pub(crate) fn select_plane_with(
+    storage: Option<&str>,
+    durable_dir: Option<&Path>,
+    lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<PlaneSelection, PlaneSelectionError> {
     match storage.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(match durable_dir {
@@ -529,8 +553,8 @@ pub fn select_plane(
             Some(_) => Err(PlaneSelectionError::ObjectConfig(
                 "GARDEN_DURABLE_DIR is also set; the object plane does not use it, unset it".into(),
             )),
-            None => object::ObjectPlaneConfig::from_env()
-                .and_then(object::ObjectPlane::from_config)
+            None => joined::JoinedConfig::from_lookup(lookup)
+                .and_then(joined::JoinedPlane::open)
                 .map(PlaneSelection::Object)
                 .map_err(PlaneSelectionError::ObjectConfig),
         },
@@ -558,6 +582,16 @@ impl PlaneSelection {
                 Box::new(LocalSnapshotPlane::new(durable_dir.clone()))
             }
             Self::Object(plane) => Box::new(plane.clone()),
+            Self::ObjectCheckpointOnly(plane) => Box::new(plane.clone()),
+        }
+    }
+
+    /// Give a journaled plane the rooms its checkpoints flush between the
+    /// journal seal and the capture. Until this is called a journaled plane
+    /// refuses to checkpoint; the other planes keep no journal and ignore it.
+    pub(crate) fn register_rooms(&self, rooms: std::sync::Arc<dyn DirtyRooms>) {
+        if let Self::Object(plane) = self {
+            plane.register_rooms(rooms);
         }
     }
 
