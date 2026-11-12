@@ -20,7 +20,7 @@ blake3 of the payload in `payload_hash`. The journal fills the header with `v: 1
 | `mode` | Fields | Payload | Replay |
 |---|---|---|---|
 | `journal.ydoc` | `room` | yrs v1 update | merge into the room's sidecar |
-| `journal.ledger` | `dir`, `stream` | frames, garden-ledger encoding | `Ledger::apply` on `dir/{stream}.log` (dedupes by position) |
+| `journal.ledger` | `dir`, `stream` | frames, garden-ledger encoding: a peer's chunk as applied, or, for an append, the stream's previous tip frame followed by the new frame | `Ledger::apply` on `dir/{stream}.log` (checks the one-frame overlap, dedupes by position) |
 | `journal.put` | `path` | the file's whole content | temp file and rename |
 | `journal.put-part` | `path`, `offset`, `total` | one part of a put above 32 MiB | write into `path.journal-part`; the last part renames |
 | `journal.write-at` | `path`, `offset` | appended bytes | write at `offset`, no truncation |
@@ -219,32 +219,58 @@ covering checkpoint marker. It is idempotent: run it again after it dies. Then `
 above `max(head, floor, W)`, and truncates the sink to `W` first if the floor is below it. Read `boot_write_epoch` after
 this.
 
-## What the write-path lane must do at each hook
+## What the write path does
 
-| Hook (`durable_plane::hooks`) | Design row | What to do |
+The hooks (`durable_plane::hooks`) reach the journaled plane activated for the profile a write lands under
+([durable-plane.md](durable-plane.md), "The seam"). Without one each returns after an atomic load.
+
+| Hook | Design row | What it does |
 |---|---|---|
-| `journal(Ydoc)` in `update_doc_classified` and `apply_client_update_inner` | 5 | Append the delta under the room's `authority_lock`, after the sidecar write (or the in-memory apply, for a deferred frame). Release the lock, then await `durable` before replying (API writes only). Exclude the whole-state sidecar rewrite from file journaling. |
-| `journal(Ledger)` in `LedgerRoom::append` and `apply` | 6 | Under the ledger lock, append `Record::Ledger { dir, origin, frames }` with the stream's directory relative to the profile and the frame bytes (for `append`, the frame just written). |
-| `journal(File*)` in `storage_file_ops` | 7 | Pass the offset of an append (`write_at`), journal a rename as put + remove in one call, keep a cache deny-list (indexes, caches) out, and skip fsync when the disk is a cache. Writes that go straight to `storage_atomic` bypass these hooks (row 8 audits them). |
-| `reply_durability` in the reply paths | 10 | Await `durable(journal.last_issued())` taken after the write's records were appended, under the reply's own timeout; answer `journaled` on `Committed`, an error otherwise. Strict operations await `covered(barrier)`. |
-| `ingest_barrier` after a bulk load | 4, 9 | Call `Journal::ingest_barrier(store, ingest_epoch)` before the next write to that store, then request a checkpoint. |
-| store write tap | 9 | `Journal::append_store_batch(store, counter, ingest_epoch, bytes)` inside the store's write lock; register the tap at every `Store::open`. |
-| admission | 10 | Ask `Journal::admission()` before a write's effect; refuse while `Lagging`, `Full` or `Failed`. Close sockets while lagging. |
-| boot | 13 | `hydrate`, then `replay` (which resumes the journal), then read `boot_write_epoch`. |
-| stop | 13 | Stop admission, drain, flush dirty rooms, `seal_and_ship` (30 s), final checkpoint, `checkpoint_committed`. A terminal failure exits 4. |
+| `journal(Ydoc)` in `Room::update_doc_classified` | 5 | After the sidecar write, under the room's authority lock: the delta. The lock is released, and the broadcast to the room's sockets waits for the record's commit (a spawned task; an API write's reply waits for the same commit). The whole-state sidecar rewrite is not journaled. |
+| `journal(Ydoc)` in `Room::apply_client_update_inner` | 5 | Admission first (`hooks::admit_write`: a frame is refused before any effect while the journal lags, is full or has stopped). After the effect (the sidecar, or, for a deferred websocket frame, the in-memory doc), under the lock: the client's update. A deferred frame is remembered as journaled-in-memory until a sidecar write covers its state epoch; an eviction before that reports it lost (`Journal::effect_lost`). The lock is released, then the broadcast waits for the commit. |
+| `journal(Ledger)` in `LedgerRoom::append` | 6 | Admission first. Under the ledger lock, after the append: `dir`, the origin and the stream's bytes from the previous tip frame to the end (read back only on a journaled plane). A read that fails stands in a barrier. The ledger's `origin` file is journaled as a put when the registry opens the ledger room. |
+| `journal(Ledger)` in `LedgerRoom::apply` | 6 | Admission first. Under the ledger lock, for each chunk that added a frame: the chunk as applied (it carries its own overlap). |
+| `journal(File*)` in `storage_file_ops` | 7 | After the effect: a put (write, deferred-dir write, secret), a put of the target's bytes (copy, link), an append at the offset its descriptor landed at, a remove, a tree removal. Left out: the cache class (`models/`, lock and temp files) and the derived indexes (`graphs/*/indexes/`). A write inside a RocksDB store directory stands in a barrier. Writes outside the helpers: [journal-row8-inventory.md](journal-row8-inventory.md). |
+| `ingest_barrier` after a bulk load | 4, 9 | The store's path from the graph store cache, then `DurablePlane::ingest_barrier(path, None)`, then a checkpoint is requested at once (`hooks::request_checkpoint`). |
 
-### Changes the seam needs
+### Reply rules (row 10)
 
-The `DurablePlane` signatures are unchanged. Two seam records carry less than replay needs, and the adapter
-(`journal::plane::JournaledPlane`) stands an ingest barrier in for them until they are extended (correct, but each such
-write then waits for a checkpoint):
+- **Admission.** The CRDT operation queue asks before it queues anything: a write is refused (`storage unavailable:
+  ...`) while `admission()` is `Lagging`, `Full` or `Failed`. Websocket frames and ledger appends ask the same.
+- **The wait.** After the operation has run and released the graph's queue, the reply awaits
+  `durable(last_issued())` (every record issued so far, the operation's among them): in the CRDT queue (every API and
+  MCP write that goes through it), in `write_document` and `create_document_once` again after their projection flush,
+  in the datasheet import, and in the Emporium commit route after its barrier.
+- **The verdict.** `write_document` and `create_document_once` report `durability: "journaled"`,
+  `durabilityChecked: true` (the new `WriteDurability::Journaled`); the commit route adds `"durability": "journaled"`.
+  `awaitDurable: false` still waits and reports `unchecked`. `create_document_once`'s strict mode is paid by the
+  journal, not by a snapshot publication.
+- **Strict.** When an ingest barrier at or below the awaited sequence is pending (a bulk load, an imported profile, a
+  write the journal could not hold), the reply requests a checkpoint and waits under the strict bound until one covers
+  the barrier (`covered(barrier)`, each pending barrier in turn), then for its own records: it answers after a
+  checkpoint commit, as the design says for bulk loads and imports. (Waiting for `durable` alone is not enough: the
+  barrier's own batch ships at once, but the write it stands for is in no record.) Whoever raises a barrier through a
+  hook also requests that checkpoint at once, so held batches do not wait for a reply.
+- **The bound.** `GARDEN_JOURNAL_ACK_TIMEOUT_MS` (default 10 s; the strict bound is the larger of it and 120 s).
+  Past it, or once the journal has stopped, the reply is an error starting `not stored durably:` (the operation may
+  have run here and may still be stored; read before retrying), never a success.
+- **Live typing.** Frames ship within the group-commit window (250 ms, 2 ms once a broadcast waits on them). When the
+  journal lags past its bound (1 s) or stops, every websocket loop on that profile closes its socket with **4503**
+  ("storage is catching up; reconnect to resend"), new frames are refused before any effect, and the y-sync client
+  re-sends its state on reconnect. The y-sync protocol has no "saved" signal; the only thing a client observes of
+  another's frame is its broadcast, which now comes after the commit. What a client can still see early: a socket
+  that connects in the window between a frame's apply and its commit receives the room's state, frame included, in
+  its sync step.
 
-- `JournalRecord::Ledger` needs the stream's directory (`dir: &Path`), and `LedgerChange::Appended` the frame bytes
-  (`frame: &[u8]`).
-- `JournalRecord::FileAppend` needs the `offset` the bytes landed at; without it the adapter reads the file's length after
-  the append, which is right only while appends to that path are serialized.
-- A `JournalRecord::StoreBatch` variant (or the tap calling `Journal::append_store_batch` directly), and
-  `ingest_barrier` taking the store's path and ingest epoch instead of a `&Store` that names no path.
+### Changes made to the seam
+
+- `JournalRecord::Ledger` carries the stream's directory (`dir`), and `LedgerChange::Appended` the frame bytes
+  (`frames`: the previous tip and the new frame).
+- `JournalRecord::FileAppend` carries the `offset` the bytes landed at.
+- `DurablePlane::ingest_barrier(store: Option<&Path>, ingest_epoch: Option<u64>) -> Result<Option<JournalSeq>, _>`
+  replaces `ingest_barrier(&Store)`; `NoPlane`, `LocalSnapshotPlane` and `ObjectPlane` answer `Ok(None)`.
+- The journal gained `effect_lost(seq)` and `bounded_cut(cut)` (the flush-failure rule in durable-plane.md); replay
+  gained `ProfileLedgers`, the ledger applier, which `Appliers::or_profile` fills.
 
 ## Tests
 
@@ -253,8 +279,10 @@ write then waits for a checkpoint):
 failures come from a fault-injecting hop in front of a real file sink. The journal joined with the object plane, end to
 end (kill, fresh disk, hydrate, replay, compare with what was confirmed), is `cargo test --lib durable_plane::joined::`.
 
-Not yet covered end to end: `journal.ledger` (the seam's ledger record still carries no stream directory and no frame
-bytes, so it stands in as a barrier; and `Ledger::apply` wants a one-frame overlap with the frames a stream already holds,
-so a ledger applier must either journal the previous tip frame with the new ones or append below `apply`), and
-`journal.store` (no write tap exists until the Oxigraph patch, so an ordinary store write is durable only through a
-checkpoint).
+The write paths through the journal on the real engine (an MCP write, typing over a real socket, ledger appends across
+a checkpoint, the file helpers, a failed room flush, and the hooks with no plane) are
+`cargo test --lib durable_plane::engine_tests::`; a real gardend killed with SIGKILL and a second one on an empty disk
+is `cargo test --test journal_process_kill`.
+
+Not yet covered end to end: `journal.store` (no write tap exists until the Oxigraph patch, so an ordinary store write is
+durable only through a checkpoint).

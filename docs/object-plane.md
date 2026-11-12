@@ -77,7 +77,8 @@ Through the `DurablePlane` seam (`begin_checkpoint`, the capture, `checkpoint`):
 
 1. **Begin.** Refused at once if this cell was fenced. The base is the committed checkpoint, held in memory (read from
    the pointer once). On the joined plane the journal was sealed and the dirty rooms flushed just before, by
-   `JournaledPlane`, and the cut (`H0`, and the last effect at or below it) is passed in
+   `JournaledPlane`, and the cut (`H0`, and the last effect at or below it, lowered below any record whose effect a
+   failed room flush lost: durable-plane.md, "A room whose flush failed") is passed in
    (`CheckpointLog::begin_checkpoint_covering`); through the plain `begin_checkpoint` there is no cut. The capture gets a
    fresh sequence (never reused) and the base's directory form.
 2. **Capture**, unchanged (`cell_durability`): gates, RocksDB checkpoints of dirty stores, the hard-link freeze.
@@ -254,7 +255,9 @@ fetch-on-miss; and, if manifests of the largest graphs grow too big, moving cold
 
 ## Not yet wired into gardend
 
-gardend hydrates and replays through the joined plane at boot, and registers its rooms with it after setup. Its periodic
-checkpoints and its stop sequence still follow `GARDEN_DURABLE_DIR`, which the object plane refuses, so with
-`GARDEN_STORAGE=object` nothing checkpoints until the boot lane wires them (storage design section 5 row 13), together
-with exit code 4 on a fence; and nothing is journaled until the write-path lane routes the hooks to the plane.
+gardend hydrates and replays through the joined plane at boot, which activates the write hooks for its profile, and
+registers its rooms with it after setup: from then on its writes are journaled and its replies wait for the journal
+(journal.md, "What the write path does"). The only checkpoints it takes with `GARDEN_STORAGE=object` are the ones an
+ingest barrier owes, which the hooks run (a bulk load, an imported profile's first write). Its periodic checkpoints and
+its stop sequence still follow `GARDEN_DURABLE_DIR`, which the object plane refuses, so they wait for the boot lane
+(storage design section 5 row 13), together with exit code 4 on a fence.

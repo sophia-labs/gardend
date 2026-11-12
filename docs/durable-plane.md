@@ -16,7 +16,7 @@ engine and that answer: everything that makes local state survive the machine go
 | `journal(records)` | after each write's local effect | record writes in local order; `Ok(None)` on a plane without a journal |
 | `durable(seq)` | before a reply reports durability | resolve once the batch holding `seq` is off the machine |
 | `seal_and_ship()` | stop, before the final checkpoint | seal the open batch, wait until every batch is committed |
-| `ingest_barrier(store)` | after a bulk load | hold that store's later journal batches until a checkpoint covers the load |
+| `ingest_barrier(store, ingest_epoch)` | after a write with no record (a bulk load) | hold every later journal batch until a checkpoint covers it; returns the barrier's sequence |
 | `fetch_cold`, `cold_delete`, `materialize` | history, restore points, keepsakes | the cold seam: make files resident, record deletes |
 
 A checkpoint is split. The **capture** stays in `cell_durability`: the store lifecycle gate, the flush gate, a RocksDB
@@ -26,8 +26,13 @@ write-epoch watermarks that make a durability receipt honest. The **plane** publ
 committed and before any older checkpoint is retired. `Capture::coverage` says what the checkpoint covers (a write epoch,
 and later a journal watermark), and `Capture::stores` gives each backed-up store's watermark.
 
-The hooks the next lanes fill are listed in `src-tauri/src/durable_plane/hooks.rs`. Each is a no-op today and compiles to
-nothing outside tests; the tests pin their order against the real writes around them.
+The hook sites in the engine's write paths are listed in `src-tauri/src/durable_plane/hooks.rs`. A journaled plane is
+**activated** for its profile once it has hydrated and replayed it (`PlaneSelection::hydrate_and_replay`); from then on
+every hook whose path lies under that profile reaches it (routing by path keeps several planes in one test process
+apart; the registry holds planes weakly). With no plane activated (the desktop app, `gardend serve`, a cell on the
+snapshot plane) every hook returns after one atomic load: nothing is allocated, looked up or awaited, a broadcast
+happens under the room's lock exactly as before, and a reply keeps the verdict it computed before the seam. What each
+hook does on a journaled plane, and the reply rules, are in [journal.md](journal.md), "What the write path does".
 
 ## The planes
 
@@ -69,6 +74,14 @@ remote sink, or the reverse, is refused.
    their unshipped batches are dropped, the sink is truncated to `H0` before its next append, barriers at or below `H0`
    are released. A failed, refused, killed or `Unchanged` attempt truncates nothing.
 
+**A room whose flush failed.** Step 2 can fail for one room (its sidecar cannot be written), which evicts the room with
+journaled edits that are in memory only; so can a group commit between checkpoints. Such an eviction reports the first
+of those records to the journal (`Journal::effect_lost`), and from then on every cut is lowered below it, to a batch
+boundary, after step 2 (`Journal::bounded_cut`): a checkpoint never claims, and the sink never drops, a record whose
+effect is in no file. The journal keeps it, and the next boot replays it onto the checkpoint (a watermark may
+under-claim). It clears only with a restart, so until then checkpoints still shorten replay for everything but that
+suffix.
+
 A journal that has stopped for good (an epoch refused) makes `begin_checkpoint` answer `Fenced`.
 
 **No journal position.** It is spelt `Option`: `journal_watermark: null` in a manifest or a pointer record, and
@@ -104,26 +117,39 @@ and names it.
 | `GARDEN_CELL_GRAPH_ID`, `GARDEN_CELL_OWNER`, `GARDEN_CELL_GRAPH_GENERATION` | the graph every manifest binds (owner default empty, generation default 0) |
 | `GARDEN_OBJECT_STATE_DIR` | the object plane's local state (profile-origin marker, skeleton); default `.{profile name}.object-plane` beside the profile |
 
-## What the next lanes can rely on
+## What gardend journals now, and what the next lanes can rely on
 
-- **The write-path hooks.** `DurablePlane::journal(records)` on the selected plane records a write after its effect and
-  returns its sequence; `DurablePlane::durable(seq)` resolves `Committed` only once the batch holding it is in the sink
-  (or a checkpoint covers it), `Failed` once the journal has stopped for good; it does not resolve while the sink is
-  unreachable, so wrap it in the reply's timeout. `Journal::admission()` and `Journal::status().lagging` are computed
-  from the clock and published by the lag watch the moment the bound passes, even while a sink request hangs; watchers
-  of `Journal::subscribe()` are woken then. A seam record the journal cannot hold yet (a ledger record) becomes an ingest
-  barrier: durable only once a checkpoint covers it.
-- **Object boot and stop in gardend.** `PlaneSelection::hydrate_and_replay` hydrates a fresh disk, replays the journal
-  above the checkpoint and resumes the journal above everything it holds; read `boot_write_epoch` after it. Register the
-  app's rooms once after setup (`headless::register_rooms_with_plane`, which gardend already calls); a checkpoint
-  through `cell_durability::checkpoint_forced_through(&plane, ...)` then seals, flushes the rooms, captures, commits and
-  truncates in that order. `PlaneSelection::final_checkpoint` seals and ships the journal first. After an import
-  (`status().barrier` is set) a checkpoint is owed at once. A terminal journal means exit 4.
+- **The write paths journal** (rows 5, 6, 7, 10; `journal.md`, "What the write path does"). Room deltas, ledger frames
+  and the file helpers journal after their effect; a broadcast of a journaled delta waits for its commit; API, MCP and
+  Emporium commit replies wait for `durable(last_issued)` within a bound and answer `journaled` or an error; writes are
+  refused while the journal lags; websocket loops close with 4503. The writes that bypass the helpers are inventoried
+  in [journal-row8-inventory.md](journal-row8-inventory.md); the ones on these paths are journaled at their site.
+- **RDF store writes are not journaled** (row 9, the patched store). A write that changes a RocksDB store through its
+  own API is durable only once a checkpoint covers it; a bulk load raises a barrier and its reply waits for that
+  checkpoint; a file helper writing inside a store directory stands in a barrier too. What this lane assumes of the
+  store: the projections that land in RDF (document triples, Emporium folds) are re-derivable from journaled state (the
+  Y.Doc sidecars, document records, ledgers) by the repair passes a power cut already needs, so a replayed disk whose
+  store is older than its files is a state the engine can be in today. The tail marker (`tail-commit.json`) is the one
+  known place where that is not true (storage design section 3.1): it is journaled, the RDF it vouches for is not, so
+  until row 9 a replay can leave a document's RDF older than its marker says. Row 9 closes it.
+- **Object boot and stop in gardend** (row 13). Boot through `PlaneSelection::hydrate_and_replay`, which activates the
+  hooks; register the rooms after setup (gardend already does). A checkpoint a barrier owes is already run by the
+  hooks (`hooks::request_checkpoint`, on a thread of its own, through `checkpoint_forced_through`): a reply behind a
+  barrier, a bulk load, an imported profile's boot barrier on its first write. What the boot lane adds: the periodic
+  checkpoint (16 MiB of journal, the oldest uncovered batch 10 minutes old), the stop sequence
+  (`PlaneSelection::final_checkpoint` after the drain and the room flush), and exit 4 when `status().failure` is set
+  (a write's reply already fails then; nothing can become durable). `GARDEN_JOURNAL_ACK_TIMEOUT_MS` sets the reply
+  bound (default 10 s); the strict bound is the larger of it and 120 s.
 - **The Durable Object that receives the journal.** It must implement `docs/journal.md`'s HTTP protocol over the same
   `(epoch, holder)` row the pointer commit checks: refuse a stale fence with `409 epoch`, accept a batch only at
   `max(head, floor) + 1`, answer a repeat as `duplicate` (or `covered` at or below the floor), and delete journal rows at
   or below `journal_watermark` in the commit's transaction (the journal's explicit `POST /truncate` then costs nothing).
-  `JoinedPlane::assemble` builds the plane over any `JournalSink`, for a host whose authority already admitted the fence.
+  A checkpoint's watermark can now sit inside a committed batch (a lowered cut): the rows of that batch stay, and the
+  next append starts at `max(head, floor) + 1` as before. `JoinedPlane::assemble` builds the plane over any
+  `JournalSink`, for a host whose authority already admitted the fence.
+- **The patched store** (row 9). `Journal::append_store_batch` inside the store's write lock, `StoreApplier` for replay,
+  and `DurablePlane::ingest_barrier(Some(store_path), Some(ingest_epoch))` after a bulk load (the hook resolves the
+  store's path from the graph store cache).
 
 ## What a new plane must keep
 
