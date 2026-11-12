@@ -1,0 +1,1054 @@
+//! gardend's own writes through the journal, end to end (the write-path lane, storage design
+//! section 5 rows 5, 6, 7 and 10; section 6).
+//!
+//! Every write here goes through the engine's public surface: an MCP `write_document` on a real
+//! app (the CRDT queue, the executor, the room, the projection flush), WebSocket frames over a
+//! real socket into the real room loop (`serve_convergent`), a ledger room's append, the storage
+//! helpers. The durable side is real too: the directory object store, the pointer file and the
+//! file journal sink, behind the journal lane's fault-injecting hop where the sink must fail.
+//!
+//! **The kill** is the joined plane's (see `durable_plane::joined::tests`): the journal is shut
+//! down at once, abandoning what it has not shipped, every room of the app is evicted so no
+//! background task of the dead process writes on, and its disk is never read again. A fresh
+//! process then hydrates an empty disk and replays, and what it holds is compared with what was
+//! confirmed. The real process kill (SIGKILL of a gardend binary) is `tests/journal_process_kill.rs`.
+//!
+//! Groups (`cargo test --lib durable_plane::engine_tests::`): `mcp_*`, `socket_*`, `ledger_*`,
+//! `files_*`, `hole_*`, `no_plane_*`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, MutexGuard};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite::Message as Ws;
+use yrs::sync::{Message, SyncMessage};
+use yrs::updates::decoder::Decode;
+use yrs::updates::encoder::Encode;
+use yrs::{Doc, ReadTxn, StateVector, Text, Transact, Update, XmlFragment, XmlOut, XmlTextPrelim};
+
+use super::hooks::{self, NOT_STORED, UNAVAILABLE};
+use super::joined::{JoinedConfig, JoinedPlane};
+use super::object::layout::Layout;
+use super::object::manifest::GraphBinding;
+use super::object::pointer::{CheckpointPointer, FilePointer};
+use super::object::{Endpoint, ObjectPlaneConfig};
+use super::{DurablePlane, JournalRecord, JournalSeq, PlaneSelection};
+use crate::app_runtime::{AppHandle, Manager};
+use crate::cell_durability::FlushAttemptOutcome;
+use crate::cell_durability_trace::FlushTrigger;
+use crate::crdt_engine::rooms::{Room, RoomAccess, RoomRegistry, JOURNAL_UNAVAILABLE_CLOSE};
+use crate::document_mcp_write_payloads::WriteDurability;
+use crate::journal::file_sink::FileSink;
+use crate::journal::record::Record;
+use crate::journal::sink::JournalSink;
+use crate::journal::tests::FaultySink;
+use crate::journal::JournalConfig;
+
+const GRAPH: &str = "hooks-e2e";
+
+// ------------------------------------------------------------------ helpers
+
+/// The process-wide profile variable, then the durability serial (in that order everywhere here).
+fn serial() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+    let env = crate::tauri_runtime::profile_env_serial()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let durability = crate::cell_durability::durability_test_serial()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    (env, durability)
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    crate::app_runtime::async_runtime::block_on(future)
+}
+
+fn journal_config(lag_bound: Duration) -> JournalConfig {
+    JournalConfig {
+        waiter_delay: Duration::from_millis(1),
+        frame_delay: Duration::from_millis(20),
+        lag_bound,
+        retry_initial: Duration::from_millis(5),
+        retry_max: Duration::from_millis(50),
+        ..JournalConfig::default()
+    }
+}
+
+fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The durable side of one graph: objects, pointer and journal, which outlive every process.
+/// The journal sink is opened once and shared, as the graph's Durable Object is.
+struct Cloud {
+    root: PathBuf,
+    sink: Arc<FileSink>,
+}
+
+impl Cloud {
+    fn new(name: &str) -> Cloud {
+        let root =
+            std::env::temp_dir().join(format!("garden-hooks-{name}-{}", uuid::Uuid::new_v4()));
+        let sink = Arc::new(FileSink::open(&root.join("journal")).expect("open the sink"));
+        Cloud { root, sink }
+    }
+
+    fn config(&self, epoch: u64) -> JoinedConfig {
+        JoinedConfig {
+            object: ObjectPlaneConfig {
+                store: Endpoint::Local(self.root.join("objects")),
+                store_token: None,
+                pointer: Endpoint::Local(self.root.join("pointer.json")),
+                pointer_token: None,
+                graph: GraphBinding {
+                    owner: "owner-test".into(),
+                    graph_id: GRAPH.into(),
+                    generation: 1,
+                },
+                epoch,
+                holder: format!("holder-{epoch}"),
+                state_dir: None,
+                layout: Layout::default(),
+            },
+            sink: Endpoint::Local(self.root.join("journal")),
+            sink_token: None,
+        }
+    }
+
+    fn disk(&self, name: &str) -> PathBuf {
+        self.root.join(format!("disk-{name}")).join("profile")
+    }
+
+    fn pointer_watermark(&self) -> Option<u64> {
+        FilePointer::new(self.root.join("pointer.json"))
+            .read()
+            .expect("read the pointer")
+            .and_then(|record| record.journal_watermark)
+    }
+
+    fn sink_floor_head(&self) -> (u64, u64) {
+        let page = self
+            .sink
+            .read_after(JournalSeq(0), 1)
+            .expect("read the sink");
+        (page.floor.0, page.head.0)
+    }
+
+    /// Every record the sink holds, in order.
+    fn records(&self) -> Vec<(u64, Record<'static>)> {
+        let mut out = Vec::new();
+        let page = self
+            .sink
+            .read_after(JournalSeq(0), usize::MAX / 2)
+            .expect("read the sink");
+        for batch in &page.batches {
+            for decoded in batch.records().expect("decode a batch") {
+                out.push((decoded.seq, decoded.record));
+            }
+        }
+        out
+    }
+}
+
+impl Drop for Cloud {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// One process on one disk: its plane (hooks activated for its profile) and its app.
+struct Cell {
+    plane: JoinedPlane,
+    hop: Arc<FaultySink>,
+    app: AppHandle,
+    profile: PathBuf,
+}
+
+impl Cell {
+    /// The graph's authority admits `epoch`, the plane opens over the shared sink (behind a
+    /// pass-through hop), hydrates and replays `disk`, and the app starts on it, its rooms
+    /// registered with the plane, as gardend boots.
+    fn boot(cloud: &Cloud, epoch: u64, disk: &str, journal: JournalConfig) -> Cell {
+        cloud
+            .sink
+            .claim_epoch(epoch)
+            .expect("admit the epoch in the journal");
+        FilePointer::new(cloud.root.join("pointer.json"))
+            .claim(epoch, &format!("holder-{epoch}"))
+            .expect("admit the epoch in the pointer");
+        let hop = FaultySink::new(cloud.sink.clone());
+        let plane =
+            JoinedPlane::assemble(cloud.config(epoch), hop.clone(), journal).expect("assemble");
+        plane.set_reply_timeouts(Duration::from_secs(20), Duration::from_secs(60));
+        let profile = cloud.disk(disk);
+        let selection = PlaneSelection::Object(plane.clone());
+        selection
+            .hydrate_and_replay(&profile)
+            .expect("hydrate and replay");
+        std::env::set_var("GARDEN_PROFILE_DIR", &profile);
+        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        crate::headless::register_rooms_with_plane(&selection, &app);
+        Cell {
+            plane,
+            hop,
+            app,
+            profile,
+        }
+    }
+
+    fn create_graph(&self) {
+        crate::graph_service::create_graph_service(
+            &self.app,
+            crate::graph_service::CreateGraphInput {
+                graph_id: Some(GRAPH.into()),
+                title: "Hooks specimen".into(),
+                description: None,
+                operation_id: None,
+            },
+        )
+        .expect("create the graph");
+    }
+
+    fn create_document(&self, document_id: &str) {
+        block_on(
+            crate::mcp_workspace_crdt_service::mcp_local_create_document(
+                self.app.clone(),
+                &json!({"graphId": GRAPH, "documentId": document_id, "title": document_id}),
+            ),
+        )
+        .expect("create the document");
+    }
+
+    /// `write_document` through the real MCP handler.
+    fn write(&self, document_id: &str, markdown: &str) -> Result<Value, String> {
+        block_on(crate::document_mutation_service::mcp_local_write_document(
+            self.app.clone(),
+            &json!({"graph_id": GRAPH, "document_id": document_id,
+                    "content": markdown, "format": "markdown"}),
+        ))
+    }
+
+    fn read(&self, document_id: &str) -> String {
+        crate::document_mcp_service::mcp_local_read_document(
+            self.app.clone(),
+            &json!({"graph_id": GRAPH, "document_id": document_id,
+                    "format": "markdown", "maxChars": 1_000_000}),
+        )
+        .expect("read the document")["content"]
+            .as_str()
+            .expect("markdown content")
+            .to_string()
+    }
+
+    fn graph_dir(&self) -> PathBuf {
+        self.profile.join("graphs").join(GRAPH)
+    }
+
+    fn room(&self, document_id: &str) -> Arc<Room> {
+        let state_path = crate::paths::document_ydoc_state_path(&self.graph_dir(), document_id);
+        block_on(
+            self.app
+                .state::<RoomRegistry>()
+                .get_or_create(&format!("doc:{GRAPH}:{document_id}"), state_path),
+        )
+        .expect("open the room")
+    }
+
+    /// What a reply waits for: every record issued so far off the machine.
+    fn settle(&self) {
+        assert_eq!(
+            block_on(hooks::reply_wait(&self.profile)),
+            Some(Ok(())),
+            "the journal did not take everything written so far"
+        );
+    }
+
+    fn checkpoint(
+        &self,
+    ) -> Result<(crate::cell_durability::FlushOutcome, FlushAttemptOutcome), String> {
+        crate::cell_durability::checkpoint_forced_through(
+            &self.plane,
+            &self.profile,
+            FlushTrigger::ManualForced,
+        )
+    }
+
+    /// See the module documentation, "The kill".
+    fn kill(self) {
+        self.plane.journal_handle().shutdown();
+        if let Some(registry) = self.app.try_state::<RoomRegistry>() {
+            for key in registry.room_keys_for_test() {
+                registry.evict_room(&key);
+            }
+        }
+        self.plane.deactivate_hooks();
+        drop(self);
+        // Let the dead process's spawned tasks see their rooms evicted.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A Y.Doc's content as one string (schema-agnostic: the XML of the `content` fragment).
+fn doc_xml(doc: &Doc) -> String {
+    let fragment = doc.get_or_insert_xml_fragment("content");
+    let txn = doc.transact();
+    yrs::GetString::get_string(&fragment, &txn)
+}
+
+/// The Y.Doc a sidecar holds.
+fn sidecar(path: &Path) -> Option<Doc> {
+    let bytes = std::fs::read(path).ok()?;
+    let doc = Doc::new();
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&bytes).expect("the sidecar decodes"))
+        .expect("the sidecar applies");
+    Some(doc)
+}
+
+/// Whether `doc` already holds everything `update` carries.
+fn holds(doc: &Doc, update: &[u8]) -> bool {
+    let before = doc.transact().state_vector();
+    let copy = Doc::new();
+    copy.transact_mut()
+        .apply_update(
+            Update::decode_v1(
+                &doc.transact()
+                    .encode_state_as_update_v1(&StateVector::default()),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    copy.transact_mut()
+        .apply_update(Update::decode_v1(update).unwrap())
+        .unwrap();
+    let after = copy.transact().state_vector();
+    after == before
+}
+
+/// A browser's Y.Doc holding what the room holds now.
+fn person_synced(room: &Arc<Room>) -> Doc {
+    let state = block_on(room.with_doc(|doc| {
+        doc.transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    }));
+    let person = Doc::new();
+    person
+        .transact_mut()
+        .apply_update(Update::decode_v1(&state).unwrap())
+        .unwrap();
+    person
+}
+
+/// The person types `text` at the end of the first block; returns the update her browser sends.
+fn person_types(person: &Doc, text: &str) -> Vec<u8> {
+    let before = person.transact().state_vector();
+    let fragment = person.get_or_insert_xml_fragment("content");
+    {
+        let mut txn = person.transact_mut();
+        match fragment.get(&txn, 0).and_then(XmlOut::into_xml_element) {
+            Some(element) => {
+                let leaf = element
+                    .get(&txn, 0)
+                    .and_then(XmlOut::into_xml_text)
+                    .expect("the first block's text");
+                let at = leaf.len(&txn);
+                leaf.insert(&mut txn, at, text);
+            }
+            None => {
+                fragment.push_back(&mut txn, XmlTextPrelim::new(text));
+            }
+        }
+    }
+    person.transact().encode_state_as_update_v1(&before)
+}
+
+fn y_update(update: &[u8]) -> Vec<u8> {
+    Message::Sync(SyncMessage::Update(update.to_vec())).encode_v1()
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Serve `room` over a real socket through the room loop the routes use.
+async fn serve(room: Arc<Room>, app: AppHandle) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = axum::Router::new().route(
+        "/ws",
+        axum::routing::get(move |ws: axum::extract::ws::WebSocketUpgrade| {
+            let (room, app) = (room.clone(), app.clone());
+            async move {
+                ws.on_upgrade(move |socket| async move {
+                    crate::crdt_engine::rooms::serve_convergent(
+                        socket,
+                        room,
+                        app,
+                        GRAPH.to_string(),
+                        RoomAccess::ReadWrite,
+                    )
+                    .await
+                })
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    format!("ws://{address}/ws")
+}
+
+async fn connect(url: &str) -> Socket {
+    tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect the websocket")
+        .0
+}
+
+/// The next y-sync Update the socket receives within `within` (other messages skipped).
+async fn next_update(socket: &mut Socket, within: Duration) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        let left = deadline - tokio::time::Instant::now();
+        match tokio::time::timeout(left, socket.next()).await {
+            Ok(Some(Ok(Ws::Binary(data)))) => {
+                if let Ok(Message::Sync(SyncMessage::Update(update))) = Message::decode_v1(&data) {
+                    return Some(update);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The close the socket receives within `within`: (code, reason).
+async fn next_close(socket: &mut Socket, within: Duration) -> Option<(u16, String)> {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        let left = deadline - tokio::time::Instant::now();
+        match tokio::time::timeout(left, socket.next()).await {
+            Ok(Some(Ok(Ws::Close(Some(frame))))) => {
+                return Some((u16::from(frame.code), frame.reason.to_string()))
+            }
+            Ok(Some(Ok(Ws::Close(None)))) | Ok(None) | Ok(Some(Err(_))) => {
+                return Some((0, String::new()))
+            }
+            Ok(Some(Ok(_))) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// The Y.Doc updates the sink holds for the room whose sidecar is `room` (profile-relative).
+fn journaled_updates(cloud: &Cloud, room: &str) -> Vec<Vec<u8>> {
+    cloud
+        .records()
+        .into_iter()
+        .filter_map(|(_, record)| match record {
+            Record::Ydoc { room: at, update } if at == room => Some(update.into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn relative(profile: &Path, path: &Path) -> String {
+    path.strip_prefix(profile)
+        .unwrap()
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+// ------------------------------------------------------------- MCP writes
+
+/// An MCP `write_document` through the real queue, executor, room and projection flush: the
+/// reply says `journaled` (checked), and only once every record the write produced is in the
+/// sink. Killed with no checkpoint ever taken, a fresh disk holds the document exactly as read.
+#[test]
+fn mcp_a_confirmed_write_is_journaled_and_survives_a_kill() {
+    let _serial = serial();
+    let cloud = Cloud::new("mcp");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    let reply = one
+        .write("d1", "# Kept\n\nA confirmed paragraph.")
+        .expect("the write");
+    assert_eq!(reply["durability"], json!("journaled"), "{reply}");
+    assert_eq!(reply["durabilityChecked"], json!(true));
+    // Confirmed means in the sink: the room's delta and the document record are there.
+    let room = relative(
+        &one.profile,
+        &crate::paths::document_ydoc_state_path(&one.graph_dir(), "d1"),
+    );
+    assert!(!journaled_updates(&cloud, &room).is_empty());
+    assert!(cloud.records().iter().any(|(_, record)| matches!(
+        record,
+        Record::File(crate::journal::record::FileOp::Put { path, .. })
+            if path.ends_with("documents/d1/document.json")
+    )));
+    let confirmed = one.read("d1");
+    assert!(confirmed.contains("A confirmed paragraph."), "{confirmed}");
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    assert!(
+        cloud.pointer_watermark().is_none(),
+        "no checkpoint was taken"
+    );
+    assert_eq!(
+        two.read("d1"),
+        confirmed,
+        "the fresh disk holds what was confirmed"
+    );
+    two.kill();
+}
+
+/// While the journal's sink is unreachable a write is never confirmed: its reply waits out the
+/// reply bound and is an error. Once the journal lags past its bound, a new write is refused
+/// before it has any effect. Killed during the outage, a fresh disk holds every write confirmed
+/// before it, and not the unconfirmed one.
+#[test]
+fn mcp_no_reply_while_the_sink_is_unreachable() {
+    let _serial = serial();
+    let cloud = Cloud::new("mcp-outage");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_millis(400)));
+    one.plane
+        .set_reply_timeouts(Duration::from_millis(700), Duration::from_millis(700));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Before the outage.")
+        .expect("the first write");
+    let confirmed = one.read("d1");
+
+    one.hop.set_unreachable(true);
+    let started = Instant::now();
+    let error = one
+        .write("d1", "During the outage.")
+        .expect_err("a write the sink never took is not confirmed");
+    assert!(
+        started.elapsed() >= Duration::from_millis(700),
+        "the reply waited out its bound ({:?})",
+        started.elapsed()
+    );
+    assert!(error.contains(NOT_STORED), "{error}");
+    assert!(one.plane.journal_handle().status().lagging);
+    let refused_at = Instant::now();
+    let refused = one
+        .write("d1", "Refused at the door.")
+        .expect_err("a lagging journal admits no write");
+    assert!(refused.contains(UNAVAILABLE), "{refused}");
+    assert!(refused_at.elapsed() < Duration::from_millis(500));
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let recovered = two.read("d1");
+    assert_eq!(recovered, confirmed);
+    assert!(!recovered.contains("During the outage."));
+    two.kill();
+}
+
+// ------------------------------------------------------------ live typing
+
+/// Typing over a real socket: another client sees a frame only once its record is in the sink
+/// (journal, release the room's lock, wait for the commit, then broadcast). Killed before any
+/// checkpoint and before the room's group commit could matter, a fresh disk holds the typing.
+#[test]
+fn socket_typing_is_broadcast_only_once_stored_and_survives_a_kill() {
+    let _serial = serial();
+    let cloud = Cloud::new("socket");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Typed into: ").expect("the seed write");
+    let room = one.room("d1");
+    let state_path = crate::paths::document_ydoc_state_path(&one.graph_dir(), "d1");
+    let room_rel = relative(&one.profile, &state_path);
+    let person = person_synced(&room);
+    let frame = person_types(&person, "keystrokes over a real socket");
+
+    block_on(async {
+        let url = serve(room.clone(), one.app.clone()).await;
+        let mut writer = connect(&url).await;
+        let mut watcher = connect(&url).await;
+        writer
+            .send(Ws::Binary(y_update(&frame).into()))
+            .await
+            .unwrap();
+        let seen = next_update(&mut watcher, Duration::from_secs(20))
+            .await
+            .expect("the other client sees the typing");
+        assert_eq!(seen, frame);
+        assert!(
+            journaled_updates(&cloud, &room_rel)
+                .iter()
+                .any(|update| update == &frame),
+            "the broadcast came after the frame's record was in the sink"
+        );
+    });
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let recovered = sidecar(&crate::paths::document_ydoc_state_path(
+        &two.graph_dir(),
+        "d1",
+    ))
+    .expect("the sidecar was replayed");
+    assert!(holds(&recovered, &frame), "the typing survived the kill");
+    assert!(doc_xml(&recovered).contains("keystrokes over a real socket"));
+    two.kill();
+}
+
+/// Typing during a sink outage: the frame is applied and journaled but not broadcast, and once
+/// the journal lags past its bound the room loop closes every socket with 4503. A new frame is
+/// refused before it has any effect. Nothing that was stored is lost; the frame that never
+/// reached the sink is not on the fresh disk, and the client's re-push on reconnect stores it.
+#[test]
+fn socket_typing_during_an_outage_closes_the_sockets() {
+    let _serial = serial();
+    let cloud = Cloud::new("socket-outage");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_millis(300)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Typed into: ").expect("the seed write");
+    let room = one.room("d1");
+    let person = person_synced(&room);
+    let stored = person_types(&person, "stored");
+
+    let unstored = block_on(async {
+        let url = serve(room.clone(), one.app.clone()).await;
+        let mut writer = connect(&url).await;
+        let mut watcher = connect(&url).await;
+        writer
+            .send(Ws::Binary(y_update(&stored).into()))
+            .await
+            .unwrap();
+        assert!(next_update(&mut watcher, Duration::from_secs(20))
+            .await
+            .is_some());
+
+        one.hop.set_unreachable(true);
+        let unstored = person_types(&person, " lost");
+        writer
+            .send(Ws::Binary(y_update(&unstored).into()))
+            .await
+            .unwrap();
+        let (code, reason) = next_close(&mut writer, Duration::from_secs(10))
+            .await
+            .expect("the writer's socket is closed");
+        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE, "{reason}");
+        let (code, _) = next_close(&mut watcher, Duration::from_secs(10))
+            .await
+            .expect("the watcher's socket is closed too");
+        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE);
+        // A reconnecting client is refused at its first frame while the journal still lags.
+        let mut late = connect(&url).await;
+        late.send(Ws::Binary(y_update(&person_types(&person, "!")).into()))
+            .await
+            .unwrap();
+        let (code, _) = next_close(&mut late, Duration::from_secs(10))
+            .await
+            .expect("the late socket is closed");
+        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE);
+        unstored
+    });
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let state_path = crate::paths::document_ydoc_state_path(&two.graph_dir(), "d1");
+    let recovered = sidecar(&state_path).expect("the sidecar was replayed");
+    assert!(holds(&recovered, &stored), "what was stored survived");
+    assert!(
+        !holds(&recovered, &unstored),
+        "what never reached the sink is not there"
+    );
+    // The client reconnects and re-sends its whole state (y-sync does); now it is stored.
+    let room = two.room("d1");
+    let full = person
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    block_on(async {
+        let url = serve(room.clone(), two.app.clone()).await;
+        let mut writer = connect(&url).await;
+        writer
+            .send(Ws::Binary(
+                Message::Sync(SyncMessage::SyncStep2(full.clone()))
+                    .encode_v1()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+    });
+    assert!(wait_until(Duration::from_secs(20), || block_on(
+        room.with_doc(|doc| holds(doc, &unstored))
+    )));
+    two.settle();
+    two.kill();
+    let three = Cell::boot(&cloud, 3, "three", journal_config(Duration::from_secs(30)));
+    let recovered = sidecar(&crate::paths::document_ydoc_state_path(
+        &three.graph_dir(),
+        "d1",
+    ))
+    .expect("the sidecar was replayed");
+    assert!(
+        holds(&recovered, &unstored),
+        "the re-pushed typing is stored now"
+    );
+    three.kill();
+}
+
+// ----------------------------------------------------------------- ledgers
+
+fn draft(tag: &str) -> garden_ledger::Draft {
+    garden_ledger::Draft {
+        witness: "https://example.org/witness".into(),
+        vocab: "notes".into(),
+        subjects: vec![garden_ledger::Subject {
+            subject: format!("https://example.org/s/{tag}"),
+            class: "https://example.org/C".into(),
+            parents: vec![],
+        }],
+        mode: garden_ledger::Mode::Assert,
+        payload: format!("{{\"tag\":\"{tag}\"}}").into_bytes(),
+        txn: None,
+        extra: Default::default(),
+    }
+}
+
+/// Ledger appends through the registry's ledger room, a checkpoint after the third, two more,
+/// a kill: the fresh disk hydrates three frames and replays the other two with `Ledger::apply`
+/// (each record carries its stream's previous tip, the overlap `apply` needs). The stream file
+/// and the writer id are byte for byte what the first process held, and the replayed ledger
+/// appends on as the same writer.
+#[test]
+fn ledger_frames_replay_across_a_checkpoint() {
+    let _serial = serial();
+    let cloud = Cloud::new("ledger");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    let ledger_dir = one.graph_dir().join("ledger").join("notes");
+    let registry = one.app.state::<RoomRegistry>();
+    let room = block_on(
+        registry.get_or_create_ledger(&format!("ledger:{GRAPH}:notes"), ledger_dir.clone()),
+    )
+    .expect("open the ledger room");
+    for tag in ["a", "b", "c"] {
+        block_on(room.append(draft(tag))).expect("append");
+    }
+    one.settle();
+    let (_, attempt) = one.checkpoint().expect("checkpoint");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    for tag in ["d", "e"] {
+        block_on(room.append(draft(tag))).expect("append");
+    }
+    one.settle();
+    let origin = std::fs::read_to_string(ledger_dir.join(garden_ledger::ORIGIN_FILE)).unwrap();
+    let stream = ledger_dir.join(format!("{}.log", origin.trim()));
+    let held = std::fs::read(&stream).unwrap();
+    drop(room);
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let ledger_dir = two.graph_dir().join("ledger").join("notes");
+    assert_eq!(
+        std::fs::read_to_string(ledger_dir.join(garden_ledger::ORIGIN_FILE)).unwrap(),
+        origin
+    );
+    assert_eq!(
+        std::fs::read(ledger_dir.join(format!("{}.log", origin.trim()))).unwrap(),
+        held,
+        "the stream is the five frames, byte for byte"
+    );
+    let registry = two.app.state::<RoomRegistry>();
+    let room =
+        block_on(registry.get_or_create_ledger(&format!("ledger:{GRAPH}:notes"), ledger_dir))
+            .expect("reopen the ledger room");
+    let appended = block_on(room.append(draft("f"))).expect("append after replay");
+    assert_eq!(appended.seq, 6, "the same writer, its next position");
+    drop(room);
+    two.kill();
+}
+
+// ------------------------------------------------------------------- files
+
+/// The storage helpers on a journaled profile: puts, appends (at their offsets), copies, links,
+/// removes and secrets replay to the same files on a fresh disk. A derived index is not
+/// journaled; a file written inside a RocksDB store stands in a barrier, and the reply after it
+/// waits for the checkpoint the barrier owes.
+#[test]
+fn files_helpers_replay_and_the_rules_for_what_is_left_out() {
+    let _serial = serial();
+    let cloud = Cloud::new("files");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    let g = one.graph_dir();
+    crate::storage::write_bytes(&g.join("notes/a.json"), b"{\"a\":1}").unwrap();
+    crate::storage::write_bytes(&g.join("notes/a.json"), b"{\"a\":2}").unwrap();
+    crate::storage::append_secret_line_unsynced(
+        &one.profile.join("worklog/hooks.jsonl"),
+        "{\"n\":1}",
+    )
+    .unwrap();
+    crate::storage::append_secret_line(&one.profile.join("worklog/hooks.jsonl"), "{\"n\":2}")
+        .unwrap();
+    crate::storage::copy_file_atomic(&g.join("notes/a.json"), &g.join("notes/copy.json")).unwrap();
+    crate::storage_file_ops::link_or_copy_deferred_dir_sync(
+        &g.join("notes/a.json"),
+        &g.join("notes/link.json"),
+    )
+    .unwrap();
+    crate::storage::write_bytes(&g.join("notes/gone.json"), b"x").unwrap();
+    assert!(crate::storage::remove_file_if_exists(&g.join("notes/gone.json")).unwrap());
+    crate::storage::write_bytes(&g.join("scratch/deep/b.json"), b"b").unwrap();
+    crate::storage::remove_dir_all(&g.join("scratch")).unwrap();
+    crate::storage_file_ops::write_secret_bytes(&g.join("keys/secret.key"), b"secret").unwrap();
+    one.settle();
+    assert!(one.plane.journal_handle().status().barrier.is_none());
+
+    // A write inside a store's directory (a closed one, which a checkpoint copies as files): a
+    // barrier, and the reply waits for the checkpoint it owes.
+    crate::storage::write_bytes(&g.join("side.oxigraph/EXTRA"), b"outside the WAL").unwrap();
+    assert!(one.plane.journal_handle().status().barrier.is_some());
+    one.settle();
+    assert!(
+        cloud.pointer_watermark().is_some(),
+        "the reply waited for a checkpoint"
+    );
+    assert!(wait_until(Duration::from_secs(20), || one
+        .plane
+        .journal_handle()
+        .status()
+        .barrier
+        .is_none()));
+
+    // After that checkpoint: an index is not journaled, a document is.
+    let index = g.join("indexes/semantic/blocks.json");
+    crate::storage::write_bytes(&index, b"{\"derived\":true}").unwrap();
+    crate::storage::write_bytes(&g.join("notes/after.json"), b"after").unwrap();
+    one.settle();
+    let expected: Vec<(String, Vec<u8>)> = [
+        "notes/a.json",
+        "notes/copy.json",
+        "notes/link.json",
+        "notes/after.json",
+        "keys/secret.key",
+    ]
+    .iter()
+    .map(|rel| (rel.to_string(), std::fs::read(g.join(rel)).unwrap()))
+    .collect();
+    let worklog = std::fs::read(one.profile.join("worklog/hooks.jsonl")).unwrap();
+    assert_eq!(worklog, b"{\"n\":1}\n{\"n\":2}\n");
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let g = two.graph_dir();
+    for (rel, bytes) in &expected {
+        assert_eq!(
+            std::fs::read(g.join(rel)).ok().as_ref(),
+            Some(bytes),
+            "{rel}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(two.profile.join("worklog/hooks.jsonl")).unwrap(),
+        worklog
+    );
+    assert!(!g.join("notes/gone.json").exists());
+    assert!(!g.join("scratch").exists());
+    assert!(
+        !g.join("indexes/semantic/blocks.json").exists(),
+        "a derived index is not journaled"
+    );
+    assert_eq!(
+        std::fs::read(g.join("side.oxigraph/EXTRA")).unwrap(),
+        b"outside the WAL",
+        "the checkpoint the barrier owed holds the store's file"
+    );
+    two.kill();
+}
+
+// --------------------------------------------------- the flush-failure hole
+
+/// A deferred frame is journaled while it is in memory only. The checkpoint's room flush fails
+/// (its sidecar cannot be written), the checkpoint fails, and the room is evicted with the frame
+/// in no file. The next checkpoint succeeds, but claims the journal only below the frame's
+/// record, so the sink keeps it, and a fresh disk replays the typing. Without the bound the
+/// checkpoint would have claimed (and the sink dropped) the record: its cut is past it.
+#[test]
+fn hole_a_failed_room_flush_never_lets_a_checkpoint_drop_the_typing() {
+    let _serial = serial();
+    let cloud = Cloud::new("hole");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Typed into: ").expect("the seed write");
+    let (_, attempt) = one.checkpoint().expect("a first checkpoint");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    let room = one.room("d1");
+    let person = person_synced(&room);
+    let frame = person_types(&person, "held in memory only");
+    assert!(block_on(room.apply_frame_in_memory_for_test(&frame)).expect("apply the frame"));
+    assert!(room.state_is_dirty_for_test());
+    one.settle();
+    let room_rel = relative(
+        &one.profile,
+        &crate::paths::document_ydoc_state_path(&one.graph_dir(), "d1"),
+    );
+    let frame_seq = JournalSeq(
+        cloud
+            .records()
+            .into_iter()
+            .find_map(|(seq, record)| match record {
+                Record::Ydoc { room, update } if room == room_rel.as_str() && *update == *frame => {
+                    Some(seq)
+                }
+                _ => None,
+            })
+            .expect("the frame's record is in the sink"),
+    );
+
+    // The disk refuses the sidecar's directory (the old sidecar stays, as a failing disk leaves
+    // it): the room's flush cannot write it.
+    let state_path = crate::paths::document_ydoc_state_path(&one.graph_dir(), "d1");
+    let state_dir = state_path.parent().unwrap().to_path_buf();
+    let permissions = |mode: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    permissions(0o500);
+    let failed = one.checkpoint();
+    permissions(0o755);
+    assert!(
+        failed.is_err(),
+        "the room flush failed, so did the checkpoint"
+    );
+    assert!(
+        room.is_evicted_for_test(),
+        "the room that could not be written was evicted"
+    );
+
+    let cut = one.plane.journal_handle().checkpoint_cut().unwrap();
+    assert!(
+        cut.sealed >= frame_seq,
+        "an unbounded checkpoint would claim the frame"
+    );
+    let (_, attempt) = one.checkpoint().expect("the next checkpoint");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    let watermark = cloud.pointer_watermark().expect("a journaled checkpoint");
+    assert!(
+        watermark < frame_seq.0,
+        "the checkpoint claims only below the lost frame ({watermark} < {})",
+        frame_seq.0
+    );
+    one.settle();
+    let (floor, _) = cloud.sink_floor_head();
+    assert!(
+        floor < frame_seq.0,
+        "the sink still holds the frame's record"
+    );
+    drop(room);
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let recovered = sidecar(&crate::paths::document_ydoc_state_path(
+        &two.graph_dir(),
+        "d1",
+    ))
+    .expect("the sidecar was replayed");
+    assert!(
+        holds(&recovered, &frame),
+        "the typing survived the failed flush"
+    );
+    two.kill();
+}
+
+// --------------------------------------------------------- no journaled plane
+
+/// With no journaled plane over a profile, every hook does nothing observable: no ticket, no
+/// admission refusal, no reply wait, the old verdict, a broadcast before the write returns, and
+/// nothing left behind for an eviction to report.
+#[test]
+fn no_plane_the_hooks_do_nothing_observable() {
+    let root = std::env::temp_dir().join(format!("garden-hooks-none-{}", uuid::Uuid::new_v4()));
+    let path = root.join("graphs/g/documents/d/document.json");
+    crate::storage::write_bytes(&path, b"{}").unwrap();
+    assert!(hooks::plane_for(&path).is_none());
+    for record in [
+        JournalRecord::FilePut {
+            path: &path,
+            bytes: b"{}",
+        },
+        JournalRecord::FileAppend {
+            path: &path,
+            offset: 0,
+            bytes: b"{}",
+        },
+        JournalRecord::FileRemove { path: &path },
+        JournalRecord::Ydoc {
+            room: &path,
+            update: b"\x00\x00",
+        },
+        JournalRecord::Ledger {
+            dir: &root,
+            vocab: "v",
+            origin: "cell-a",
+            change: super::LedgerChange::Applied { frames: b"" },
+        },
+    ] {
+        assert!(hooks::journal(record).is_none());
+    }
+    assert_eq!(hooks::admit_write(&path), Ok(()));
+    assert!(hooks::journal_status_watch(&path).is_none());
+    assert_eq!(block_on(hooks::reply_wait(&path)), None);
+    let epoch = crate::cell_durability::current_write_epoch();
+    assert_eq!(
+        block_on(hooks::reply_durability_awaited(true, epoch, &path)),
+        Ok(hooks::reply_durability(true, epoch))
+    );
+    assert_ne!(
+        hooks::reply_durability(true, epoch),
+        WriteDurability::Journaled
+    );
+
+    // A room write broadcasts before it returns, as it always did.
+    block_on(async {
+        use yrs::{Map, WriteTxn};
+        let state_path = root.join("ydoc/update-v1.bin");
+        let room = RoomRegistry::default()
+            .get_or_create("doc:none:d", state_path)
+            .await
+            .unwrap();
+        let mut rx = room.subscribe_updates_for_test();
+        room.update_doc_classified(|_doc, txn| {
+            txn.get_or_insert_map("metadata").insert(txn, "k", true);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(rx.try_recv().is_ok(), "broadcast before the write returned");
+        assert!(room
+            .apply_frame_in_memory_for_test(&{
+                let person = Doc::new();
+                person_types(&person, "x")
+            })
+            .await
+            .unwrap());
+        assert!(rx.try_recv().is_ok(), "a frame too");
+        assert_eq!(room.journaled_in_memory_for_test(), 0);
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}

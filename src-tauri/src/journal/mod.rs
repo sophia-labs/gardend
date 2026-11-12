@@ -738,6 +738,12 @@ impl Journal {
         JournalSeq(self.shared.durable_hint.load(Ordering::Acquire))
     }
 
+    /// The first ingest barrier no checkpoint covers yet: a checkpoint is owed, and every batch
+    /// after it is held until one commits.
+    pub(crate) fn pending_barrier(&self) -> Option<u64> {
+        self.shared.lock().barriers.front().copied()
+    }
+
     /// The last sequence issued. A reply that awaits `durable(last_issued())` after its
     /// write's records were appended covers them.
     pub(crate) fn last_issued(&self) -> JournalSeq {

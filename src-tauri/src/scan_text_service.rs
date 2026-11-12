@@ -107,7 +107,10 @@ fn write_layer(
     std::fs::write(&partial, bytes)
         .map_err(|error| format!("could not write the scan's words: {error}"))?;
     std::fs::rename(&partial, &path)
-        .map_err(|error| format!("could not keep the scan's words: {error}"))
+        .map_err(|error| format!("could not keep the scan's words: {error}"))?;
+    // Replaced whole outside the file helpers: journaled here (storage design section 5 row 8).
+    crate::storage_file_ops::journal_replaced_file(&path);
+    Ok(())
 }
 
 /// The document's workspace entry (title, and the source file a browser import points at).

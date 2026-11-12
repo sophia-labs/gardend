@@ -112,6 +112,8 @@
 // The desktop build compiles the seam but never selects a plane at boot.
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
+#[cfg(test)]
+mod engine_tests;
 pub(crate) mod hooks;
 pub(crate) mod joined;
 pub(crate) mod object;

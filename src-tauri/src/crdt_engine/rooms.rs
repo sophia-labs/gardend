@@ -4333,7 +4333,30 @@ impl crate::durable_plane::DirtyRooms for HostedRooms {
 }
 
 #[cfg(test)]
+impl RoomRegistry {
+    /// Every key the registry holds a room for.
+    pub(crate) fn room_keys_for_test(&self) -> Vec<String> {
+        self.rooms
+            .lock()
+            .map(|rooms| rooms.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
 impl Room {
+    pub(crate) fn is_evicted_for_test(&self) -> bool {
+        self.is_evicted()
+    }
+
+    /// How many journaled edits the room holds in memory only.
+    pub(crate) fn journaled_in_memory_for_test(&self) -> usize {
+        self.journaled_unpersisted
+            .lock()
+            .map(|pending| pending.len())
+            .unwrap_or_default()
+    }
+
     /// A websocket frame applied to the in-memory doc with its sidecar write
     /// deferred, as `apply_client_frame` applies one on a bound room, but with
     /// no group commit armed: the room stays dirty until something flushes it.

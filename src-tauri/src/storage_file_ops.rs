@@ -133,6 +133,13 @@ pub fn link_or_copy_deferred_dir_sync(source: &Path, target: &Path) -> AppResult
     }
 }
 
+/// A file under the profile was replaced whole outside these helpers (its writer built a temp
+/// file and renamed it into place itself): journal it as a put of what it now holds (storage
+/// design section 5 rows 7 and 8). Free without a journaled plane.
+pub(crate) fn journal_replaced_file(path: &Path) {
+    crate::durable_plane::hooks::journal(JournalRecord::FileCopy { source: path, path });
+}
+
 /// Order the directory's entries (new names, renames): a barrier on macOS, a full sync elsewhere.
 pub fn order_dir(path: &Path) -> AppResult<()> {
     sync_parent_dir_with(path, Durability::Ordered).map_err(AppError::from)

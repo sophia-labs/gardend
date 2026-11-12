@@ -178,6 +178,10 @@ fn journal_routed(record: JournalRecord<'_>) -> Option<JournalTicket> {
             Err(reason)
         }
     };
+    // A record the journal could not hold stood in a barrier: the checkpoint it owes runs now.
+    if plane.journal_handle().pending_barrier().is_some() {
+        request_checkpoint(&plane);
+    }
     Some(JournalTicket {
         journal: plane.journal_handle().clone(),
         seq,
@@ -258,28 +262,50 @@ pub(crate) async fn reply_wait(path: &Path) -> Option<Result<(), String>> {
 async fn wait_for_plane(plane: &JoinedPlane) -> Result<(), String> {
     let journal = plane.journal_handle().clone();
     let seq = journal.last_issued();
-    let strict = journal
-        .status()
-        .barrier
-        .is_some_and(|barrier| barrier <= seq.0);
-    let bound = if strict {
-        request_checkpoint(plane);
-        plane.strict_timeout()
-    } else {
-        plane.reply_timeout()
-    };
-    match tokio::time::timeout(bound, journal.durable(seq)).await {
-        Ok(DurableAck::Committed) | Ok(DurableAck::NoJournal) => Ok(()),
-        Ok(DurableAck::Failed(reason)) => Err(format!("{NOT_STORED}: {reason}")),
-        Err(_) => Err(format!(
-            "{NOT_STORED}: the change was not confirmed by storage within {} ms{}; it may \
-             still be stored, so read before retrying",
+    let started = tokio::time::Instant::now();
+    let mut strict = false;
+    let mut deadline = started + plane.reply_timeout();
+    let timed_out = |strict: bool, bound: Duration| {
+        format!(
+            "{NOT_STORED}: the change was not confirmed by storage within {} ms{}; it may still \
+             be stored, so read before retrying",
             bound.as_millis(),
             if strict {
-                " (it follows a bulk load, which a checkpoint must cover)"
+                " (it follows a write the journal could not hold, such as a bulk load, which a \
+                 checkpoint must cover)"
             } else {
                 ""
             }
+        )
+    };
+    // Strict: a barrier at or below the awaited sequence stands for a write with no record (a
+    // bulk load, an imported profile): only a checkpoint that covers it makes it durable. Each
+    // pending one is covered in turn; the checkpoint is requested here.
+    while let Some(barrier) = journal
+        .pending_barrier()
+        .filter(|barrier| *barrier <= seq.0)
+    {
+        if !strict {
+            strict = true;
+            deadline = started + plane.strict_timeout();
+        }
+        request_checkpoint(plane);
+        match tokio::time::timeout_at(deadline, journal.covered(JournalSeq(barrier))).await {
+            Ok(DurableAck::Committed) | Ok(DurableAck::NoJournal) => {}
+            Ok(DurableAck::Failed(reason)) => return Err(format!("{NOT_STORED}: {reason}")),
+            Err(_) => return Err(timed_out(true, plane.strict_timeout())),
+        }
+    }
+    match tokio::time::timeout_at(deadline, journal.durable(seq)).await {
+        Ok(DurableAck::Committed) | Ok(DurableAck::NoJournal) => Ok(()),
+        Ok(DurableAck::Failed(reason)) => Err(format!("{NOT_STORED}: {reason}")),
+        Err(_) => Err(timed_out(
+            strict,
+            if strict {
+                plane.strict_timeout()
+            } else {
+                plane.reply_timeout()
+            },
         )),
     }
 }
@@ -364,10 +390,12 @@ pub(crate) fn request_checkpoint(plane: &JoinedPlane) {
     if !plane.claim_checkpoint_request() {
         return;
     }
+    let releaser = plane.clone();
     let plane = plane.clone();
     let spawned = std::thread::Builder::new()
         .name("journal-checkpoint".to_string())
         .spawn(move || {
+            let mut succeeded = false;
             for _ in 0..3 {
                 let Some(profile) = plane.profile_dir() else {
                     break;
@@ -379,20 +407,23 @@ pub(crate) fn request_checkpoint(plane: &JoinedPlane) {
                 );
                 if let Err(error) = result {
                     log::warn!("journal: the checkpoint a barrier owes failed: {error}");
+                    succeeded = false;
                     break;
                 }
-                let status = plane.journal_handle().status();
-                if status.failure.is_some()
-                    || status
-                        .barrier
-                        .is_none_or(|barrier| barrier <= status.checkpointed)
-                {
+                succeeded = true;
+                if plane.journal_handle().pending_barrier().is_none() {
                     break;
                 }
             }
             plane.release_checkpoint_request();
+            // A barrier raised while this thread was finishing found the request taken: run
+            // again for it (not after a failure, which would only spin).
+            if succeeded && plane.journal_handle().pending_barrier().is_some() {
+                request_checkpoint(&plane);
+            }
         });
     if let Err(error) = spawned {
+        releaser.release_checkpoint_request();
         log::error!("journal: start the checkpoint a barrier owes: {error}");
     }
 }

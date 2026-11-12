@@ -380,15 +380,21 @@ fn replay_refuses_a_checkpoint_older_than_the_truncation() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A kind with no applier stops replay. That is the store kind until the patched store lands
+/// (the ledger kind had none either until the write-path lane gave the profile its ledger
+/// applier; a ledger record whose frames do not decode now stops replay in that applier).
 #[test]
 fn replay_without_an_applier_for_a_kind_stops() {
     let dir = temp_dir("replay-applier");
     let sink = open_sink(&dir);
     let fence = Fence::new(0, "holder");
-    let frames = vec![1u8; 8];
+    let bytes = vec![1u8; 8];
     sink.append(
         &fence,
-        &hand_batch(1, &[Record::ledger("graphs/g/ledger/v", "cell-a", &frames)]),
+        &hand_batch(
+            1,
+            &[Record::store_batch("graphs/g/store.oxigraph", 1, 0, &bytes)],
+        ),
     )
     .unwrap();
     let root = temp_dir("replay-applier-root");
@@ -396,7 +402,25 @@ fn replay_without_an_applier_for_a_kind_stops() {
         replay(&*sink, JournalSeq(0), &Appliers::for_profile(&root), PAGE),
         Err(ReplayError::NoApplier { seq: 1, .. })
     ));
+    let ledger_dir = temp_dir("replay-applier-ledger");
+    let ledger_sink = open_sink(&ledger_dir);
+    ledger_sink
+        .append(
+            &fence,
+            &hand_batch(1, &[Record::ledger("graphs/g/ledger/v", "cell-a", &bytes)]),
+        )
+        .unwrap();
+    assert!(matches!(
+        replay(
+            &*ledger_sink,
+            JournalSeq(0),
+            &Appliers::for_profile(&root),
+            PAGE
+        ),
+        Err(ReplayError::Apply { seq: 1, .. })
+    ));
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&ledger_dir);
     let _ = fs::remove_dir_all(&root);
 }
 
