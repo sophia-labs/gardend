@@ -1644,3 +1644,39 @@ fn z7_enforce_missing_epoch_refuses_boot() {
     assert_eq!(status.code(), Some(4));
     assert_eq!(fs::read_dir(durable).unwrap().count(), 0);
 }
+
+/// `GARDEN_STORAGE=object` names the cloud-4 object plane, which this gardend
+/// does not have: a real gardend refuses to boot, says why, and writes nothing
+/// to the durable dir or the profile (cloud-4 storage design, section 5).
+#[test]
+fn object_storage_plane_refuses_boot_as_not_built() {
+    let _guard = process_test_lock();
+    let root = ScratchDir::new("plane-object");
+    let profile = root.child("profile");
+    let durable = root.child("durable");
+    process::prime_graph(&profile, "plane");
+    let primed = fs::read_dir(&profile).unwrap().count();
+    let (mut child, log_dir) = spawn(
+        &root,
+        "object",
+        profile.clone(),
+        durable.clone(),
+        "plane",
+        [
+            ("GARDEN_STORAGE".into(), "object".into()),
+            ("RUST_LOG".into(), "info".into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(30))
+        .expect("an unbuilt plane should refuse to boot");
+    assert_eq!(status.code(), Some(2));
+    let stderr = process::read_log(&log_dir, "object", "stderr");
+    assert!(
+        stderr.contains("GARDEN_STORAGE=object") && stderr.contains("not built"),
+        "expected the not-built refusal, got:\n{stderr}"
+    );
+    assert_eq!(fs::read_dir(&durable).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&profile).unwrap().count(), primed);
+}

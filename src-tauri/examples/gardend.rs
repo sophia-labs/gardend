@@ -15,6 +15,10 @@
 //! Environment:
 //!   GARDEN_PROFILE_DIR        profile directory (required in containers)
 //!   GARDEN_DURABLE_DIR        durable NFS/EFS snapshot dir (enables hydrate/flush)
+//!   GARDEN_STORAGE            durable plane; unset = chosen by GARDEN_DURABLE_DIR.
+//!                             `object` names the cloud-4 object plane, which is
+//!                             not built: the cell refuses to boot (see
+//!                             docs/durable-plane.md)
 //!   GARDEN_FLUSH_INTERVAL_SECONDS  dirty-driven flush max-RPO ceiling (default 30)
 //!   GARDEN_FLUSH_DEBOUNCE_SECONDS  dirty-driven flush debounce window (default 5)
 //!   GARDEN_FLUSH_CAUSALITY_TRACE  bounded causal/subphase JSON on stderr (default off)
@@ -273,6 +277,25 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         );
     }
 
+    // The durable plane, selected once, after the registry boundary and
+    // before any storage effect. `GARDEN_STORAGE` unset keeps the selection
+    // gardend always made from `GARDEN_DURABLE_DIR`.
+    let plane =
+        match garden_lib::headless::durability::select_plane_from_env(durable_dir.as_deref()) {
+            Ok(plane) => plane,
+            Err(error) => {
+                log::error!("durable plane selection failed: {error}");
+                testify_startup_failure(
+                    &testimony,
+                    BootFailureStage::Setup,
+                    ErrorCode::CoreSetupFailed,
+                    boot_started.elapsed(),
+                    2,
+                );
+            }
+        };
+    log::info!("durable plane: {}", plane.kind().name());
+
     log::info!(
         "gardend starting (profile dir: {}, durable dir: {})",
         profile_dir
@@ -346,6 +369,7 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         boot_started,
         profile_dir.as_deref(),
         durable_dir.as_deref(),
+        &plane,
     ));
     let hydrate_duration = hydrate_started.elapsed();
     if hydrate.mode == HydrateMode::Restored {
@@ -666,6 +690,7 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     // No GUI event loop in headless mode — park the main thread while the
     // tokio runtime (loopback server, scheduler, queue) does the work.
     let lifecycle_testimony = testimony.clone();
+    let shutdown_plane = plane.clone();
     let shutdown_result: Result<(), String> = garden_lib::headless::async_runtime::block_on(
         async move {
             let idle_ttl = configured_idle_ttl();
@@ -1079,9 +1104,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             let mut final_flush_completed = flush_is_safe;
             let final_result = if flush_is_safe {
                 let final_started = Instant::now();
-                let result =
-                    run_flush_blocking(&profile_dir, &durable_dir, FlushTrigger::FinalShutdown)
-                        .await;
+                // The plane's stop sequence: seal and ship its journal (a
+                // no-op on the snapshot plane), then the forced final flush,
+                // `FlushTrigger::FinalShutdown`, exactly as before.
+                let result = run_final_checkpoint_blocking(&shutdown_plane, &profile_dir).await;
                 if matches!(
                     result,
                     Ok((
@@ -1435,31 +1461,33 @@ fn lease_repair_env_from_process() -> (Option<u64>, Option<u64>) {
 /// for-byte the same logic this module ran before U8-10 existed, now shared
 /// by [`boot_lease_dance_and_hydrate`]'s early-return arms as well as its
 /// post-repair tail.
+///
+/// It runs through the selected plane: hydrate, then replay (a no-op on the
+/// snapshot plane), so `boot_write_epoch` is read after both. With no plane,
+/// or no profile dir, nothing is hydrated (`Fresh`), as before.
 #[cfg(not(feature = "desktop"))]
 fn run_hydrate_or_exit(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     boot_started: std::time::Instant,
     profile_dir: Option<&std::path::Path>,
-    durable_dir: Option<&std::path::Path>,
+    plane: &garden_lib::headless::durability::PlaneSelection,
 ) -> garden_lib::headless::durability::HydrateOutcome {
     use garden_lib::headless::testimony::{BootFailureStage, ErrorCode};
-    match (profile_dir, durable_dir) {
-        (Some(profile), Some(durable)) => {
-            match garden_lib::headless::durability::hydrate_detailed(profile, durable) {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    log::error!("durable hydrate failed: {error}");
-                    testify_startup_failure(
-                        testimony,
-                        BootFailureStage::Hydrate,
-                        ErrorCode::DurableHydrateFailed,
-                        boot_started.elapsed(),
-                        3,
-                    );
-                }
+    match profile_dir {
+        Some(profile) => match plane.hydrate_and_replay(profile) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                log::error!("durable hydrate failed: {error}");
+                testify_startup_failure(
+                    testimony,
+                    BootFailureStage::Hydrate,
+                    ErrorCode::DurableHydrateFailed,
+                    boot_started.elapsed(),
+                    3,
+                );
             }
-        }
-        _ => garden_lib::headless::durability::HydrateOutcome {
+        },
+        None => garden_lib::headless::durability::HydrateOutcome {
             mode: garden_lib::headless::durability::HydrateMode::Fresh,
             snapshot_id: None,
             hydrated_bytes: None,
@@ -1493,6 +1521,7 @@ async fn boot_lease_dance_and_hydrate(
     boot_started: std::time::Instant,
     profile_dir: Option<&std::path::Path>,
     durable_dir: Option<&std::path::Path>,
+    plane: &garden_lib::headless::durability::PlaneSelection,
 ) -> garden_lib::headless::durability::HydrateOutcome {
     use garden_lib::headless::lease::{self, InitOutcome, LeaseMode, PublishPhase};
     use garden_lib::headless::testimony::{BootFailureStage, ErrorCode};
@@ -1513,7 +1542,7 @@ async fn boot_lease_dance_and_hydrate(
 
     let (mode, first_renew) = match init_outcome {
         InitOutcome::Desktop | InitOutcome::LegacyUnfenced => {
-            return run_hydrate_or_exit(testimony, boot_started, profile_dir, durable_dir);
+            return run_hydrate_or_exit(testimony, boot_started, profile_dir, plane);
         }
         InitOutcome::Lease { mode, first_renew } => (mode, first_renew),
     };
@@ -1607,7 +1636,7 @@ async fn boot_lease_dance_and_hydrate(
         // Unreachable: `cell_lease::decide_boot` only returns `Lease` when
         // GARDEN_DURABLE_DIR is set. Kept so this function can never
         // silently mis-hydrate if that invariant is ever violated elsewhere.
-        return run_hydrate_or_exit(testimony, boot_started, profile_dir, durable_dir);
+        return run_hydrate_or_exit(testimony, boot_started, profile_dir, plane);
     };
 
     let (last_snap, pending_snap) = lease_repair_env_from_process();
@@ -1705,7 +1734,7 @@ async fn boot_lease_dance_and_hydrate(
         }
     }
 
-    run_hydrate_or_exit(testimony, boot_started, profile_dir, durable_dir)
+    run_hydrate_or_exit(testimony, boot_started, profile_dir, plane)
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -1820,7 +1849,50 @@ async fn run_flush_blocking(
     })
     .await
     .map_err(|error| format!("durable flush task panicked: {error}"))?;
-    match &result {
+    log_forced_flush_result(&result);
+    result
+}
+
+/// The final checkpoint at stop, through the selected plane (cloud-4 storage
+/// design section 4.3): the plane seals and ships its journal, then runs the
+/// forced flush with `FlushTrigger::FinalShutdown`. On the snapshot plane this
+/// is exactly [`run_flush_blocking`] with that trigger.
+#[cfg(not(feature = "desktop"))]
+async fn run_final_checkpoint_blocking(
+    plane: &garden_lib::headless::durability::PlaneSelection,
+    profile_dir: &std::path::Path,
+) -> Result<
+    (
+        garden_lib::headless::durability::FlushOutcome,
+        garden_lib::headless::durability::FlushAttemptOutcome,
+    ),
+    String,
+> {
+    let plane = plane.clone();
+    let profile_dir = profile_dir.to_path_buf();
+    let result = garden_lib::headless::async_runtime::spawn_blocking(move || {
+        plane.final_checkpoint(
+            &profile_dir,
+            garden_lib::headless::durability::FlushTrigger::FinalShutdown,
+        )
+    })
+    .await
+    .map_err(|error| format!("durable flush task panicked: {error}"))?;
+    log_forced_flush_result(&result);
+    result
+}
+
+#[cfg(not(feature = "desktop"))]
+fn log_forced_flush_result(
+    result: &Result<
+        (
+            garden_lib::headless::durability::FlushOutcome,
+            garden_lib::headless::durability::FlushAttemptOutcome,
+        ),
+        String,
+    >,
+) {
+    match result {
         Ok((outcome, _)) if outcome.published => log::info!(
             "durable flush published snap-{:06}: {} copied, {} linked, {} stores, {} bytes",
             outcome.sequence,
@@ -1835,7 +1907,6 @@ async fn run_flush_blocking(
         Ok(_) => log::debug!("durable flush no-op (nothing changed)"),
         Err(_) => {}
     }
-    result
 }
 
 /// Like [`run_flush_blocking`], but for the dirty-driven periodic scheduler:
