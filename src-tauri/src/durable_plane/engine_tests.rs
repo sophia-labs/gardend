@@ -1052,3 +1052,362 @@ fn no_plane_the_hooks_do_nothing_observable() {
     });
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ------------------------------------------------- lean: classes and derived state
+
+/// Every regular file under `root` as (profile-relative path, bytes).
+fn profile_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => walk(root, &path, out),
+                Ok(kind) if kind.is_file() => {
+                    out.insert(
+                        relative(root, &path),
+                        std::fs::read(&path).unwrap_or_default(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// What a person can observe of the graph: each document as markdown and as blocks, the
+/// document list, and the RDF the document projection owns.
+fn observed(cell: &Cell, documents: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for document_id in documents {
+        out.push((format!("markdown {document_id}"), cell.read(document_id)));
+        let blocks = block_on(crate::document_mcp_blocks::mcp_local_read_blocks(
+            cell.app.clone(),
+            &json!({"graphId": GRAPH, "documentId": document_id, "limit": 5000}),
+        ))
+        .expect("read blocks");
+        out.push((format!("blocks {document_id}"), blocks.to_string()));
+    }
+    let mut listed = crate::document_mcp_service::mcp_local_list_documents(
+        cell.app.clone(),
+        &json!({"graphId": GRAPH}),
+    )
+    .expect("list documents");
+    // When the listing was produced is not graph state.
+    if let Some(object) = listed.as_object_mut() {
+        object.remove("generatedAt");
+    }
+    out.push(("list".to_string(), listed.to_string()));
+    let rdf = block_on(crate::rdf_service::mcp_local_sparql_query(
+        cell.app.clone(),
+        &json!({"graphId": GRAPH, "query":
+            "SELECT ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } \
+             FILTER(STRSTARTS(STR(?s), \"urn:mnemosyne:local:document:\")) }"}),
+    ))
+    .expect("query the document projection's RDF");
+    let mut rows: Vec<String> = rdf
+        .pointer("/results/bindings")
+        .or_else(|| rdf.get("rows"))
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().map(Value::to_string).collect())
+        .unwrap_or_default();
+    rows.sort();
+    assert!(!rows.is_empty(), "the document projection owns RDF: {rdf}");
+    out.push(("rdf".to_string(), rows.join("\n")));
+    out
+}
+
+/// `observed` with every disk's profile path written `<profile>`: a record keeps the absolute
+/// path it was written under, and a cold record's Y.Doc path is derived from where the profile
+/// is now, so the same graph on a disk at another path differs only there.
+fn without_profile_paths(
+    observed: Vec<(String, String)>,
+    profiles: &[&Path],
+) -> Vec<(String, String)> {
+    observed
+        .into_iter()
+        .map(|(what, mut seen)| {
+            for profile in profiles {
+                seen = seen.replace(&profile.display().to_string(), "<profile>");
+            }
+            (what, seen)
+        })
+        .collect()
+}
+
+/// A Y.Doc sidecar as a person sees it: its state vector and its projection (body, blocks and
+/// TipTap JSON, object keys sorted: two encodings of one state need not be the same bytes, and
+/// yrs iterates an element's attributes in an order two decodes need not share).
+fn sidecar_state(bytes: &[u8]) -> (Vec<u8>, String) {
+    fn sorted(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                Value::Object(
+                    keys.into_iter()
+                        .map(|key| (key.clone(), sorted(&map[key])))
+                        .collect(),
+                )
+            }
+            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    let doc = Doc::new();
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(bytes).expect("the sidecar decodes"))
+        .expect("the sidecar applies");
+    let vector = doc.transact().state_vector().encode_v1();
+    let projection = crate::crdt_engine::projection::materialize_ydoc(&doc, "d");
+    let content = json!([
+        projection.body,
+        sorted(&projection.blocks_json),
+        sorted(&projection.tiptap_json)
+    ]);
+    (vector, content.to_string())
+}
+
+/// Write kinds through the real engine (create, write, an edit, a second document, a memory),
+/// then "kill, empty disk, replay" against the same writes with no kill:
+///
+/// * every file the journal holds as authority is equal (Y.Doc sidecars as states; every other
+///   file byte for byte, document records included, which the journal carries without their
+///   projected fields), and every derived side file replay rebuilt is equal byte for byte;
+/// * what a person reads is equal (markdown, blocks, the list, the document projection's RDF);
+/// * no derived, process-local or secret file is in the journal, and each room projection's
+///   record travels stripped;
+/// * every file of the profile is classified (`durable_plane::classes`): a new writer that adds
+///   a file no rule names fails here.
+#[test]
+fn lean_replay_rebuilds_derived_state_equal_to_no_kill() {
+    let _serial = serial();
+    let cloud = Cloud::new("lean");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    let reply = one
+        .write("d1", "# Alpha\n\nfirst paragraph\n\nsecond paragraph")
+        .expect("write d1");
+    let block = reply["block_ids"][1]
+        .as_str()
+        .or_else(|| reply["blockIds"][1].as_str())
+        .expect("a block id")
+        .to_string();
+    block_on(
+        crate::mcp_block_mutation_service::mcp_local_edit_block_text(
+            one.app.clone(),
+            &json!({"graphId": GRAPH, "documentId": "d1", "blockId": block.clone(),
+                "operations": [{"type": "insert", "offset": 5, "text": " EDITED"}]}),
+        ),
+    )
+    .expect("edit a block");
+    one.create_document("d2");
+    one.write("d2", "beta body\n\nwith two blocks")
+        .expect("write d2");
+    block_on(crate::geist_memory_service::mcp_local_remember(
+        one.app.clone(),
+        &json!({"graphId": GRAPH, "content": "a lean fact", "scope": "graph",
+                "documentId": "d1", "blockIds": [block]}),
+    ))
+    .expect("remember");
+    // A process-local file and a secret, written through the same helpers their writers use.
+    crate::storage::write_secret_json(
+        &one.profile.join("loopback.json"),
+        &json!({"token": "lean-master-token-0d5c", "pid": 1}),
+    )
+    .unwrap();
+    crate::storage::append_secret_line(&one.profile.join("loopback-audit.jsonl"), "{\"e\":1}")
+        .unwrap();
+    crate::storage::write_secret_json(
+        &one.profile.join("provider-keys.json"),
+        &json!({"keys": {"openrouter": "lean-secret-key-77aa"}}),
+    )
+    .unwrap();
+    one.settle();
+    let before_reads = profile_files(&one.profile);
+
+    // Every file is classified.
+    let unknown: Vec<&String> = before_reads
+        .keys()
+        .filter(|rel| super::classes::classify(rel).is_none())
+        .collect();
+    assert!(unknown.is_empty(), "files no rule names: {unknown:?}");
+
+    // What the journal holds.
+    let records = cloud.records();
+    let mut stripped = 0;
+    for (_, record) in &records {
+        let Record::File(op) = record else { continue };
+        let path = op.path();
+        assert!(
+            super::classes::journaled(path),
+            "{path} is journaled but is {:?}",
+            super::classes::classify(path)
+        );
+        if path.ends_with("/document.json") {
+            if let crate::journal::record::FileOp::Put { bytes, .. } = op {
+                let record: Value = serde_json::from_slice(bytes).expect("a record");
+                if record.get("journalDerive").is_some() {
+                    stripped += 1;
+                    for field in ["body", "tiptapXml", "tiptapJson", "tree", "blocks"] {
+                        assert!(record.get(field).is_none(), "{field} travelled");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        stripped >= 3,
+        "room projections' records travel stripped ({stripped})"
+    );
+    let sink_bytes: Vec<u8> = cloud
+        .sink
+        .read_after(JournalSeq(0), usize::MAX / 2)
+        .expect("read the sink")
+        .batches
+        .into_iter()
+        .flat_map(|batch| batch.bytes)
+        .collect();
+    for secret in ["lean-master-token-0d5c", "lean-secret-key-77aa"] {
+        assert!(
+            !sink_bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes()),
+            "{secret} reached the journal"
+        );
+    }
+
+    let observed_one = observed(&one, &["d1", "d2"]);
+    let profile_one = one.profile.clone();
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let replayed = profile_files(&two.profile);
+    let graph_prefix = format!("graphs/{GRAPH}/");
+    let mut compared = 0;
+    for (rel, bytes) in &before_reads {
+        let class = super::classes::classify(rel);
+        let skip = !rel.starts_with(&graph_prefix)
+            || rel.contains(".oxigraph/")
+            || rel.contains("/indexes/")
+            || rel.ends_with("tail-commit.json")
+            || rel.ends_with("projection-stamp.json");
+        if skip || class == Some(super::classes::PathClass::ProcessLocal) {
+            continue;
+        }
+        let got = replayed
+            .get(rel)
+            .unwrap_or_else(|| panic!("{rel} is missing after the replay"));
+        if rel.ends_with("update-v1.bin") {
+            assert_eq!(sidecar_state(got), sidecar_state(bytes), "{rel}");
+        } else if rel.ends_with("/document.json") || rel.ends_with("/tiptap.json") {
+            // Equal as JSON: a TipTap node's attributes come out in the order yrs iterates
+            // them, which two decodes of one Y.Doc state need not share (journal::derive).
+            let parse = |raw: &[u8]| serde_json::from_slice::<Value>(raw).expect("json");
+            assert_eq!(parse(got), parse(bytes), "{rel}");
+            if rel.ends_with("/document.json") {
+                // Everything but the projected fields is byte for byte what was written.
+                let authority = |raw: &[u8]| {
+                    let mut record = parse(raw);
+                    for field in ["body", "tiptapXml", "tiptapJson", "tree", "blocks"] {
+                        record.as_object_mut().expect("a record").remove(field);
+                    }
+                    serde_json::to_string(&record).expect("serialize")
+                };
+                assert_eq!(authority(got), authority(bytes), "{rel}");
+            }
+        } else {
+            assert_eq!(
+                String::from_utf8_lossy(got),
+                String::from_utf8_lossy(bytes),
+                "{rel}"
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared >= 20, "compared {compared} files");
+    for rel in [
+        "loopback.json",
+        "loopback-audit.jsonl",
+        "provider-keys.json",
+    ] {
+        assert!(!replayed.contains_key(rel), "{rel} came back");
+    }
+    // The tail markers vouched for RDF this replay did not rebuild: gone, so the next
+    // projection repairs it.
+    assert!(!replayed
+        .keys()
+        .any(|rel| rel.ends_with("tail-commit.json") || rel.ends_with("projection-stamp.json")));
+    let profiles = [profile_one.as_path(), two.profile.as_path()];
+    assert_eq!(
+        without_profile_paths(observed(&two, &["d1", "d2"]), &profiles),
+        without_profile_paths(observed_one, &profiles)
+    );
+    two.kill();
+}
+
+/// An object boot with no checkpoint and an empty journal comes up with the graph the cell was
+/// started for; a boot that finds a journal does not create it again.
+#[test]
+fn lean_a_pristine_object_boot_creates_the_cell_graph() {
+    let _serial = serial();
+    let cloud = Cloud::new("pristine");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    let selection = PlaneSelection::Object(one.plane.clone());
+    assert_eq!(selection.pristine_cell_graph().as_deref(), Some(GRAPH));
+    let created = crate::headless::create_pristine_cell_graph(&selection, &one.app)
+        .expect("create the cell graph");
+    assert_eq!(created.as_deref(), Some(GRAPH));
+    assert!(one.graph_dir().join("graph.json").is_file());
+    one.create_document("d1");
+    one.write("d1", "after the pristine boot").expect("write");
+    one.settle();
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let selection = PlaneSelection::Object(two.plane.clone());
+    assert_eq!(selection.pristine_cell_graph(), None);
+    assert_eq!(
+        crate::headless::create_pristine_cell_graph(&selection, &two.app).unwrap(),
+        None
+    );
+    assert!(
+        two.graph_dir().join("graph.json").is_file(),
+        "the replayed graph"
+    );
+    assert!(two.read("d1").contains("after the pristine boot"));
+    // The graph's publication was journaled at its final path, not its staging path.
+    assert!(!cloud.records().iter().any(|(_, record)| matches!(
+        record,
+        Record::File(op) if op.path().starts_with(".graph-staging")
+    )));
+    two.kill();
+}
+
+/// A successor's epoch fences the running cell: its next write fails, and the plane reports
+/// the journal stopped *fenced*, which gardend turns into exit code 4.
+#[test]
+fn lean_a_fenced_cell_learns_it_must_exit() {
+    let _serial = serial();
+    let cloud = Cloud::new("fenced-exit");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.settle();
+    let selection = PlaneSelection::Object(one.plane.clone());
+    cloud.sink.claim_epoch(2).expect("a successor's epoch");
+    let refused = one.write("d1", "written after the takeover");
+    assert!(refused.is_err(), "{refused:?}");
+    let stop = block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), selection.journal_stopped())
+            .await
+            .expect("the journal stopped")
+    });
+    assert!(stop.fenced, "{stop:?}");
+    one.kill();
+}

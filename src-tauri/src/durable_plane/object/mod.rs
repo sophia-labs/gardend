@@ -917,9 +917,15 @@ fn verify_complete(
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
         let skipped = if is_dir {
-            name == "models" || crate::cell_durability::dir_is_effectively_empty(&entry.path())
+            name == "models"
+                || crate::cell_durability::dir_is_effectively_empty_where(
+                    profile_dir,
+                    &entry.path(),
+                    &crate::durable_plane::classes::in_object_checkpoint,
+                )
         } else {
             crate::cell_durability::is_ephemeral_profile_file(&name)
+                || !crate::durable_plane::classes::in_object_checkpoint(&name)
         };
         if !skipped && !present.contains(&name) {
             missing.push(name);

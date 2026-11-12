@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use super::chunk::{encode_object, ChunkMode, Chunker};
-use super::layout::{compressible, file_class, is_cache, Layout, Method};
+use super::layout::{compressible, file_class, Layout, Method};
 use super::manifest::{
     blob_key, empty_hash, hash_hex, pack_key, ChunkRef, FileClass, FileEntry, Location, Manifest,
     PackRecord, PackSlice,
@@ -278,7 +278,9 @@ fn walk_staging(root: &Path, dir: &Path, out: &mut Vec<Staged>) -> Result<(), St
                 path.strip_prefix(root)
                     .map_err(|_| format!("{} escapes staging", path.display()))?,
             )?;
-            if !is_cache(&rel) {
+            // Process-local files and local secrets never go into an object checkpoint
+            // (`durable_plane::classes`); the capture already leaves process-local ones out.
+            if crate::durable_plane::classes::in_object_checkpoint(&rel) {
                 out.push(Staged { rel, abs: path });
             }
         }

@@ -1939,3 +1939,74 @@ mod route {
         }
     }
 }
+
+/// Process-local files (the loopback manifest with the master token minted for its process,
+/// the audit log, a service's supervisor record) and local secrets never reach an object
+/// checkpoint; a checkpoint written before the classification existed that holds them is
+/// hydrated without them, so a fresh process writes its own.
+#[test]
+fn classes_process_local_files_and_secrets_stay_off_the_object_store() {
+    let _serial = serial();
+    let root = Root::new("classes");
+    let profile = root.join("profile");
+    seed_profile(&profile);
+    let token = "token-minted-for-one-process-6f1e";
+    write(
+        &profile.join("loopback.json"),
+        format!("{{\"token\":\"{token}\",\"pid\":1}}").as_bytes(),
+    );
+    write(&profile.join("loopback-audit.jsonl"), b"{\"event\":1}\n");
+    write(
+        &profile.join("services/chat.supervisor.json"),
+        b"{\"pid\":7}",
+    );
+    write(
+        &profile.join("provider-keys.json"),
+        b"{\"keys\":{\"x\":\"sk-1\"}}",
+    );
+    write(&profile.join("services.env"), b"OPENROUTER_API_KEY=sk-2\n");
+
+    let writer = plane(&root, 7);
+    writer.hydrate(&profile).expect("first boot");
+    let (_, attempt) = checkpoint(&writer, &profile).expect("checkpoint");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    let manifest = committed_manifest(&root);
+    for rel in [
+        "loopback.json",
+        "loopback-audit.jsonl",
+        "services/chat.supervisor.json",
+        "provider-keys.json",
+        "services.env",
+    ] {
+        assert!(
+            manifest.entry(rel).is_none(),
+            "{rel} reached the checkpoint"
+        );
+    }
+    assert!(manifest
+        .entry("graphs/g1/documents/doc-1/document.json")
+        .is_some());
+
+    // An older checkpoint that holds a process-local file and a secret: a manifest naming the
+    // bytes of a real pack member under those names.
+    let mut legacy = manifest.clone();
+    let donor = legacy
+        .entry("graphs/g1/documents/doc-1/document.json")
+        .expect("a pack member")
+        .clone();
+    for rel in ["loopback.json", "provider-keys.json"] {
+        let mut entry = donor.clone();
+        entry.path = rel.to_string();
+        legacy.files.push(entry);
+    }
+    legacy.files.sort_by(|a, b| a.path.cmp(&b.path));
+    let hydrated = root.join("hydrated");
+    super::hydrate::write_tree(&dir_store(&root), &legacy, &hydrated, |_| true)
+        .expect("hydrate the older checkpoint");
+    assert!(!hydrated.join("loopback.json").exists());
+    assert!(!hydrated.join("provider-keys.json").exists());
+    assert_eq!(
+        fs::read(hydrated.join("graphs/g1/documents/doc-1/document.json")).unwrap(),
+        b"{\"doc\":1}"
+    );
+}

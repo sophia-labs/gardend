@@ -188,6 +188,112 @@ fn journal_routed(record: JournalRecord<'_>) -> Option<JournalTicket> {
     })
 }
 
+// ------------------------------------------------- derived document records
+
+thread_local! {
+    /// Document records (`documents/{d}/document.json`) a room projection is writing on this
+    /// thread: their projection fields are the projection of their own `ydocUpdateBase64`.
+    static DERIVED_RECORDS: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// While it lives, a write of the document record at `record` on this thread is a room
+/// projection: its `body`, `tiptapXml`, `tiptapJson`, `tree` and `blocks` are what
+/// `projection::materialize_ydoc` and `ydoc_to_tiptap_xml` make of the record's own
+/// `ydocUpdateBase64` (a text kind, through `materialize_room_document`). The journal then
+/// carries the record without those fields, and replay derives them again
+/// (`journal::derive`). `None`, at the cost of one atomic load, without a journaled plane.
+pub(crate) struct DerivedRecordScope {
+    record: PathBuf,
+}
+
+pub(crate) fn derived_record_scope(record: PathBuf) -> Option<DerivedRecordScope> {
+    if !active() {
+        return None;
+    }
+    DERIVED_RECORDS.with(|records| records.borrow_mut().push(record.clone()));
+    Some(DerivedRecordScope { record })
+}
+
+impl Drop for DerivedRecordScope {
+    fn drop(&mut self) {
+        DERIVED_RECORDS.with(|records| {
+            let mut records = records.borrow_mut();
+            if let Some(index) = records.iter().rposition(|held| *held == self.record) {
+                records.remove(index);
+            }
+        });
+    }
+}
+
+/// Whether a [`DerivedRecordScope`] for `record` is open on this thread.
+pub(crate) fn record_is_derived(record: &Path) -> bool {
+    DERIVED_RECORDS.with(|records| records.borrow().iter().any(|held| held == record))
+}
+
+// ------------------------------------------------------- published trees
+
+/// What a published tree's RocksDB store files are to the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeStores {
+    /// The store holds only what the RDF seed walk rebuilds (a new graph's record triples):
+    /// its files are not journaled.
+    Derived,
+    /// The store holds state no record describes (a duplicated graph's triples): an ingest
+    /// barrier stands in for it, so the operation is durable once a checkpoint covers it.
+    Barrier,
+}
+
+/// A directory tree appeared under a journaled profile in one rename (a staged graph
+/// published into `graphs/`): journal a put of every file in it that the journal holds
+/// (`durable_plane::classes`), and treat its RocksDB stores as `stores` says. Free without a
+/// journaled plane.
+pub(crate) fn journal_tree(dir: &Path, stores: TreeStores) {
+    if !active() {
+        return;
+    }
+    let Some(plane) = plane_for(dir) else {
+        return;
+    };
+    let Some(profile) = plane.profile_dir() else {
+        return;
+    };
+    let mut files = Vec::new();
+    collect_files(dir, &mut files);
+    files.sort();
+    let mut store_seen = false;
+    for path in files {
+        let Some(rel) = crate::cell_durability::profile_rel(&profile, &path) else {
+            continue;
+        };
+        if super::object::layout::store_root(&rel).is_some() {
+            store_seen = true;
+            continue;
+        }
+        journal(JournalRecord::FileCopy {
+            source: &path,
+            path: &path,
+        });
+    }
+    if store_seen && stores == TreeStores::Barrier {
+        write_without_record(dir, "a published tree holds a RocksDB store");
+    }
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => collect_files(&path, out),
+            Ok(kind) if kind.is_file() => out.push(path),
+            _ => {}
+        }
+    }
+}
+
 /// A write reached the disk under `path` and no record can describe it (a
 /// ledger frame that could not be read back): an ingest barrier stands in for
 /// it, so nothing after it is relied on until a checkpoint covers the disk.

@@ -104,17 +104,6 @@ pub(crate) fn file_class(rel: &str) -> FileClass {
     }
 }
 
-/// The cache class (design section 2.1): never uploaded. The capture's walker
-/// already leaves these out of staging (`models/`, `.lock`, temp files); this
-/// is the plane's own guard.
-pub(crate) fn is_cache(rel: &str) -> bool {
-    let name = file_name(rel);
-    rel.split('/').next() == Some("models")
-        || name == ".lock"
-        || name.ends_with(".tmp")
-        || name.contains(".tmp-")
-}
-
 /// Whether zstd is worth trying. SSTs are compressed by RocksDB and are the
 /// bulk of a hydration, so they are stored as they are (the `lite` instance's
 /// 1/16 vCPU is the constraint, design section 2.3); so are formats that are

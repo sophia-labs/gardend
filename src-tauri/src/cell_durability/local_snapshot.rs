@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::{
-    begin_profile_hydration, copy_tree, display, finish_profile_hydration, is_valid_snap_name,
-    link_tree_missing, max_existing_snap_seq, parse_seq, profile_has_content, prune_snapshots,
-    publish_current, read_current, ship_staging_tree, trees_equal_ignoring_clean_stores,
-    verify_snapshot_complete, Capture, FlushOutcome, HydrateMode, HydrateOutcome, BUILDING_PREFIX,
-    CURRENT_FILE, SNAP_PREFIX,
+    begin_profile_hydration, copy_snapshot_tree, display, finish_profile_hydration,
+    is_valid_snap_name, link_tree_missing, max_existing_snap_seq, parse_seq, profile_has_content,
+    prune_snapshots, publish_current, read_current, ship_staging_tree,
+    trees_equal_ignoring_clean_stores, verify_snapshot_complete, Capture, FlushOutcome,
+    HydrateMode, HydrateOutcome, BUILDING_PREFIX, CURRENT_FILE, SNAP_PREFIX,
 };
 use crate::cell_durability_trace::{FailedPhase, FlushTrace, TimingPhase};
 use crate::durable_plane::{
@@ -118,7 +118,7 @@ impl DurablePlane for LocalSnapshotPlane {
         let started = Instant::now();
         fs::create_dir_all(profile_dir)
             .map_err(|error| format!("create profile dir {}: {error}", display(profile_dir)))?;
-        let bytes = copy_tree(&snap_dir, profile_dir)?;
+        let bytes = copy_snapshot_tree(&snap_dir, profile_dir)?;
         finish_profile_hydration(profile_dir, &snap_dir, hydrate_epoch_before_copy);
         log::info!(
             "durable hydrate: restored {snap_name} ({} bytes) into {} in {:?}",

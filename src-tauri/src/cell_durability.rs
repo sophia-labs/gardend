@@ -2427,8 +2427,10 @@ impl FlushWalker<'_> {
             // Re-downloadable model cache; profile lock dir is not snapshot state.
             return name == "models";
         }
-        // Skip lock files and atomic-write temp turds.
-        is_ephemeral_profile_file(&name)
+        // Skip lock files and atomic-write temp turds, and every other process-local file
+        // (`durable_plane::classes`: the loopback manifest and its token, the audit log,
+        // staging and trash of operations in flight): never in a checkpoint.
+        is_ephemeral_profile_file(&name) || is_process_local_under(self.profile_dir, path)
     }
 
     fn copy_file(&mut self, path: &Path) -> Result<(), String> {
@@ -2634,9 +2636,13 @@ fn verify_snapshot_complete(profile_dir: &Path, snap_dir: &Path) -> Result<(), S
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let skipped = if is_dir {
-            name == "models" || (dir_is_effectively_empty(&entry.path()))
+            name == "models"
+                || dir_is_effectively_empty_where(profile_dir, &entry.path(), &|rel| {
+                    !crate::durable_plane::classes::is_process_local(rel)
+                })
         } else {
             is_ephemeral_profile_file(&name)
+                || crate::durable_plane::classes::is_process_local(&name)
         };
         if skipped {
             continue;
@@ -2655,9 +2661,13 @@ fn verify_snapshot_complete(profile_dir: &Path, snap_dir: &Path) -> Result<(), S
     }
 }
 
-/// True if the directory contains no regular files anywhere (the walker would
-/// have produced nothing for it).
-pub(crate) fn dir_is_effectively_empty(dir: &Path) -> bool {
+/// [`dir_is_effectively_empty`], also counting as nothing every file whose
+/// profile-relative path `keep` refuses (the files a checkpoint leaves out).
+pub(crate) fn dir_is_effectively_empty_where(
+    profile_dir: &Path,
+    dir: &Path,
+    keep: &dyn Fn(&str) -> bool,
+) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return true;
     };
@@ -2665,15 +2675,38 @@ pub(crate) fn dir_is_effectively_empty(dir: &Path) -> bool {
         let name = entry.file_name().to_string_lossy().into_owned();
         match entry.file_type() {
             Ok(t) if t.is_dir() => {
-                if name != "models" && !dir_is_effectively_empty(&entry.path()) {
+                if name != "models"
+                    && !dir_is_effectively_empty_where(profile_dir, &entry.path(), keep)
+                {
                     return false;
                 }
             }
-            Ok(t) if t.is_file() && !is_ephemeral_profile_file(&name) => return false,
+            Ok(t) if t.is_file() && !is_ephemeral_profile_file(&name) => {
+                match profile_rel(profile_dir, &entry.path()) {
+                    Some(rel) if !keep(&rel) => {}
+                    _ => return false,
+                }
+            }
             _ => {}
         }
     }
     true
+}
+
+/// `path` relative to `profile_dir`, `/`-separated (the classification's spelling).
+pub(crate) fn profile_rel(profile_dir: &Path, path: &Path) -> Option<String> {
+    let rest = path.strip_prefix(profile_dir).ok()?;
+    let parts: Vec<String> = rest
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Whether `path` (under `profile_dir`) is a process-local file (`durable_plane::classes`).
+fn is_process_local_under(profile_dir: &Path, path: &Path) -> bool {
+    profile_rel(profile_dir, path)
+        .is_some_and(|rel| crate::durable_plane::classes::is_process_local(&rel))
 }
 
 pub(crate) fn is_ephemeral_profile_file(name: &str) -> bool {
@@ -2779,10 +2812,23 @@ const HYDRATE_COPY_PARALLELISM: usize = 16;
 /// with the serial walk, an errored copy may leave a partial tree under
 /// `target`; hydrate already treats any `Err` as fatal and never publishes a
 /// clean-hydration proof for it.)
+#[cfg(test)]
 fn copy_tree(source: &Path, target: &Path) -> Result<u64, String> {
     fs::create_dir_all(target).map_err(|error| format!("create {}: {error}", display(target)))?;
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     collect_copy_tree_files(source, target, &mut files)?;
+    copy_files_bounded_parallel(&files)
+}
+
+/// [`copy_tree`] for a hydrate: a snapshot taken before the classification
+/// existed may hold process-local files (a dead process's loopback manifest and
+/// its token, its audit log); they are not copied, so a fresh process writes its
+/// own (`durable_plane::classes`).
+pub(crate) fn copy_snapshot_tree(source: &Path, target: &Path) -> Result<u64, String> {
+    fs::create_dir_all(target).map_err(|error| format!("create {}: {error}", display(target)))?;
+    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+    collect_copy_tree_files(source, target, &mut files)?;
+    files.retain(|(path, _)| !is_process_local_under(source, path));
     copy_files_bounded_parallel(&files)
 }
 
@@ -3374,6 +3420,49 @@ mod tests {
         assert!(!profile.join("models/semantic/model.onnx").exists());
         assert!(!profile.join(".document.json.tmp-123-456").exists());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Process-local files (`durable_plane::classes`: the loopback manifest and the token it
+    /// holds, the audit log, staging of an operation in flight) never reach a snapshot, and a
+    /// snapshot taken before the classification existed is hydrated without them.
+    #[test]
+    fn process_local_files_never_reach_a_snapshot_and_an_old_one_is_hydrated_without_them() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("process-local");
+        let profile = root.join("profile");
+        let durable = root.join("durable");
+        seed_profile(&profile);
+        write(
+            &profile.join("loopback.json"),
+            b"{\"token\":\"minted-for-one-process\"}",
+        );
+        write(&profile.join("loopback-audit.jsonl"), b"{\"event\":1}\n");
+        write(&profile.join(".graph-staging/g2-1/graph.json"), b"{}");
+        let outcome = flush(&profile, &durable).expect("flush");
+        assert!(outcome.published);
+        let snap = durable.join("snap-000001");
+        assert!(snap
+            .join("graphs/g1/documents/doc-1/document.json")
+            .exists());
+        for rel in ["loopback.json", "loopback-audit.jsonl", ".graph-staging"] {
+            assert!(!snap.join(rel).exists(), "{rel} reached the snapshot");
+        }
+
+        // An older snapshot holding them.
+        write(
+            &snap.join("loopback.json"),
+            b"{\"token\":\"a dead process's\"}",
+        );
+        write(&snap.join("loopback-audit.jsonl"), b"{\"event\":0}\n");
+        let restored = root.join("restored");
+        let hydrated = hydrate_detailed(&restored, &durable).expect("hydrate");
+        assert_eq!(hydrated.mode, HydrateMode::Restored);
+        assert!(restored
+            .join("graphs/g1/documents/doc-1/document.json")
+            .exists());
+        assert!(!restored.join("loopback.json").exists());
+        assert!(!restored.join("loopback-audit.jsonl").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

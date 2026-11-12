@@ -121,7 +121,9 @@ impl GraphPublicationReservation {
         }
 
         write_json(&self.stage_dir.join("graph.json"), graph)?;
-        self.publish()
+        // A new graph's store holds only its record's triples, which the RDF seed walk
+        // rebuilds from graph.json.
+        self.publish_with(crate::durable_plane::hooks::TreeStores::Derived)
     }
 
     /// Publish the fully staged graph as one directory entry change. Every
@@ -129,6 +131,19 @@ impl GraphPublicationReservation {
     /// rename form a no-clobber critical section even on platforms where a raw
     /// directory rename could replace an empty destination directory.
     pub(crate) fn publish(&self) -> Result<(), String> {
+        // A duplicated graph's store holds the source's triples: a checkpoint must cover it.
+        self.publish_with(crate::durable_plane::hooks::TreeStores::Barrier)
+    }
+
+    /// [`Self::publish`]; on a journaled plane the published tree's files are then journaled
+    /// at their new paths (the rename itself has no record), its stores as `stores` says.
+    fn publish_with(&self, stores: crate::durable_plane::hooks::TreeStores) -> Result<(), String> {
+        self.publish_inner()?;
+        crate::durable_plane::hooks::journal_tree(&self.target_dir, stores);
+        Ok(())
+    }
+
+    fn publish_inner(&self) -> Result<(), String> {
         if self.adopted_unpublished_target {
             return Err(
                 "adopted graph layouts must publish their canonical record directly".to_string(),

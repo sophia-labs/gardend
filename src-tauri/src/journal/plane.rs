@@ -34,10 +34,11 @@
 //! The seam's `JournalRecord`s are converted to journal [`Record`]s with paths relative
 //! to the profile. What is left out, and what stands in a barrier:
 //!
-//! * the cache class (`models/`, lock and temp files) and the derived indexes
-//!   (`graphs/{g}/indexes/`, rebuilt from the documents; a disk cut by a power failure can
-//!   hold an index older than its documents too, and every checkpoint holds the index):
-//!   not journaled;
+//! * what `durable_plane::classes` says is not journaled: process-local files (the loopback
+//!   manifest and its token, the audit log, locks, temp and staging files), local secrets, and
+//!   derived files (the per-document projection side files, the tail marker, the projection
+//!   stamp, the indexes, the catalogue caches), which replay rebuilds from the records it
+//!   applies (`journal::derive`);
 //! * a file written inside a RocksDB store directory (`*.oxigraph/`, `omphalos/`) through a
 //!   file helper: the store changed outside its write-ahead log, like a bulk load, so an
 //!   ingest barrier stands in for it;
@@ -104,6 +105,8 @@ pub(crate) struct JournaledPlane<P> {
     /// The hydrated profile is the graph's only copy (no checkpoint, an empty journal):
     /// replay sequences an ingest barrier for it at resume.
     unbacked_profile: Mutex<bool>,
+    /// The last hydrate found nothing at all: no checkpoint, an empty journal, an empty disk.
+    pristine: Mutex<bool>,
     appliers: Appliers,
     seal_timeout: Duration,
     replay_page_bytes: usize,
@@ -135,6 +138,7 @@ impl<P: CheckpointLog> JournaledPlane<P> {
             profile_dir: Mutex::new(None),
             rooms: Mutex::new(None),
             unbacked_profile: Mutex::new(false),
+            pristine: Mutex::new(false),
             appliers: Appliers::default(),
             seal_timeout: Duration::from_secs(30),
             replay_page_bytes: 8 * 1024 * 1024,
@@ -161,6 +165,12 @@ impl<P: CheckpointLog> JournaledPlane<P> {
     pub(crate) fn with_seal_timeout(mut self, timeout: Duration) -> JournaledPlane<P> {
         self.seal_timeout = timeout;
         self
+    }
+
+    /// Whether the last hydrate found nothing of the graph: no checkpoint, an empty journal
+    /// and an empty disk (the first boot of a new graph).
+    pub(crate) fn boot_was_pristine(&self) -> bool {
+        *lock(&self.pristine)
     }
 
     /// The profile the plane journals for, once given or hydrated.
@@ -230,14 +240,10 @@ fn relative(profile_dir: &Path, path: &Path) -> Result<Option<String>, String> {
     Ok(Some(text.to_string()))
 }
 
-/// Not graph state the journal must hold: the cache class (design section 2.1) and the
-/// derived indexes under a graph (`graphs/{g}/indexes/`).
+/// What the journal leaves out (`durable_plane::classes`): process-local files, local secrets,
+/// and derived files (rebuilt on replay from what the journal does hold).
 fn not_journaled(rel: &str) -> bool {
-    if crate::durable_plane::object::layout::is_cache(rel) {
-        return true;
-    }
-    let parts: Vec<&str> = rel.splitn(4, '/').collect();
-    parts.len() == 4 && parts[0] == "graphs" && parts[2] == "indexes"
+    !crate::durable_plane::classes::journaled(rel)
 }
 
 /// Inside a RocksDB store directory: a file write there bypasses the store's write-ahead log.
@@ -289,6 +295,17 @@ fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> 
                 frames: Cow::Borrowed(frames),
             }])
         }
+        // A room projection's document record travels without its derived fields
+        // (`journal::derive`); replay makes them again from its own Y.Doc state.
+        JournalRecord::FilePut { path, bytes }
+            if super::derive::is_document_record(&rel)
+                && crate::durable_plane::hooks::record_is_derived(path) =>
+        {
+            match super::derive::strip_document_record(bytes) {
+                Some(stripped) => Converted::Records(Record::put_owned(rel, stripped)),
+                None => Converted::Records(Record::put(rel, bytes)),
+            }
+        }
         JournalRecord::FilePut { bytes, .. } => Converted::Records(Record::put(rel, bytes)),
         // A copy or a new link: what matters is the bytes the target now holds (replaying
         // "copy source" would copy whatever the source holds at replay time).
@@ -323,6 +340,7 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
         let journal_empty = page.head.0 == 0 && page.floor.0 == 0 && page.batches.is_empty();
         let outcome = self.inner.hydrate_onto_cache(profile_dir, journal_empty)?;
         *lock(&self.unbacked_profile) = outcome.mode == HydrateMode::WarmProfile;
+        *lock(&self.pristine) = journal_empty && outcome.mode == HydrateMode::Fresh;
         Ok(outcome)
     }
 

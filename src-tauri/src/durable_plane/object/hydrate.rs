@@ -177,7 +177,12 @@ pub(crate) fn write_tree(
     let mut by_pack: BTreeMap<&str, Vec<&FileEntry>> = BTreeMap::new();
     let mut units: Vec<Unit<'_>> = Vec::new();
     let mut parents: BTreeSet<PathBuf> = BTreeSet::new();
-    for entry in manifest.files.iter().filter(|entry| select(*entry)) {
+    // A checkpoint taken before the classification existed may hold process-local files (a dead
+    // process's loopback manifest and token) or local secrets: they are never written back, so a
+    // fresh process writes its own (`durable_plane::classes`).
+    for entry in manifest.files.iter().filter(|entry| {
+        select(*entry) && crate::durable_plane::classes::in_object_checkpoint(&entry.path)
+    }) {
         let path = target(profile, &entry.path)?;
         if let Some(parent) = path.parent() {
             parents.insert(parent.to_path_buf());
