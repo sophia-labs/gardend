@@ -312,7 +312,7 @@ fn http_sink(url: String) -> Arc<HttpSink> {
     }))
 }
 
-fn put(path: &str, bytes: &[u8]) -> Vec<Record<'static>> {
+fn put_record(path: &str, bytes: &[u8]) -> Vec<Record<'static>> {
     Record::put(path.to_string(), bytes)
         .into_iter()
         .map(Record::into_owned)
@@ -330,7 +330,7 @@ fn appends_reads_and_truncation_round_trip_through_the_protocol() {
     let journal = start(sink.clone(), 5, fast_config());
     let mut last = JournalSeq(0);
     for index in 0..12 {
-        last = journal.append(&put(&format!("http/{index}.json"), b"{\"via\":\"http\"}")).unwrap();
+        last = journal.append(&put_record(&format!("http/{index}.json"), b"{\"via\":\"http\"}")).unwrap();
         if index % 4 == 3 {
             assert_eq!(journal.wait_durable(last, Duration::from_secs(10)), WaitOutcome::Durable);
         }
@@ -404,7 +404,7 @@ fn a_stale_epoch_is_answered_409_and_is_terminal() {
         Err(SinkError::Fenced { current: Some(2), .. })
     ));
     let journal = start(sink, 1, fast_config());
-    let seq = journal.append(&put("stale.json", b"1")).unwrap();
+    let seq = journal.append(&put_record("stale.json", b"1")).unwrap();
     assert!(matches!(
         journal.wait_durable(seq, Duration::from_secs(10)),
         WaitOutcome::Failed(_)
@@ -424,10 +424,10 @@ fn appends_retry_through_503s_and_a_lost_reply_is_a_duplicate() {
     let served = serve(receiver.clone());
     let journal = start(http_sink(served.url()), 0, fast_config());
     receiver.refuse_next.store(3, Ordering::SeqCst);
-    let first = journal.append(&put("a.json", b"1")).unwrap();
+    let first = journal.append(&put_record("a.json", b"1")).unwrap();
     assert_eq!(journal.wait_durable(first, Duration::from_secs(10)), WaitOutcome::Durable);
     receiver.lose_next_reply.store(1, Ordering::SeqCst);
-    let second = journal.append(&put("b.json", b"2")).unwrap();
+    let second = journal.append(&put_record("b.json", b"2")).unwrap();
     assert_eq!(journal.wait_durable(second, Duration::from_secs(10)), WaitOutcome::Durable);
     // One copy of each batch, although the second was sent twice.
     assert_eq!(all_batches(&*file_sink, 0).len(), 2);
@@ -446,7 +446,7 @@ fn replay_through_the_protocol_refuses_a_batch_the_sink_lost() {
     let sink = http_sink(served.url());
     let journal = start(sink.clone(), 0, fast_config());
     for index in 0..3 {
-        let seq = journal.append(&put(&format!("g{index}"), b"x")).unwrap();
+        let seq = journal.append(&put_record(&format!("g{index}"), b"x")).unwrap();
         assert_eq!(journal.wait_durable(seq, Duration::from_secs(10)), WaitOutcome::Durable);
     }
     journal.shutdown();
@@ -501,7 +501,7 @@ fn pilot_lost_edit_over_http_a_write_is_never_durable_while_the_authority_is_unr
         },
     );
     let seq = journal
-        .append(&put("graphs/g/documents/d/document.json", b"{\"edit\":\"keep me\"}"))
+        .append(&put_record("graphs/g/documents/d/document.json", b"{\"edit\":\"keep me\"}"))
         .unwrap();
     let mut wait = journal.durable(seq);
     assert!(resolve_within(&mut wait, Duration::from_millis(1500)).is_none());
