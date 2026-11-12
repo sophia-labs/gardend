@@ -7,7 +7,7 @@
 //!
 //! | `mode` | Header fields | Payload |
 //! |---|---|---|
-//! | `sink.epoch` | `epoch` | empty: the epoch the sink now accepts |
+//! | `sink.epoch` | `epoch`, and `holder` when one was named | empty: the fence the sink now accepts |
 //! | `sink.floor` | `floor` | empty: batches at or below are covered by a checkpoint |
 //! | `sink.chunk` | `first_seq`, `index` | part of a batch larger than one frame |
 //! | `sink.batch` | `first_seq`, `last_seq`, `epoch`, `sealed_ms`, `sha256`, `chunks` | the batch bytes, or empty when `chunks > 0` |
@@ -17,6 +17,12 @@
 //! chunks with no batch frame after them) is cut back to the last committed unit; damage
 //! followed by valid frames is refused. Truncation appends a floor frame (its commit
 //! point), then rewrites the file without the dropped batches once they are most of it.
+//!
+//! Where the graph's Durable Object is stricter than a plain log, a sink opened beside a
+//! checkpoint pointer is too: it fences on the holder as well as the epoch (when the claim
+//! named one, [`FileSink::claim`]), and a truncation never passes the journal watermark of the
+//! committed checkpoint ([`FileSink::with_checkpoint_watermark`]), so it cannot drop a batch no
+//! checkpoint holds.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -88,6 +94,8 @@ struct State {
     file: File,
     len: u64,
     epoch: u64,
+    /// The holder the epoch was claimed for, when the claim named one.
+    holder: Option<String>,
     floor: u64,
     head: u64,
     entries: Vec<Entry>,
@@ -101,7 +109,13 @@ pub(crate) struct FileSink {
     path: PathBuf,
     options: FileSinkOptions,
     state: Mutex<State>,
+    /// The committed checkpoint's journal watermark, read at each truncation (the pointer
+    /// beside this sink), when there is a pointer.
+    checkpoint_watermark: Option<CheckpointWatermark>,
 }
+
+/// Reads the journal watermark of the committed checkpoint (`None`: no checkpoint).
+pub(crate) type CheckpointWatermark = Box<dyn Fn() -> Result<Option<u64>, String> + Send + Sync>;
 
 fn io_error(what: String, error: std::io::Error) -> SinkError {
     SinkError::Unavailable(format!("{what}: {error}"))
@@ -188,6 +202,7 @@ fn is_torn_tail(rest: &[u8]) -> bool {
 struct Scan {
     valid_len: u64,
     epoch: u64,
+    holder: Option<String>,
     floor: u64,
     head: u64,
     entries: Vec<Entry>,
@@ -203,6 +218,7 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
     let mut position = 0usize;
     let mut valid = 0usize;
     let mut epoch = 0u64;
+    let mut holder: Option<String> = None;
     let mut floor = 0u64;
     let mut head = 0u64;
     let mut entries: Vec<Entry> = Vec::new();
@@ -244,6 +260,11 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
                     return Err(corrupt(position, format!("epoch {claimed} after {epoch}")));
                 }
                 epoch = claimed;
+                holder = header
+                    .extra
+                    .get("holder")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 valid = position + frame_len;
             }
             MODE_FLOOR => {
@@ -334,6 +355,7 @@ fn scan(bytes: &[u8]) -> Result<Scan, SinkError> {
     Ok(Scan {
         valid_len: valid as u64,
         epoch,
+        holder,
         floor,
         head,
         entries,
@@ -387,10 +409,12 @@ impl FileSink {
             dir: dir.to_path_buf(),
             path,
             options,
+            checkpoint_watermark: None,
             state: Mutex::new(State {
                 file,
                 len: scan.valid_len,
                 epoch: scan.epoch,
+                holder: scan.holder,
                 floor: scan.floor,
                 head: scan.head,
                 entries: scan.entries,
@@ -440,9 +464,19 @@ impl FileSink {
             .collect()
     }
 
-    /// Accept appends only under `epoch` from now on: what the authority does when it
-    /// starts a new process for the graph. A lower or equal epoch is refused.
+    /// Accept appends only under `epoch` from now on, from any holder: what the authority does
+    /// when it starts a new process for the graph. A lower or equal epoch is refused.
     pub(crate) fn claim_epoch(&self, epoch: u64) -> Result<(), SinkError> {
+        self.claim_fence(epoch, None)
+    }
+
+    /// [`FileSink::claim_epoch`] for one holder: appends, truncations and checks must then
+    /// carry both, as the graph's Durable Object checks both against its one row.
+    pub(crate) fn claim(&self, epoch: u64, holder: &str) -> Result<(), SinkError> {
+        self.claim_fence(epoch, Some(holder))
+    }
+
+    fn claim_fence(&self, epoch: u64, holder: Option<&str>) -> Result<(), SinkError> {
         let mut state = self.lock();
         if epoch <= state.epoch {
             return Err(SinkError::Fenced {
@@ -450,16 +484,27 @@ impl FileSink {
                 detail: format!("epoch {epoch} is not above {}", state.epoch),
             });
         }
-        let frame = sink_frame(
-            MODE_EPOCH,
-            0,
-            wall_ms(),
-            &[("epoch", Value::from(epoch))],
-            &[],
-        )?;
+        let mut fields = vec![("epoch", Value::from(epoch))];
+        if let Some(holder) = holder {
+            fields.push(("holder", Value::from(holder)));
+        }
+        let frame = sink_frame(MODE_EPOCH, 0, wall_ms(), &fields, &[])?;
         self.write_frames(&mut state, &frame)?;
         state.epoch = epoch;
+        state.holder = holder.map(str::to_string);
         Ok(())
+    }
+
+    /// The holder the current epoch was claimed for, when the claim named one.
+    pub(crate) fn holder(&self) -> Option<String> {
+        self.lock().holder.clone()
+    }
+
+    /// Clamp every truncation to the journal watermark `watermark` reads (the committed
+    /// checkpoint's), as the graph's Durable Object does.
+    pub(crate) fn with_checkpoint_watermark(mut self, watermark: CheckpointWatermark) -> FileSink {
+        self.checkpoint_watermark = Some(watermark);
+        self
     }
 
     /// Append `bytes` at the end and fsync; on failure cut back to where it started.
@@ -484,6 +529,17 @@ impl FileSink {
     }
 
     fn check_fence(state: &State, fence: &Fence) -> Result<(), SinkError> {
+        if let Some(holder) = &state.holder {
+            if fence.epoch == state.epoch && *holder != fence.holder {
+                return Err(SinkError::Fenced {
+                    current: Some(state.epoch),
+                    detail: format!(
+                        "epoch {} was claimed for another holder than {}",
+                        state.epoch, fence.holder
+                    ),
+                });
+            }
+        }
         if fence.epoch == state.epoch {
             Ok(())
         } else {
@@ -524,13 +580,11 @@ impl FileSink {
     fn compact(&self, state: &mut State) -> Result<(), SinkError> {
         let mut out = Vec::new();
         if state.epoch > 0 {
-            out.extend_from_slice(&sink_frame(
-                MODE_EPOCH,
-                0,
-                wall_ms(),
-                &[("epoch", Value::from(state.epoch))],
-                &[],
-            )?);
+            let mut fields = vec![("epoch", Value::from(state.epoch))];
+            if let Some(holder) = &state.holder {
+                fields.push(("holder", Value::from(holder.as_str())));
+            }
+            out.extend_from_slice(&sink_frame(MODE_EPOCH, 0, wall_ms(), &fields, &[])?);
         }
         out.extend_from_slice(&sink_frame(
             MODE_FLOOR,
@@ -697,6 +751,27 @@ impl JournalSink for FileSink {
     fn truncate(&self, fence: &Fence, through: JournalSeq) -> Result<(), SinkError> {
         let mut state = self.lock();
         Self::check_fence(&state, fence)?;
+        // Never past what the committed checkpoint covers (the Durable Object's rule).
+        let through = match &self.checkpoint_watermark {
+            Some(watermark) => {
+                let covered = watermark()
+                    .map_err(|error| {
+                        SinkError::Unavailable(format!("read the checkpoint pointer: {error}"))
+                    })?
+                    .unwrap_or(0);
+                let effective = through.0.min(covered.max(state.floor));
+                if effective < through.0 {
+                    log::warn!(
+                        "journal sink {}: a truncation through {} clamped to {effective}, the \
+                         committed checkpoint's watermark",
+                        self.path.display(),
+                        through.0
+                    );
+                }
+                JournalSeq(effective)
+            }
+            None => through,
+        };
         if through.0 <= state.floor {
             return Ok(());
         }

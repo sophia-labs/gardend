@@ -306,3 +306,72 @@ fn damage_before_valid_frames_is_refused_not_cut() {
     assert!(matches!(FileSink::open(&dir), Err(SinkError::Corrupt(_))));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// As strict as the graph's Durable Object: an epoch claimed for one holder refuses another
+/// holder of the same epoch, and the claim (holder included) survives reopening the file.
+#[test]
+fn a_claim_for_a_holder_fences_another_holder_of_the_same_epoch() {
+    let dir = temp_dir("holder");
+    let sink = FileSink::open(&dir).unwrap();
+    sink.claim(3, "holder-a").unwrap();
+    let mine = Fence::new(3, "holder-a");
+    let other = Fence::new(3, "holder-b");
+    assert_eq!(
+        sink.append(&mine, &batch(1, &puts("a", 1), 3)).unwrap(),
+        AppendOutcome::Committed
+    );
+    assert!(matches!(
+        sink.append(&other, &batch(2, &puts("b", 1), 3)),
+        Err(SinkError::Fenced { .. })
+    ));
+    assert!(matches!(
+        sink.truncate(&other, JournalSeq(1)),
+        Err(SinkError::Fenced { .. })
+    ));
+    drop(sink);
+    let reopened = FileSink::open(&dir).unwrap();
+    assert_eq!(reopened.holder().as_deref(), Some("holder-a"));
+    assert!(matches!(
+        reopened.append(&other, &batch(2, &puts("b", 1), 3)),
+        Err(SinkError::Fenced { .. })
+    ));
+    assert_eq!(
+        reopened.append(&mine, &batch(2, &puts("b", 1), 3)).unwrap(),
+        AppendOutcome::Committed
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A truncation never passes the committed checkpoint's journal watermark, so it can never drop
+/// a batch no checkpoint holds.
+#[test]
+fn a_truncation_is_clamped_to_the_committed_checkpoint() {
+    let dir = temp_dir("clamp");
+    let covered = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let reading = covered.clone();
+    let sink = FileSink::open(&dir)
+        .unwrap()
+        .with_checkpoint_watermark(Box::new(move || {
+            let watermark = reading.load(std::sync::atomic::Ordering::SeqCst);
+            Ok((watermark > 0).then_some(watermark))
+        }));
+    sink.claim(1, "holder").unwrap();
+    let fence = Fence::new(1, "holder");
+    sink.append(&fence, &batch(1, &puts("a", 2), 1)).unwrap();
+    sink.append(&fence, &batch(3, &puts("b", 2), 1)).unwrap();
+    sink.append(&fence, &batch(5, &puts("c", 2), 1)).unwrap();
+    // No checkpoint yet: nothing goes.
+    sink.truncate(&fence, JournalSeq(4)).unwrap();
+    assert_eq!(sink.floor(), JournalSeq(0));
+    assert_eq!(sink.batch_count(), 3);
+    // A checkpoint covering 2: a truncation through 4 stops at 2.
+    covered.store(2, std::sync::atomic::Ordering::SeqCst);
+    sink.truncate(&fence, JournalSeq(4)).unwrap();
+    assert_eq!(sink.floor(), JournalSeq(2));
+    assert_eq!(sink.batch_count(), 2);
+    covered.store(6, std::sync::atomic::Ordering::SeqCst);
+    sink.truncate(&fence, JournalSeq(6)).unwrap();
+    assert_eq!(sink.floor(), JournalSeq(6));
+    assert_eq!(sink.batch_count(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}

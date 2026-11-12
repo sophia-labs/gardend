@@ -87,6 +87,10 @@ pub(crate) enum SinkError {
     Conflict(String),
     /// What the sink returned fails its own checksums.
     Corrupt(String),
+    /// The sink refused the request as too large (HTTP 413). The shipper splits the batch at
+    /// a record boundary and sends the halves; a batch of one record that is still refused is
+    /// terminal.
+    TooLarge(String),
 }
 
 impl SinkError {
@@ -110,6 +114,10 @@ impl fmt::Display for SinkError {
             Self::Corrupt(detail) => {
                 write!(formatter, "journal sink returned damaged data: {detail}")
             }
+            Self::TooLarge(detail) => write!(
+                formatter,
+                "journal sink refused a batch as too large: {detail}"
+            ),
         }
     }
 }

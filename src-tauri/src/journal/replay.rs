@@ -12,6 +12,10 @@
 //!   against a sink that did).
 //! * Replay is idempotent: every record is an overwrite or a monotone merge, so a replay
 //!   that dies part way is run again from the same watermark.
+//! * A record too large for a batch arrives as `journal.part` records: the parts are joined
+//!   and the record is applied once the last one arrives. A run that never completes (a crash
+//!   between two batches of its call, so its write was never confirmed) or whose first parts a
+//!   checkpoint already covers (its effect is in that checkpoint) is dropped.
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -29,6 +33,13 @@ use crate::durable_plane::JournalSeq;
 /// Applies file operations (the applier that needs nothing new: [`ProfileFiles`]).
 pub(crate) trait FileApplier: Send + Sync {
     fn apply_file(&self, op: &FileOp<'_>) -> Result<(), String>;
+
+    /// Replay reached the end of the journal: let go of what a run of parts that never
+    /// completed left behind (its write was cut by a crash between two batches of its call,
+    /// and never confirmed).
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Applies a Y.Doc update to the room whose sidecar is `room` ([`YdocSidecars`]).
@@ -133,6 +144,8 @@ impl Appliers {
                 batch,
             ),
             Record::IngestBarrier { .. } | Record::Checkpoint { .. } => Ok(()),
+            // `replay` joins parts and applies the record they carry.
+            Record::Part { .. } => Err("a part reached an applier unjoined".to_string()),
         };
         result.map_err(|detail| ReplayError::Apply {
             seq: seq.0,
@@ -233,6 +246,8 @@ pub(crate) struct ReplayReport {
     pub(crate) skipped: usize,
     /// The last sequence applied (the starting watermark when nothing was).
     pub(crate) applied_through: JournalSeq,
+    /// `journal.part` runs dropped: never completed, or begun below the starting watermark.
+    pub(crate) dropped_parts: usize,
     pub(crate) head: JournalSeq,
     pub(crate) floor: JournalSeq,
 }
@@ -251,10 +266,13 @@ pub(crate) fn replay(
         records: 0,
         skipped: 0,
         applied_through: after,
+        dropped_parts: 0,
         head: JournalSeq(0),
         floor: JournalSeq(0),
     };
     let mut barrier: Option<u64> = None;
+    // A large record's frame being joined from its `journal.part` records: (total, bytes).
+    let mut joining: Option<(u64, Vec<u8>)> = None;
     let mut first_page = true;
     loop {
         let page = sink
@@ -310,6 +328,54 @@ pub(crate) fn replay(
                         }
                     }
                 }
+                if let Record::Part {
+                    offset,
+                    total,
+                    bytes,
+                } = &decoded.record
+                {
+                    let continues = joining.as_ref().is_some_and(|(expected, joined)| {
+                        expected == total && joined.len() as u64 == *offset
+                    });
+                    if !continues {
+                        if joining.take().is_some() {
+                            report.dropped_parts += 1;
+                        }
+                        if *offset != 0 {
+                            // Its first parts are at or below the starting watermark: the
+                            // checkpoint holds its effect.
+                            report.dropped_parts += 1;
+                            report.records += 1;
+                            continue;
+                        }
+                        joining = Some((*total, Vec::new()));
+                    }
+                    let Some((total, joined)) = joining.as_mut() else {
+                        continue;
+                    };
+                    joined.extend_from_slice(bytes);
+                    report.records += 1;
+                    if (joined.len() as u64) < *total {
+                        continue;
+                    }
+                    let frame = std::mem::take(joined);
+                    joining = None;
+                    let inner = super::record::decode_record(&frame).map_err(|error| {
+                        ReplayError::Corrupt {
+                            first_seq: batch.first_seq.0,
+                            detail: format!(
+                                "the record joined from parts ending at {seq:?}: {error}"
+                            ),
+                        }
+                    })?;
+                    appliers.apply(seq, &inner.record)?;
+                    continue;
+                }
+                if joining.take().is_some() {
+                    // A run cut short by a crash between two batches of its call; the next
+                    // process went on from the head.
+                    report.dropped_parts += 1;
+                }
                 appliers.apply(seq, &decoded.record)?;
                 report.records += 1;
             }
@@ -321,6 +387,16 @@ pub(crate) fn replay(
         if !progressed || !page.more {
             break;
         }
+    }
+    if joining.is_some() {
+        report.dropped_parts += 1;
+    }
+    if let Some(files) = &appliers.files {
+        files.finish().map_err(|detail| ReplayError::Apply {
+            seq: cursor,
+            kind: RecordKind::File,
+            detail,
+        })?;
     }
     if report.head.0 > cursor {
         return Err(ReplayError::HeadBeyondBatches {
@@ -391,6 +467,11 @@ fn write_whole(path: &Path, bytes: &[u8], sync: bool) -> Result<(), String> {
 pub(crate) struct ProfileFiles {
     root: PathBuf,
     sync: bool,
+    /// `{path}.journal-part` files a put's parts are being assembled in.
+    open_parts: std::sync::Mutex<std::collections::BTreeSet<PathBuf>>,
+    /// Document records replayed: made whole, and their derived files made true again, once,
+    /// at the end of the replay (`journal::derive`; nothing reads them in between).
+    records: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl ProfileFiles {
@@ -398,6 +479,17 @@ impl ProfileFiles {
         ProfileFiles {
             root: root.to_path_buf(),
             sync: false,
+            open_parts: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            records: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+        }
+    }
+
+    fn record_replayed(&self, path: &str) {
+        if super::derive::is_document_record(path) {
+            self.records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(path.to_string());
         }
     }
 
@@ -410,10 +502,40 @@ impl ProfileFiles {
 }
 
 impl FileApplier for ProfileFiles {
+    fn finish(&self) -> Result<(), String> {
+        let records = std::mem::take(
+            &mut *self
+                .records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for record in records {
+            if self.root.join(&record).is_file() {
+                super::derive::finish_document_record(&self.root, &record)?;
+            }
+        }
+        let open = std::mem::take(
+            &mut *self
+                .open_parts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for part in open {
+            match fs::remove_file(&part) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("remove {}: {error}", part.display())),
+            }
+        }
+        Ok(())
+    }
+
     fn apply_file(&self, op: &FileOp<'_>) -> Result<(), String> {
         match op {
             FileOp::Put { path, bytes } => {
-                write_whole(&resolve(&self.root, path)?, bytes, self.sync)
+                write_whole(&resolve(&self.root, path)?, bytes, self.sync)?;
+                self.record_replayed(path);
+                Ok(())
             }
             FileOp::PutPart {
                 path,
@@ -442,6 +564,17 @@ impl FileApplier for ProfileFiles {
                     Ok(())
                 })();
                 written.map_err(|error| format!("write {}: {error}", part.display()))?;
+                {
+                    let mut open = self
+                        .open_parts
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if last {
+                        open.remove(&part);
+                    } else {
+                        open.insert(part.clone());
+                    }
+                }
                 if last {
                     fs::rename(&part, &target).map_err(|error| {
                         format!("rename {} into place: {error}", target.display())
@@ -449,6 +582,7 @@ impl FileApplier for ProfileFiles {
                     if self.sync {
                         sync_parent(&target)?;
                     }
+                    self.record_replayed(path);
                 }
                 Ok(())
             }

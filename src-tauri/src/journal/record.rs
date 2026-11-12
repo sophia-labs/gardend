@@ -29,6 +29,7 @@
 //! | `journal.store` | `store`, `counter`, `ingest_epoch` | one tapped RocksDB write batch |
 //! | `journal.ingest` | `store` and `ingest_epoch` when known | empty |
 //! | `journal.checkpoint` | `watermark` | empty |
+//! | `journal.part` | `offset`, `total` | one slice of another record's whole frame, too large for a batch |
 //!
 //! A reader refuses a record whose `jv` it does not know, whose kind it does not know, or
 //! whose path is not a plain relative path: replay cannot skip a record and stay correct,
@@ -49,8 +50,9 @@ pub(crate) const RECORD_VERSION: u64 = 1;
 pub(crate) const RECORD_VOCAB: &str = "garden.journal";
 /// The `witness` of every record.
 pub(crate) const RECORD_WITNESS: &str = "garden:journal";
-/// The largest payload one record carries. A file put above it is journaled as parts
-/// (`journal.put-part`), all in the same batch. The frame codec's own limit is 64 MiB.
+/// The largest payload one put record carries. A file put above it is journaled as parts
+/// (`journal.put-part`). The frame codec's own limit is 64 MiB. A frame still larger than a
+/// batch may hold (`JournalConfig::spill_bytes`) travels as `journal.part` records.
 pub(crate) const MAX_RECORD_PAYLOAD: usize = 32 * 1024 * 1024;
 
 const MODE_YDOC: &str = "journal.ydoc";
@@ -63,6 +65,7 @@ const MODE_REMOVE_TREE: &str = "journal.remove-tree";
 const MODE_STORE: &str = "journal.store";
 const MODE_INGEST: &str = "journal.ingest";
 const MODE_CHECKPOINT: &str = "journal.checkpoint";
+const MODE_PART: &str = "journal.part";
 
 /// One durable write, in the form the journal keeps. Paths are relative to the profile
 /// and use `/`. Built borrowed from what a write site holds; decoded owned.
@@ -101,6 +104,16 @@ pub(crate) enum Record<'a> {
     },
     /// A checkpoint covering every record at or below `watermark` has committed.
     Checkpoint { watermark: u64 },
+    /// One slice of another record's whole frame (`bytes` at `offset` of `total`), for a
+    /// record larger than a batch may hold. The parts of one record are consecutive records;
+    /// replay applies the record once its last part arrives, and drops a run that never
+    /// completes (a crash between two batches of the call, or a run whose start a checkpoint
+    /// already covers).
+    Part {
+        offset: u64,
+        total: u64,
+        bytes: Cow<'a, [u8]>,
+    },
 }
 
 /// A file operation. Each is an overwrite (last writer wins per path) or a byte-range
@@ -157,6 +170,7 @@ pub(crate) enum RecordKind {
     StoreBatch,
     IngestBarrier,
     Checkpoint,
+    Part,
 }
 
 impl RecordKind {
@@ -168,6 +182,7 @@ impl RecordKind {
             Self::StoreBatch => "store",
             Self::IngestBarrier => "ingest",
             Self::Checkpoint => "checkpoint",
+            Self::Part => "part",
         }
     }
 }
@@ -187,6 +202,7 @@ impl<'a> Record<'a> {
             Self::StoreBatch { .. } => RecordKind::StoreBatch,
             Self::IngestBarrier { .. } => RecordKind::IngestBarrier,
             Self::Checkpoint { .. } => RecordKind::Checkpoint,
+            Self::Part { .. } => RecordKind::Part,
         }
     }
 
@@ -375,6 +391,15 @@ impl<'a> Record<'a> {
                 ingest_epoch,
             },
             Record::Checkpoint { watermark } => Record::Checkpoint { watermark },
+            Record::Part {
+                offset,
+                total,
+                bytes: data,
+            } => Record::Part {
+                offset,
+                total,
+                bytes: bytes(data),
+            },
         }
     }
 }
@@ -523,6 +548,15 @@ impl<'r> Prepared<'r> {
             Record::Checkpoint { watermark } => {
                 extra.insert("watermark".to_string(), Value::from(*watermark));
                 (MODE_CHECKPOINT, empty)
+            }
+            Record::Part {
+                offset,
+                total,
+                bytes,
+            } => {
+                extra.insert("offset".to_string(), Value::from(*offset));
+                extra.insert("total".to_string(), Value::from(*total));
+                (MODE_PART, &**bytes)
             }
         };
         Prepared {
@@ -695,6 +729,11 @@ pub(crate) fn decode_record(bytes: &[u8]) -> Result<DecodedRecord, RecordError> 
         },
         MODE_CHECKPOINT => Record::Checkpoint {
             watermark: number_field(extra, "watermark")?,
+        },
+        MODE_PART => Record::Part {
+            offset: number_field(extra, "offset")?,
+            total: number_field(extra, "total")?,
+            bytes: Cow::Owned(payload),
         },
         other => return Err(RecordError::UnknownKind(other.to_string())),
     };

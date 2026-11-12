@@ -199,16 +199,21 @@ fn a_full_batch_seals_and_ships_without_any_waiter() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// One call's records are split across batches at record boundaries (the rule that kept a
+/// call in one batch made a 9.5 MiB document one 65-72 MiB batch, which the graph's Durable
+/// Object refused): no batch passes the spill size, every record is committed, and the batches
+/// are contiguous.
 #[test]
-fn one_call_never_splits_across_batches() {
+fn one_call_splits_at_record_boundaries_and_no_batch_passes_the_spill_size() {
     let dir = temp_dir("one-call");
     let sink = open_sink(&dir);
+    let spill = 1024;
     let journal = start(
         sink.clone(),
         0,
         JournalConfig {
             max_batch_bytes: 512,
-            spill_bytes: 1024,
+            spill_bytes: spill,
             frame_delay: Duration::from_millis(5),
             ..fast_config()
         },
@@ -227,13 +232,208 @@ fn one_call_never_splits_across_batches() {
         .iter()
         .filter(|batch| batch.first_seq <= last && batch.last_seq >= first)
         .collect();
-    assert_eq!(
-        holding.len(),
-        1,
-        "the call's records span {} batches",
-        holding.len()
+    assert!(
+        holding.len() > 1,
+        "five 600-byte records under a 1024-byte spill size share one batch"
     );
-    assert!(holding[0].first_seq <= first && holding[0].last_seq >= last);
+    for batch in &batches {
+        assert!(
+            batch.bytes.len() <= spill,
+            "a batch of {}",
+            batch.bytes.len()
+        );
+    }
+    for pair in batches.windows(2) {
+        assert_eq!(pair[1].first_seq.0, pair[0].last_seq.0 + 1);
+    }
+    let paths: Vec<String> = all_records(&*sink, 0)
+        .into_iter()
+        .filter_map(|(_, record)| match record {
+            Record::File(op) => Some(op.path().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        ["before", "call/0", "call/1", "call/2", "call/3", "call/4", "after"]
+    );
+    journal.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A record whose frame is larger than the spill size travels as `journal.part` records, each
+/// in a batch no larger than the spill size, and `durable` of the call covers every part.
+#[test]
+fn a_record_larger_than_a_batch_travels_as_parts() {
+    let dir = temp_dir("parts");
+    let sink = open_sink(&dir);
+    let spill = 2048;
+    let journal = start(
+        sink.clone(),
+        0,
+        JournalConfig {
+            max_batch_bytes: 1024,
+            spill_bytes: spill,
+            ..fast_config()
+        },
+    );
+    let update: Vec<u8> = (0..9000u32).map(|n| (n % 251) as u8).collect();
+    let last = journal
+        .append(&[Record::ydoc(
+            "graphs/g/ydocs/documents/d/update-v1.bin",
+            &update,
+        )])
+        .unwrap();
+    assert_eq!(
+        journal.wait_durable(last, Duration::from_secs(10)),
+        WaitOutcome::Durable
+    );
+    let records = all_records(&*sink, 0);
+    assert!(records.len() >= 5, "{} records", records.len());
+    assert!(records
+        .iter()
+        .all(|(_, record)| matches!(record, Record::Part { .. })));
+    let mut joined = Vec::new();
+    for (_, record) in &records {
+        if let Record::Part { offset, bytes, .. } = record {
+            assert_eq!(*offset as usize, joined.len());
+            joined.extend_from_slice(bytes);
+        }
+    }
+    let inner = super::super::record::decode_record(&joined).expect("the parts join a frame");
+    assert_eq!(
+        inner.record,
+        Record::ydoc("graphs/g/ydocs/documents/d/update-v1.bin", &update)
+    );
+    for batch in all_batches(&*sink, 0) {
+        assert!(
+            batch.bytes.len() <= spill,
+            "a batch of {}",
+            batch.bytes.len()
+        );
+    }
+    journal.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A sink that refuses any batch above `limit` bytes as too large (HTTP 413), over a real file
+/// sink.
+struct SizeLimited {
+    inner: std::sync::Arc<super::super::file_sink::FileSink>,
+    limit: usize,
+    refused: std::sync::atomic::AtomicUsize,
+}
+
+impl super::super::sink::JournalSink for SizeLimited {
+    fn append(
+        &self,
+        fence: &super::super::sink::Fence,
+        batch: &super::super::sink::Batch,
+    ) -> Result<AppendOutcome, SinkError> {
+        if batch.bytes.len() > self.limit {
+            self.refused
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(SinkError::TooLarge(format!("{} bytes", batch.bytes.len())));
+        }
+        self.inner.append(fence, batch)
+    }
+
+    fn read_after(
+        &self,
+        after: JournalSeq,
+        max_bytes: usize,
+    ) -> Result<super::super::sink::ReadPage, SinkError> {
+        self.inner.read_after(after, max_bytes)
+    }
+
+    fn truncate(
+        &self,
+        fence: &super::super::sink::Fence,
+        through: JournalSeq,
+    ) -> Result<(), SinkError> {
+        self.inner.truncate(fence, through)
+    }
+}
+
+/// A 413 does not stop the journal: the refused batch is split at a record boundary and the
+/// halves are sent, until each fits. Only a batch of one record still refused is terminal, and
+/// that failure is not a fence.
+#[test]
+fn a_batch_refused_as_too_large_is_split_and_resent() {
+    let dir = temp_dir("too-large");
+    let file_sink = open_sink(&dir);
+    let sink = std::sync::Arc::new(SizeLimited {
+        inner: file_sink.clone(),
+        limit: 1500,
+        refused: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let journal = start(
+        sink.clone(),
+        0,
+        JournalConfig {
+            max_batch_bytes: 64 * 1024,
+            spill_bytes: 64 * 1024,
+            frame_delay: Duration::from_secs(60),
+            ..fast_config()
+        },
+    );
+    let body = vec![b'z'; 400];
+    let records: Vec<Record<'_>> = (0..8)
+        .map(|index| Record::put(format!("split/{index}"), &body).remove(0))
+        .collect();
+    let last = journal.append(&records).unwrap();
+    assert_eq!(
+        journal.wait_durable(last, Duration::from_secs(10)),
+        WaitOutcome::Durable,
+        "{:?}",
+        journal.status()
+    );
+    assert!(sink.refused.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    assert!(journal.status().failure.is_none());
+    let paths: Vec<String> = all_records(&*file_sink, 0)
+        .into_iter()
+        .filter_map(|(_, record)| match record {
+            Record::File(op) => Some(op.path().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths.len(), 8);
+    for batch in all_batches(&*file_sink, 0) {
+        assert!(batch.bytes.len() <= 1500);
+    }
+
+    // One record the receiver still refuses: terminal, and not a fence.
+    let big = vec![b'q'; 4000];
+    let refused = journal.append(&put("too-big", &big)).unwrap();
+    match journal.wait_durable(refused, Duration::from_secs(10)) {
+        WaitOutcome::Failed(reason) => assert!(reason.contains("too large"), "{reason}"),
+        other => panic!("expected a terminal failure, got {other:?}"),
+    }
+    let status = journal.status();
+    assert!(status.failure.is_some());
+    assert!(!status.fenced, "a refusal by size is not a fence");
+    journal.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The status says when the journal stopped because the sink refused this process's fence
+/// (gardend exits with its fence code then).
+#[test]
+fn a_fence_refusal_is_reported_as_fenced() {
+    let dir = temp_dir("fenced-flag");
+    let file_sink = open_sink(&dir);
+    file_sink.claim_epoch(1).unwrap();
+    let journal = start(file_sink.clone(), 1, fast_config());
+    assert!(!journal.status().fenced);
+    file_sink.claim_epoch(2).unwrap();
+    let seq = journal.append(&put("after.json", b"2")).unwrap();
+    assert!(matches!(
+        journal.wait_durable(seq, Duration::from_secs(10)),
+        WaitOutcome::Failed(_)
+    ));
+    let status = journal.status();
+    assert!(status.failure.is_some());
+    assert!(status.fenced);
     journal.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }

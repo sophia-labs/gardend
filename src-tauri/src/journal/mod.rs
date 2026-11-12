@@ -50,6 +50,34 @@
 //! power at a batch boundary, which every crash-recovery pass in gardend (atomic renames,
 //! tail commits, projection stamps, the ledger fold's watermark) is written for.
 //!
+//! # Batches and calls
+//!
+//! A write site hands over its records in one call ([`Journal::append`]); the records of one
+//! call get consecutive sequence numbers, but they are split across batches at record
+//! boundaries like any others (a batch never passes the spill size, 8 MiB, and a record whose
+//! frame is larger travels as `journal.part` records). A crash between two batches of one call
+//! leaves a prefix that ends inside the call, and that is still a state the disk could hold:
+//!
+//! * The caller was never told the write succeeded: a reply waits for `durable` of the last
+//!   record it issued, so for every batch of the call.
+//! * Every record is an overwrite or a monotone merge of its own path, and the calls that
+//!   produce more than one record write one path each: the parts of one file put
+//!   (`journal.put-part`, assembled in `{path}.journal-part`, renamed by the last part) and the
+//!   parts of one large record (`journal.part`, applied by replay once the last part arrives).
+//!   A prefix that holds some parts leaves the target exactly as a crash in the middle of an
+//!   atomic write leaves it: the old file, and a temp file nobody reads. Replay drops a
+//!   `journal.part` run that never completes.
+//! * A multi-file operation (a document save: the record, its history, the graph touch, the
+//!   tail marker) was always several calls, and a power cut between them is what gardend's
+//!   recovery passes repair (`ensure_document_persistence_tail`, the read fence, the RDF seed
+//!   walk, the CRDT operation queue's recovery at boot). Splitting a call adds no new kind of
+//!   intermediate state: no call writes two paths.
+//!
+//! So no operation needs its records kept together. One record still cannot be split by the
+//! receiver: a batch of one record refused as too large (HTTP 413) stops the journal, and
+//! gardend exits so its supervisor starts a successor (a larger batch refused that way is
+//! split in two and sent again).
+//!
 //! Replay may start below the checkpoint's true position (a watermark under-claims):
 //! every record is an overwrite (a put, a remove, a range write at a fixed offset) or a
 //! monotone merge (a Y.Doc update, ledger frames, a RocksDB batch replayed over the
@@ -79,6 +107,7 @@
 // Nothing outside the tests calls the journal until the write-path lane wires it.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod derive;
 pub(crate) mod file_sink;
 pub(crate) mod http_sink;
 pub(crate) mod plane;
@@ -116,9 +145,10 @@ pub(crate) struct JournalConfig {
     pub(crate) max_batch_bytes: usize,
     /// Signal lag when the oldest unshipped record is this old (1 s).
     pub(crate) lag_bound: Duration,
-    /// A call whose records would carry a non-empty open batch past this size seals it
-    /// first, so an oversized record travels alone (8 MiB). The HTTP sink sends a batch
-    /// above its request size in parts.
+    /// No batch passes this size (8 MiB): a record that would carry a non-empty open batch
+    /// past it seals the batch first, and a record whose frame alone is larger travels as
+    /// `journal.part` records of at most this size. The HTTP sink sends a batch above its
+    /// request size (also 8 MiB) in parts.
     pub(crate) spill_bytes: usize,
     /// Refuse admission when this many bytes are sequenced and not committed (256 MiB).
     pub(crate) max_pending_bytes: usize,
@@ -162,6 +192,9 @@ pub(crate) struct JournalStatus {
     pub(crate) lagging: bool,
     /// Terminal: nothing more becomes durable.
     pub(crate) failure: Option<String>,
+    /// The failure is a fence: the sink refused this process's epoch (a successor holds the
+    /// graph). gardend exits with its fence code (4).
+    pub(crate) fenced: bool,
     /// The most recent retryable sink error.
     pub(crate) last_error: Option<String>,
     pub(crate) unshipped_bytes: usize,
@@ -393,7 +426,8 @@ impl Journal {
     }
 
     /// Sequence one write's records, after its local effect, as consecutive sequence
-    /// numbers in one batch. Returns the last one (the last issued, for no records).
+    /// numbers (split across batches at record boundaries, see "Batches and calls"). Returns
+    /// the last one (the last issued, for no records).
     ///
     /// Never blocks on the sink. If a record cannot be encoded the effect is on disk with
     /// no record, so an ingest barrier takes its place: the write becomes durable only

@@ -36,7 +36,8 @@ use crate::durable_plane::{DurableAck, JournalSeq};
 /// The reference receiver's state.
 struct Receiver {
     sink: Arc<FileSink>,
-    parts: Mutex<HashMap<u64, BTreeMap<u32, Vec<u8>>>>,
+    /// Staged parts by (epoch, first sequence), as the Durable Object keys them.
+    parts: Mutex<HashMap<(u64, u64), BTreeMap<u32, Vec<u8>>>>,
     /// Answer every request with this status while it is not zero.
     refuse_with: AtomicU16,
     /// Answer this many more requests 503.
@@ -155,7 +156,7 @@ async fn append(
                 .parts
                 .lock()
                 .unwrap()
-                .remove(&first)
+                .remove(&(fence.epoch, first))
                 .unwrap_or_default();
             if staged.len() as u64 != count || !staged.keys().copied().eq(0..count as u32) {
                 return answer(400, json!({ "error": "parts" }));
@@ -209,7 +210,7 @@ async fn put_part(
         .parts
         .lock()
         .unwrap()
-        .entry(first)
+        .entry((fence.epoch, first))
         .or_default()
         .insert(index, body.to_vec());
     receiver.parts_received.fetch_add(1, Ordering::SeqCst);

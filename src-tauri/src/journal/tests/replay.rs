@@ -491,3 +491,93 @@ fn ydoc_deltas_replay_into_the_rooms_sidecar() {
         let _ = fs::remove_dir_all(path);
     }
 }
+
+/// A record carried by `journal.part` records is applied once its last part arrives, even
+/// across batches; a run a crash cut short (the next process went on from the head) is
+/// dropped, and so is a run whose first parts lie below the replay's starting watermark.
+#[test]
+fn parts_are_joined_across_batches_and_an_unfinished_run_is_dropped() {
+    let doc = Doc::new();
+    let delta = paragraph(&doc, "joined from parts");
+    let room = "graphs/g/ydocs/documents/d/update-v1.bin";
+    let frame = encode_records(
+        &OriginId("journal".to_string()),
+        1,
+        1,
+        &[Record::ydoc(room, &delta)],
+    )
+    .unwrap();
+    let third = frame.len() / 3 + 1;
+    let parts: Vec<Record<'_>> = frame
+        .chunks(third)
+        .enumerate()
+        .map(|(index, slice)| Record::Part {
+            offset: (index * third) as u64,
+            total: frame.len() as u64,
+            bytes: Cow::Borrowed(slice),
+        })
+        .collect();
+    assert_eq!(parts.len(), 3);
+    let fence = Fence::new(0, "holder");
+
+    // Whole: two parts in one batch, the third in the next.
+    let dir = temp_dir("replay-parts-whole");
+    let sink = open_sink(&dir);
+    sink.append(&fence, &hand_batch(1, &parts[..2])).unwrap();
+    sink.append(&fence, &hand_batch(3, &parts[2..])).unwrap();
+    let fresh = temp_dir("replay-parts-whole-profile");
+    let report = replay(&*sink, JournalSeq(0), &Appliers::for_profile(&fresh), PAGE).unwrap();
+    assert_eq!(report.dropped_parts, 0);
+    let rebuilt = Doc::new();
+    rebuilt
+        .transact_mut()
+        .apply_update(Update::decode_v1(&fs::read(fresh.join(room)).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(doc_text(&rebuilt), doc_text(&doc));
+
+    // Cut short: two parts committed, then the next process's own record at the head.
+    let cut = temp_dir("replay-parts-cut");
+    let sink = open_sink(&cut);
+    sink.append(&fence, &hand_batch(1, &parts[..2])).unwrap();
+    sink.append(
+        &fence,
+        &hand_batch(3, &Record::put("after.txt", b"next process")),
+    )
+    .unwrap();
+    let profile = temp_dir("replay-parts-cut-profile");
+    let report = replay(
+        &*sink,
+        JournalSeq(0),
+        &Appliers::for_profile(&profile),
+        PAGE,
+    )
+    .unwrap();
+    assert_eq!(report.dropped_parts, 1);
+    assert!(
+        !profile.join(room).exists(),
+        "an unfinished record left an effect"
+    );
+    assert_eq!(
+        fs::read(profile.join("after.txt")).unwrap(),
+        b"next process"
+    );
+
+    // A run whose first part a checkpoint covers (replay starts above it).
+    let covered = temp_dir("replay-parts-covered");
+    let sink = open_sink(&covered);
+    sink.append(&fence, &hand_batch(1, &parts[..1])).unwrap();
+    sink.append(&fence, &hand_batch(2, &parts[1..])).unwrap();
+    let profile2 = temp_dir("replay-parts-covered-profile");
+    let report = replay(
+        &*sink,
+        JournalSeq(1),
+        &Appliers::for_profile(&profile2),
+        PAGE,
+    )
+    .unwrap();
+    assert!(report.dropped_parts >= 1);
+    assert!(!profile2.join(room).exists());
+    for path in [&dir, &fresh, &cut, &profile, &covered, &profile2] {
+        let _ = fs::remove_dir_all(path);
+    }
+}

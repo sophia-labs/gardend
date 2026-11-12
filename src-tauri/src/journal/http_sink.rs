@@ -291,6 +291,12 @@ impl HttpSink {
                 409 if answer.field("error").as_deref() == Some("epoch") => {
                     return Err(answer.fenced())
                 }
+                413 => {
+                    return Err(SinkError::TooLarge(format!(
+                        "PUT {url}: {}",
+                        answer.detail()
+                    )))
+                }
                 status if retryable_status(status) => {
                     return Err(SinkError::Unavailable(answer.detail()))
                 }
@@ -341,6 +347,10 @@ impl JournalSink for HttpSink {
             },
             409 if error.as_deref() == Some("epoch") => Err(answer.fenced()),
             409 => Err(SinkError::Conflict(answer.detail())),
+            413 => Err(SinkError::TooLarge(format!(
+                "POST {url}: {}",
+                answer.detail()
+            ))),
             // The body was damaged on the way, or parts went missing: send it again.
             400 if matches!(error.as_deref(), Some("digest") | Some("parts")) => {
                 Err(SinkError::Unavailable(answer.detail()))

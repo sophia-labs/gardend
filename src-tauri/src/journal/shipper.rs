@@ -15,6 +15,58 @@ use super::sink::{Batch, Fence, JournalSink, SinkError};
 use super::{JournalConfig, JournalStatus};
 use crate::durable_plane::JournalSeq;
 
+/// `batch` as two batches, cut at the frame boundary nearest its middle byte: `None` for a
+/// batch of one record. Frames are `[u32 LE body length][body]`.
+pub(super) fn split_batch(batch: &Batch) -> Option<(Batch, Batch)> {
+    let count = batch.last_seq.0.checked_sub(batch.first_seq.0)? + 1;
+    if count < 2 {
+        return None;
+    }
+    let bytes = &batch.bytes;
+    let mut ends = Vec::with_capacity(count as usize);
+    let mut position = 0usize;
+    while position < bytes.len() {
+        let prefix: [u8; 4] = bytes.get(position..position + 4)?.try_into().ok()?;
+        position = position.checked_add(4 + u32::from_le_bytes(prefix) as usize)?;
+        if position > bytes.len() {
+            return None;
+        }
+        ends.push(position);
+    }
+    if ends.len() as u64 != count {
+        return None;
+    }
+    let half = bytes.len() / 2;
+    let (index, cut) = ends[..ends.len() - 1]
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by_key(|(_, end)| end.abs_diff(half))?;
+    let split_seq = batch.first_seq.0 + index as u64;
+    let left = Batch {
+        first_seq: batch.first_seq,
+        last_seq: JournalSeq(split_seq),
+        epoch: batch.epoch,
+        sealed_ms: batch.sealed_ms,
+        bytes: bytes[..cut].to_vec(),
+    };
+    let right = Batch {
+        first_seq: JournalSeq(split_seq + 1),
+        last_seq: batch.last_seq,
+        epoch: batch.epoch,
+        sealed_ms: batch.sealed_ms,
+        bytes: bytes[cut..].to_vec(),
+    };
+    Some((left, right))
+}
+
+/// How much of a too-large frame one `journal.part` record carries: the spill size less room
+/// for the part's own header (a few hundred bytes), so a part's frame never passes it.
+pub(super) fn part_payload_bytes(config: &JournalConfig) -> usize {
+    let spill = config.spill_bytes.max(2);
+    spill.saturating_sub((spill / 2).min(4096)).max(1)
+}
+
 pub(super) fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -101,6 +153,8 @@ pub(super) struct State {
     pub(super) barriers: VecDeque<u64>,
     /// Terminal: nothing more ships and every waiter is answered with it.
     pub(super) failure: Option<String>,
+    /// The failure was the sink refusing this process's fence: a successor holds the graph.
+    pub(super) fenced: bool,
     /// The most recent retryable sink error, cleared by the next success.
     pub(super) last_error: Option<String>,
     pub(super) closing: bool,
@@ -139,6 +193,7 @@ impl State {
             truncate_to: None,
             barriers: VecDeque::new(),
             failure: None,
+            fenced: false,
             last_error: None,
             closing: false,
             abandon: false,
@@ -166,6 +221,7 @@ impl State {
             barrier: self.barriers.front().copied(),
             lagging: self.lagging_at(now, lag_bound),
             failure: self.failure.clone(),
+            fenced: self.fenced,
             last_error: self.last_error.clone(),
             unshipped_bytes: self.unshipped_bytes,
         }
@@ -184,32 +240,35 @@ impl State {
             .or(self.open.oldest)
     }
 
-    /// Add one call's frames to the open batch. A call's records always share a batch: a
-    /// call that would carry a non-empty open batch past the spill size seals it first.
+    /// Add one call's frames (sequences `first`, `first + 1`, ...) to the open batch, splitting
+    /// the call across batches at record boundaries: a frame that would carry a non-empty open
+    /// batch past the spill size seals it first, and a batch that reaches the size target is
+    /// sealed. No frame is larger than the spill size ([`Shared::push_records`] cuts larger
+    /// ones into `journal.part` records), so no batch is either. Why a call may span batches,
+    /// and why a prefix that ends inside one is still a state a disk could hold: the module
+    /// documentation of `journal` ("Batches and calls").
     pub(super) fn push(
         &mut self,
         config: &JournalConfig,
         first: u64,
-        last: u64,
         frames: Vec<Vec<u8>>,
         now: Instant,
     ) {
-        let size: usize = frames.iter().map(Vec::len).sum();
-        if !self.open.is_empty() && self.open.bytes.len() + size > config.spill_bytes {
-            self.seal_open();
-        }
-        if self.open.is_empty() {
-            self.open.first_seq = first;
-            self.open.oldest = Some(now);
-        }
-        self.open.last_seq = last;
-        self.open.bytes.reserve(size);
-        for frame in frames {
+        for (offset, frame) in frames.into_iter().enumerate() {
+            let seq = first + offset as u64;
+            if !self.open.is_empty() && self.open.bytes.len() + frame.len() > config.spill_bytes {
+                self.seal_open();
+            }
+            if self.open.is_empty() {
+                self.open.first_seq = seq;
+                self.open.oldest = Some(now);
+            }
+            self.open.last_seq = seq;
+            self.unshipped_bytes += frame.len();
             self.open.bytes.extend_from_slice(&frame);
-        }
-        self.unshipped_bytes += size;
-        if self.open.bytes.len() >= config.max_batch_bytes {
-            self.seal_open();
+            if self.open.bytes.len() >= config.max_batch_bytes {
+                self.seal_open();
+            }
         }
     }
 
@@ -278,6 +337,32 @@ impl State {
             deadline = earliest(deadline, at);
         }
         deadline
+    }
+
+    /// Replace the front sealed batch (which starts at `first`) by two batches cut at the
+    /// record boundary nearest its middle byte. `false` when it holds one record (or is not the
+    /// front any more, or cannot be read as frames).
+    pub(super) fn split_front(&mut self, first: u64) -> bool {
+        let Some(front) = self.sealed.front() else {
+            return false;
+        };
+        if front.batch.first_seq.0 != first {
+            return false;
+        }
+        let Some((left, right)) = split_batch(&front.batch) else {
+            return false;
+        };
+        let oldest = front.oldest;
+        self.sealed.pop_front();
+        self.sealed.push_front(Pending {
+            batch: Arc::new(right),
+            oldest,
+        });
+        self.sealed.push_front(Pending {
+            batch: Arc::new(left),
+            oldest,
+        });
+        true
     }
 
     /// The batch ending at `last` committed.
@@ -366,8 +451,11 @@ impl Shared {
         self.lag_wake.notify_all();
     }
 
-    /// Sequence and frame `prepared` as one call and add it to the open batch. On an
-    /// encoding error nothing changes and the reason is returned.
+    /// Sequence and frame `prepared` as one call and add it to the open batch (which it may
+    /// seal and continue in a new one, at record boundaries). A record whose frame is larger
+    /// than the spill size travels as `journal.part` records, one sequence number each, the
+    /// slices of its whole frame in order. On an encoding error nothing changes and the
+    /// reason is returned.
     pub(super) fn push_records(
         &self,
         state: &mut State,
@@ -379,19 +467,41 @@ impl Shared {
             return Ok(None);
         }
         let first = state.next_seq;
+        let mut seq = first;
         let mut frames = Vec::with_capacity(prepared.len());
-        for (offset, record) in prepared.iter().enumerate() {
-            let seq = first + offset as u64;
-            let hlc = state.clock.now(wall);
+        let part_bytes = part_payload_bytes(&self.config);
+        let mut clock = state.clock.clone();
+        for record in prepared {
+            let hlc = clock.now(wall);
             let frame = record.frame(&self.origin, seq, hlc).map_err(|error| {
                 format!(
                     "journal record {seq} ({}) cannot be encoded: {error}",
                     record.kind()
                 )
             })?;
-            frames.push(frame);
+            if frame.len() <= self.config.spill_bytes {
+                frames.push(frame);
+                seq += 1;
+                continue;
+            }
+            let total = frame.len() as u64;
+            for (index, slice) in frame.chunks(part_bytes).enumerate() {
+                let part = Record::Part {
+                    offset: (index * part_bytes) as u64,
+                    total,
+                    bytes: Cow::Borrowed(slice),
+                };
+                let part_frame = Prepared::of(&part)
+                    .frame(&self.origin, seq, clock.now(wall))
+                    .map_err(|error| {
+                        format!("journal record {seq} (a part) cannot be encoded: {error}")
+                    })?;
+                frames.push(part_frame);
+                seq += 1;
+            }
         }
-        let last = first + prepared.len() as u64 - 1;
+        let last = seq - 1;
+        state.clock = clock;
         state.next_seq = last + 1;
         state.started = true;
         if prepared
@@ -400,7 +510,7 @@ impl Shared {
         {
             state.last_effect = last;
         }
-        state.push(&self.config, first, last, frames, now);
+        state.push(&self.config, first, frames, now);
         Ok(Some(last))
     }
 
@@ -479,10 +589,13 @@ pub(super) fn run(shared: Arc<Shared>) {
                         &mut state,
                         format!("truncate through {through}: {reason}"),
                     ),
-                    Err(error) => shared.fail(
-                        &mut state,
-                        format!("the sink refused to truncate through {through}: {error}"),
-                    ),
+                    Err(error) => {
+                        state.fenced |= matches!(error, SinkError::Fenced { .. });
+                        shared.fail(
+                            &mut state,
+                            format!("the sink refused to truncate through {through}: {error}"),
+                        )
+                    }
                 }
                 shared.publish(&state);
                 continue;
@@ -511,10 +624,31 @@ pub(super) fn run(shared: Arc<Shared>) {
                             );
                         }
                     }
-                    Err(error) => shared.fail(
-                        &mut state,
-                        format!("the sink refused batch {first}..={last}: {error}"),
-                    ),
+                    Err(SinkError::TooLarge(reason)) => {
+                        // Split at a record boundary and send the halves; one record still
+                        // refused cannot be made smaller (its sequence number is issued).
+                        if !state.split_front(first) {
+                            shared.fail(
+                                &mut state,
+                                format!(
+                                    "the sink refused batch {first}..={last} as too large and it \
+                                     holds one record: {reason}"
+                                ),
+                            );
+                        } else {
+                            log::warn!(
+                                "journal: the sink refused batch {first}..={last} as too large \
+                                 ({reason}); split at a record boundary and resent"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        state.fenced |= matches!(error, SinkError::Fenced { .. });
+                        shared.fail(
+                            &mut state,
+                            format!("the sink refused batch {first}..={last}: {error}"),
+                        )
+                    }
                 }
                 shared.publish(&state);
                 continue;
