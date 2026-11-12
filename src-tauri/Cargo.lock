@@ -2686,6 +2686,7 @@ dependencies = [
  "aws-smithy-http-client",
  "axum",
  "base64 0.22.1",
+ "blake3",
  "candle-core",
  "chrono",
  "env_logger",
@@ -2744,6 +2745,7 @@ dependencies = [
  "uuid",
  "yrs",
  "zip 8.6.0",
+ "zstd",
 ]
 
 [[package]]
