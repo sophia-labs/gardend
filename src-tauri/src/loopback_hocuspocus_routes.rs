@@ -516,8 +516,9 @@ async fn doc_room(
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     ws.on_upgrade(move |socket| {
         async move {
+            let activity = socket_lease.activity();
             let _socket_lease = socket_lease;
-            serve_convergent(socket, room, app, graph_id, access).await;
+            serve_convergent(socket, room, app, graph_id, access, activity).await;
         }
         .instrument(parent)
         .with_subscriber(dispatch)
@@ -606,8 +607,9 @@ async fn workspace_room(
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     ws.on_upgrade(move |socket| {
         async move {
+            let activity = socket_lease.activity();
             let _socket_lease = socket_lease;
-            serve_convergent(socket, room, app, graph_id, access).await;
+            serve_convergent(socket, room, app, graph_id, access, activity).await;
         }
         .instrument(parent)
         .with_subscriber(dispatch)

@@ -3575,6 +3575,11 @@ pub(crate) const LEDGER_VERSION_CLOSE: u16 = 4410;
 /// The close code for an update that does not decode; the reason is the decode message.
 pub(crate) const LEDGER_DECODE_CLOSE: u16 = 4400;
 
+/// The close code for a socket that has carried no document edit for the cell's idle period
+/// (awareness and protocol traffic do not count). The reason reads `idle`. A client should not
+/// reconnect on it until the user is active again.
+pub(crate) const SOCKET_IDLE_CLOSE: u16 = 4408;
+
 /// The close code when the graph cannot store changes right now (its journal lags past its bound,
 /// or has stopped): nothing the socket sent after the last stored change is kept, and the client
 /// re-sends it on reconnect (y-sync does that from its own state).
@@ -3824,6 +3829,7 @@ pub(crate) async fn serve_convergent<C: Convergent>(
     app: AppHandle,
     graph_id: String,
     access: RoomAccess,
+    activity: crate::cell_lifecycle::SocketActivity,
 ) {
     let connection_id = NEXT_CONVERGENT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let kind = room.kind();
@@ -3876,9 +3882,27 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                     None => std::future::pending::<()>().await,
                 }
             } => break,
+            // The journal lags past its bound or has stopped: what the socket sends now could
+            // not be stored, so the client is told to reconnect and re-send (4503).
             reason = journal_trouble(&mut journal_status) => {
                 log::warn!("closing websocket room for {graph_id}: {reason}");
-                let _ = sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason)).await;
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason)),
+                )
+                .await;
+                break;
+            }
+            // A socket with no document edit for the idle period is closed, so an
+            // open tab cannot hold the cell awake (4408: do not reconnect until the
+            // person is active again). Pends forever with no idle TTL.
+            _ = activity.quiet_past_idle_period() => {
+                log::info!("closing quiet websocket for {graph_id}: no document edit within the idle period");
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(SOCKET_IDLE_CLOSE, "idle")),
+                )
+                .await;
                 break;
             }
             frame = stream.next() => {
@@ -4077,8 +4101,14 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                         } else {
                             None
                         };
+                        let carries_edit = !payload_is_empty(kind, &update);
                         match room.apply(&update, connection_id).await {
                             Ok(applied) => {
+                                // A peer's document edit is external activity;
+                                // an empty sync reply is not.
+                                if carries_edit {
+                                    activity.edit_received();
+                                }
                                 // A ledger room ships what it applied on its own timer (the ship
                                 // task `LedgerRoom::apply` arms), so a connection that goes quiet,
                                 // or a server-side append, still reaches every peer.

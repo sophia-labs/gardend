@@ -45,6 +45,29 @@ pub(crate) fn loopback_core_router() -> Router<Arc<LoopbackState>> {
 /// never writes; a frame that would change the room closes it with 4403).
 pub(crate) const CELL_CAPABILITIES: &[&str] = &["viewer-rooms-v1"];
 
+/// The activity snapshot a supervisor reads to decide whether to stop this cell.
+/// Additive: every field is new, none replaces an existing health field. `/health`
+/// itself never counts as activity (see `cell_activity_middleware`).
+fn activity_json(lifecycle: &crate::cell_lifecycle::CellLifecycle) -> serde_json::Value {
+    let snapshot = lifecycle.snapshot();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+    let idle_for_ms = snapshot.idle_for.as_millis();
+    serde_json::json!({
+        "lastExternalActivityAtMs": u64::try_from(now_ms.saturating_sub(idle_for_ms)).unwrap_or(0),
+        "idleForMs": u64::try_from(idle_for_ms).unwrap_or(u64::MAX),
+        "idleTtlSeconds": snapshot.idle_ttl.map(|ttl| ttl.as_secs()),
+        "openWebsockets": snapshot.open_websockets,
+        "socketsWithEditsInWindow": snapshot.sockets_with_recent_edits,
+        "inFlightRequests": snapshot.in_flight_requests,
+        "backgroundJobs": snapshot.background_jobs,
+        "backgroundLeases": snapshot.background_leases,
+        "idle": snapshot.is_idle(),
+    })
+}
+
 pub(crate) async fn loopback_health(State(state): State<Arc<LoopbackState>>) -> Response {
     // The cell is a self-contained in-process runtime (Oxigraph + CRDT engine);
     // there is no Redis or other external dependency to report on. Keep the
@@ -79,6 +102,7 @@ pub(crate) async fn loopback_health(State(state): State<Arc<LoopbackState>>) -> 
         Json(serde_json::json!({
             "status": "fenced",
             "capabilities": CELL_CAPABILITIES,
+            "activity": activity_json(&state.lifecycle),
         }))
         .into_response()
     } else {
@@ -91,6 +115,7 @@ pub(crate) async fn loopback_health(State(state): State<Arc<LoopbackState>>) -> 
             // records the version it was built against.
             "blockContract": crate::crdt_engine::block_contract::contract_status(),
             "capabilities": CELL_CAPABILITIES,
+            "activity": activity_json(&state.lifecycle),
         }))
         .into_response()
     }
