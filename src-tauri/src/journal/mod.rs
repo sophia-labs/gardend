@@ -40,8 +40,11 @@
 //!    orders arbitrarily were concurrent and on different paths, and a power cut could
 //!    leave the disk holding either one without the other, because nothing ordered them.
 //! 5. A batch is a contiguous range of the sequence that commits whole, and a sink
-//!    accepts a batch only at `head + 1`. So the sink always holds a prefix cut at a
-//!    batch boundary.
+//!    accepts a batch only at `max(head, floor) + 1`. The floor is the watermark of the
+//!    newest committed checkpoint, and it can pass `head`: a checkpoint covers batches the
+//!    sink never received (held behind an ingest barrier, or still unshipped when the
+//!    checkpoint committed), which are then dropped, not shipped. So the sink, together
+//!    with the checkpoint at its floor, always holds a prefix cut at a batch boundary.
 //!
 //! So replaying the sink's batches over a checkpoint reproduces exactly a disk that lost
 //! power at a batch boundary, which every crash-recovery pass in gardend (atomic renames,
@@ -66,9 +69,10 @@
 //!   time is a safe stand-in).
 //! * Call [`Journal::ingest_barrier`] after any write that reaches the disk without a
 //!   record (a bulk load), before the next write to that store.
-//! * Take [`Journal::seal_for_checkpoint`] before the dirty rooms are flushed and the
-//!   capture starts, and pass it to [`Journal::checkpoint_committed`] only once that
-//!   checkpoint has committed.
+//! * Take [`Journal::seal_for_checkpoint`] (or [`Journal::checkpoint_cut`]) before the
+//!   dirty rooms are flushed and the capture starts, and pass it to
+//!   [`Journal::checkpoint_committed`] only once that checkpoint's pointer commit has
+//!   succeeded. `plane::JournaledPlane` does both, in that order, for every checkpoint.
 //! * Stop accepting writes when [`Journal::admission`] says so; on a terminal failure
 //!   (an epoch refused), stop the process: nothing it does can become durable.
 
@@ -83,10 +87,10 @@ pub(crate) mod replay;
 pub(crate) mod shipper;
 pub(crate) mod sink;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -97,7 +101,7 @@ use tokio::sync::watch;
 use self::record::{Prepared, Record};
 use self::shipper::{wall_ms, Shared, State};
 use self::sink::{Fence, JournalSink};
-use crate::durable_plane::{DurableAck, DurableWait, JournalSeq};
+use crate::durable_plane::{DurableAck, DurableWait, JournalCut, JournalSeq};
 
 /// How the journal batches and ships. The defaults are the design's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,8 +156,9 @@ pub(crate) struct JournalStatus {
     pub(crate) checkpointed: u64,
     /// The first ingest barrier still waiting for a checkpoint: one is owed.
     pub(crate) barrier: Option<u64>,
-    /// The oldest unshipped record is older than the lag bound: stop accepting writes and
-    /// close sockets.
+    /// The oldest unshipped record is at least the lag bound old: stop accepting writes and
+    /// close sockets. Computed from the clock whenever the status is read or published (the
+    /// lag watch publishes the moment the bound passes, even while a sink request hangs).
     pub(crate) lagging: bool,
     /// Terminal: nothing more becomes durable.
     pub(crate) failure: Option<String>,
@@ -296,6 +301,7 @@ where
 pub(crate) struct Journal {
     shared: Arc<Shared>,
     shipper: Mutex<Option<JoinHandle<()>>>,
+    lag_watch: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Journal {
@@ -312,7 +318,7 @@ impl Journal {
             JournalError::Invalid(format!("journal origin {:?}: {error}", config.origin))
         })?;
         let state = State::new(&config, fence.epoch);
-        let (status, _) = watch::channel(state.status());
+        let (status, _) = watch::channel(state.status(Instant::now(), config.lag_bound));
         let shared = Arc::new(Shared {
             config,
             origin,
@@ -321,8 +327,10 @@ impl Journal {
             state: Mutex::new(state),
             wake: Condvar::new(),
             progress: Condvar::new(),
+            lag_wake: Condvar::new(),
             status,
             durable_hint: AtomicU64::new(0),
+            lag_published: AtomicBool::new(false),
         });
         let worker = shared.clone();
         let handle = std::thread::Builder::new()
@@ -331,10 +339,30 @@ impl Journal {
             .map_err(|error| {
                 JournalError::Invalid(format!("start the journal shipper: {error}"))
             })?;
-        Ok(Arc::new(Journal {
-            shared,
+        let journal = Journal {
+            shared: shared.clone(),
             shipper: Mutex::new(Some(handle)),
-        }))
+            lag_watch: Mutex::new(None),
+        };
+        let watcher = shared;
+        let lag_watch = std::thread::Builder::new()
+            .name("journal-lag".to_string())
+            .spawn(move || shipper::watch_lag(watcher))
+            .map_err(|error| {
+                JournalError::Invalid(format!("start the journal lag watch: {error}"))
+            })?;
+        *journal
+            .lag_watch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(lag_watch);
+        Ok(Arc::new(journal))
+    }
+
+    /// The fence every append and truncation carries: the epoch and holder the authority
+    /// minted for this process. The object plane's commits carry the same pair
+    /// (`durable_plane::joined` builds both from one configuration).
+    pub(crate) fn fence(&self) -> &Fence {
+        &self.shared.fence
     }
 
     /// After replay: continue the sequence above everything the sink and the hydrated
@@ -350,6 +378,9 @@ impl Journal {
         let top = point.head.0.max(point.floor.0).max(point.checkpoint.0);
         state.next_seq = top + 1;
         state.durable = top;
+        // What the sink holds above the checkpoint changed the disk as far as anyone can
+        // tell, so the next checkpoint must claim it before the sink may drop it.
+        state.last_effect = top;
         state.checkpointed = point.floor.0.max(point.checkpoint.0);
         if point.floor.0 < point.checkpoint.0 {
             // The checkpoint covers records the sink still holds (or never saw): the sink
@@ -396,6 +427,8 @@ impl Journal {
             }
         };
         self.shared.wake.notify_one();
+        // A first unshipped record starts the lag clock.
+        self.shared.lag_wake.notify_one();
         Ok(JournalSeq(seq))
     }
 
@@ -445,13 +478,25 @@ impl Journal {
     /// was appended, so a capture that starts after this (and after the dirty rooms are
     /// flushed) contains them all.
     pub(crate) fn seal_for_checkpoint(&self) -> Result<JournalSeq, JournalError> {
+        self.checkpoint_cut().map(|cut| cut.sealed)
+    }
+
+    /// [`Journal::seal_for_checkpoint`], with the last sequence at or below `H0` whose record
+    /// changed the disk ([`JournalCut::effects`]): a checkpoint whose base already covers
+    /// that needs no new manifest, although the checkpoint markers this journal sequences
+    /// after each commit moved `H0` on.
+    pub(crate) fn checkpoint_cut(&self) -> Result<JournalCut, JournalError> {
         let mut state = self.shared.lock();
         if let Some(failure) = &state.failure {
             return Err(JournalError::Failed(failure.clone()));
         }
         state.seal_open();
         self.shared.wake.notify_one();
-        Ok(JournalSeq(state.issued()))
+        let sealed = state.issued();
+        Ok(JournalCut {
+            sealed: JournalSeq(sealed),
+            effects: JournalSeq(state.last_effect.min(sealed)),
+        })
     }
 
     /// A checkpoint whose watermark is `watermark` (an `H0` from
@@ -640,11 +685,15 @@ impl Journal {
         JournalSeq(self.shared.lock().issued())
     }
 
+    /// The status as of now: `lagging` is computed from the clock at this call.
     pub(crate) fn status(&self) -> JournalStatus {
-        self.shared.lock().status()
+        self.shared
+            .lock()
+            .status(Instant::now(), self.shared.config.lag_bound)
     }
 
-    /// Watch the status (lag, failure, barrier, durable progress).
+    /// Watch the status (lag, failure, barrier, durable progress). A change of `lagging` is
+    /// published when the clock crosses the lag bound, whatever the shipper is doing.
     pub(crate) fn subscribe(&self) -> watch::Receiver<JournalStatus> {
         self.shared.status.subscribe()
     }
@@ -656,10 +705,12 @@ impl Journal {
         if let Some(failure) = &state.failure {
             return Admission::Failed(failure.clone());
         }
-        if let Some(oldest) = state.oldest_unshipped() {
-            let age = Instant::now().saturating_duration_since(oldest);
-            if age >= self.shared.config.lag_bound {
-                return Admission::Lagging { oldest: age };
+        let now = Instant::now();
+        if state.lagging_at(now, self.shared.config.lag_bound) {
+            if let Some(oldest) = state.oldest_unshipped() {
+                return Admission::Lagging {
+                    oldest: now.saturating_duration_since(oldest),
+                };
             }
         }
         if state.unshipped_bytes > self.shared.config.max_pending_bytes {
@@ -674,13 +725,14 @@ impl Journal {
     /// [`Journal::seal_and_ship`] first to ship it.
     pub(crate) fn shutdown(&self) {
         self.stop();
-        let handle = self
-            .shipper
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(handle) = handle {
-            let _ = handle.join();
+        for slot in [&self.shipper, &self.lag_watch] {
+            let handle = slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(handle) = handle {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -693,12 +745,14 @@ impl Journal {
         }
         self.shared.publish(&state);
         self.shared.wake.notify_all();
+        self.shared.lag_wake.notify_all();
     }
 }
 
 impl Drop for Journal {
     fn drop(&mut self) {
-        // The shipper exits on its own once its request in flight returns.
+        // The shipper exits on its own once its request in flight returns; the lag watch
+        // at once.
         self.stop();
     }
 }

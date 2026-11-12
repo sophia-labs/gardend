@@ -3,14 +3,14 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use garden_ledger::{HlcClock, OriginId};
 use tokio::sync::watch;
 
-use super::record::{Prepared, Record};
+use super::record::{Prepared, Record, RecordKind};
 use super::sink::{Batch, Fence, JournalSink, SinkError};
 use super::{JournalConfig, JournalStatus};
 use crate::durable_plane::JournalSeq;
@@ -33,10 +33,15 @@ pub(super) struct Shared {
     pub(super) wake: Condvar,
     /// Wakes blocking waiters: progress or failure.
     pub(super) progress: Condvar,
+    /// Wakes the lag watch ([`watch_lag`]): a record, a publication, a stop.
+    pub(super) lag_wake: Condvar,
     /// What async waiters and the write path watch.
     pub(super) status: watch::Sender<JournalStatus>,
     /// The highest durable sequence, readable without the lock.
     pub(super) durable_hint: AtomicU64,
+    /// Whether the last published status said `lagging` (for the lag watch and the log
+    /// line at each transition; lag itself is computed from the clock).
+    pub(super) lag_published: AtomicBool,
 }
 
 /// A sealed batch that has not been committed yet.
@@ -83,6 +88,10 @@ pub(super) struct State {
     pub(super) in_flight: Option<u64>,
     /// Every record at or below is committed in the sink or covered by a checkpoint.
     pub(super) durable: u64,
+    /// The last sequence whose record changed the disk: anything but a checkpoint marker
+    /// (an ingest barrier counts, it stands for a bulk load). What `JournalCut::effects`
+    /// reports.
+    pub(super) last_effect: u64,
     /// The highest committed checkpoint watermark.
     pub(super) checkpointed: u64,
     /// A sink truncation owed before the next append.
@@ -94,7 +103,6 @@ pub(super) struct State {
     pub(super) failure: Option<String>,
     /// The most recent retryable sink error, cleared by the next success.
     pub(super) last_error: Option<String>,
-    pub(super) lagging: bool,
     pub(super) closing: bool,
     pub(super) abandon: bool,
     pub(super) running: bool,
@@ -122,12 +130,12 @@ impl State {
             sealed: VecDeque::new(),
             in_flight: None,
             durable: 0,
+            last_effect: 0,
             checkpointed: 0,
             truncate_to: None,
             barriers: VecDeque::new(),
             failure: None,
             last_error: None,
-            lagging: false,
             closing: false,
             abandon: false,
             running: false,
@@ -142,17 +150,26 @@ impl State {
         self.next_seq - 1
     }
 
-    pub(super) fn status(&self) -> JournalStatus {
+    /// The status as of `now`. `lagging` is a function of the clock: the oldest unshipped
+    /// record is at least `lag_bound` old. It is computed whenever the status is read or
+    /// published, never set by the shipper, which may be blocked inside a request.
+    pub(super) fn status(&self, now: Instant, lag_bound: Duration) -> JournalStatus {
         JournalStatus {
             issued: self.issued(),
             durable: self.durable,
             checkpointed: self.checkpointed,
             barrier: self.barriers.front().copied(),
-            lagging: self.lagging,
+            lagging: self.lagging_at(now, lag_bound),
             failure: self.failure.clone(),
             last_error: self.last_error.clone(),
             unshipped_bytes: self.unshipped_bytes,
         }
+    }
+
+    /// Whether the oldest unshipped record is at least `lag_bound` old at `now`.
+    pub(super) fn lagging_at(&self, now: Instant, lag_bound: Duration) -> bool {
+        self.oldest_unshipped()
+            .is_some_and(|oldest| now.saturating_duration_since(oldest) >= lag_bound)
     }
 
     pub(super) fn oldest_unshipped(&self) -> Option<Instant> {
@@ -252,11 +269,6 @@ impl State {
                 deadline = earliest(deadline, since + config.frame_delay);
             }
         }
-        if !self.lagging {
-            if let Some(oldest) = self.oldest_unshipped() {
-                deadline = earliest(deadline, oldest + config.lag_bound);
-            }
-        }
         if let Some(at) = self.retry_at {
             deadline = earliest(deadline, at);
         }
@@ -319,11 +331,24 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Tell every watcher what changed.
+    /// Tell every watcher what changed. The status is computed as of now, lag included.
     pub(super) fn publish(&self, state: &State) {
         self.durable_hint.store(state.durable, Ordering::Release);
-        self.status.send_replace(state.status());
+        let status = state.status(Instant::now(), self.config.lag_bound);
+        let was_lagging = self.lag_published.swap(status.lagging, Ordering::AcqRel);
+        if status.lagging != was_lagging {
+            if status.lagging {
+                log::warn!(
+                    "journal lags: the oldest unshipped record is older than {:?}",
+                    self.config.lag_bound
+                );
+            } else {
+                log::info!("journal caught up");
+            }
+        }
+        self.status.send_replace(status);
         self.progress.notify_all();
+        self.lag_wake.notify_all();
     }
 
     /// Stop for good.
@@ -333,6 +358,7 @@ impl Shared {
             state.failure = Some(reason);
         }
         self.wake.notify_all();
+        self.lag_wake.notify_all();
     }
 
     /// Sequence and frame `prepared` as one call and add it to the open batch. On an
@@ -363,6 +389,12 @@ impl Shared {
         let last = first + prepared.len() as u64 - 1;
         state.next_seq = last + 1;
         state.started = true;
+        if prepared
+            .iter()
+            .any(|record| record.kind() != RecordKind::Checkpoint)
+        {
+            state.last_effect = last;
+        }
         state.push(&self.config, first, last, frames, now);
         Ok(Some(last))
     }
@@ -392,24 +424,6 @@ impl Shared {
     }
 }
 
-fn refresh_lag(shared: &Shared, state: &mut State, now: Instant) {
-    let lagging = state
-        .oldest_unshipped()
-        .is_some_and(|oldest| now.saturating_duration_since(oldest) >= shared.config.lag_bound);
-    if lagging != state.lagging {
-        state.lagging = lagging;
-        if lagging {
-            log::warn!(
-                "journal lags: the oldest unshipped record is older than {:?}",
-                shared.config.lag_bound
-            );
-        } else {
-            log::info!("journal caught up");
-        }
-        shared.publish(state);
-    }
-}
-
 fn retry_later(config: &JournalConfig, state: &mut State, reason: String) {
     let wait = state.backoff;
     state.retry_at = Some(Instant::now() + wait);
@@ -436,7 +450,6 @@ pub(super) fn run(shared: Arc<Shared>) {
         if state.retry_at.is_some_and(|at| at <= now) {
             state.retry_at = None;
         }
-        refresh_lag(&shared, &mut state, now);
         // A time cut happens only when nothing sealed waits: while a request is in flight
         // the open batch keeps growing, which is the group commit.
         if state.sealed.is_empty() && state.open_due(&shared.config, now) {
@@ -526,4 +539,45 @@ pub(super) fn run(shared: Arc<Shared>) {
     }
     state.running = false;
     shared.publish(&state);
+}
+
+/// The lag watch: one small thread per journal that publishes the status at the moment the
+/// oldest unshipped record passes the lag bound. Lag is a function of the clock
+/// ([`State::status`]); what this thread adds is that somebody publishes when the clock
+/// crosses the bound, so `status()` readers and `subscribe()` watchers both learn it while
+/// the shipper is blocked inside a request to a sink that hangs. It sleeps until the next
+/// deadline, or until a record, a publication or a stop wakes it, and never touches the sink.
+pub(super) fn watch_lag(shared: Arc<Shared>) {
+    let bound = shared.config.lag_bound;
+    let mut state = shared.lock();
+    loop {
+        if state.abandon || state.failure.is_some() {
+            break;
+        }
+        let now = Instant::now();
+        let timeout = match state.oldest_unshipped() {
+            Some(oldest) if now.saturating_duration_since(oldest) >= bound => {
+                if !shared.lag_published.load(Ordering::Acquire) {
+                    shared.publish(&state);
+                }
+                // Lagging and said so: nothing to do until something changes.
+                None
+            }
+            Some(oldest) => Some((oldest + bound).saturating_duration_since(now)),
+            None => None,
+        };
+        state = match timeout {
+            Some(timeout) => {
+                shared
+                    .lag_wake
+                    .wait_timeout(state, timeout)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0
+            }
+            None => shared
+                .lag_wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        };
+    }
 }

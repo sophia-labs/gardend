@@ -395,13 +395,11 @@ fn an_epoch_mismatch_is_terminal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// IGNORED by the integration lane (cloud-4 wave 1): this fails deterministically (two runs). The
-// shipper thread blocks inside `sink.append` while the sink stalls, so `refresh_lag` never runs and the
-// `lagging` flag on the status watch is not published until the hung request returns (an HTTP sink's
-// timeout). `Journal::admission()` computes lag from the clock and is correct; only the watch/status
-// signal is late. Needs a design decision (a watchdog, or computing lag at read time). See the report.
+/// The lag bound fires while the one request in flight still hangs, and clears once the sink
+/// answers. Lag is a function of the clock (computed when the status is read or published),
+/// not a flag the shipper sets: the shipper is blocked inside `sink.append` for the whole
+/// stall, and the status and its watchers must know anyway.
 #[test]
-#[ignore = "journal lag flag is not published while a sink request hangs; see comment"]
 fn the_lag_bound_fires_and_clears() {
     let dir = temp_dir("lag");
     let file_sink = open_sink(&dir);
@@ -423,7 +421,11 @@ fn the_lag_bound_fires_and_clears() {
         .borrow_and_update()
         .lagging));
     assert!(started.elapsed() >= lag_bound, "{:?}", started.elapsed());
+    assert!(journal.status().lagging);
     assert!(matches!(journal.admission(), Admission::Lagging { .. }));
+    // All of it while the first request is still out and hanging.
+    assert_eq!(sink.attempts(), 1);
+    assert_eq!(file_sink.head(), JournalSeq(0));
     sink.stall(false);
     assert_eq!(
         journal.wait_durable(seq, Duration::from_secs(10)),
@@ -433,6 +435,67 @@ fn the_lag_bound_fires_and_clears() {
         .status()
         .lagging));
     assert_eq!(journal.admission(), Admission::Open);
+    journal.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A watcher is woken (not merely able to poll) when the lag bound passes while the sink
+/// still hangs: `changed()` resolves with `lagging` set, the request is still the first one
+/// out, and nothing has reached the sink. Before the clock reaches the bound, no lagging
+/// status is published.
+#[test]
+fn a_subscriber_is_notified_of_lag_while_the_sink_still_hangs() {
+    let dir = temp_dir("lag-notify");
+    let file_sink = open_sink(&dir);
+    let sink = FaultySink::new(file_sink.clone());
+    let lag_bound = Duration::from_millis(800);
+    let journal = start(
+        sink.clone(),
+        0,
+        JournalConfig {
+            lag_bound,
+            ..fast_config()
+        },
+    );
+    let mut status = journal.subscribe();
+    sink.stall(true);
+    let started = Instant::now();
+    journal.append(&put("typing.bin", b"keystrokes")).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || sink.attempts() == 1));
+    // No status says `lagging` before the clock reaches the bound.
+    let early = status.borrow_and_update().lagging;
+    assert!(
+        !early || started.elapsed() >= lag_bound,
+        "lagging published after {:?}",
+        started.elapsed()
+    );
+    let notified = super::block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if status.changed().await.is_err() {
+                    return None;
+                }
+                let current = status.borrow_and_update().clone();
+                if current.lagging {
+                    return Some((started.elapsed(), current));
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    });
+    let (elapsed, seen) = notified.expect("a lagging status was published while the sink hung");
+    assert!(elapsed >= lag_bound, "published lagging after {elapsed:?}");
+    assert!(seen.durable < seen.issued, "{seen:?}");
+    // The sink is still hanging on the same first request.
+    assert_eq!(sink.attempts(), 1);
+    assert_eq!(sink.max_in_flight(), 1);
+    assert_eq!(file_sink.head(), JournalSeq(0));
+    sink.stall(false);
+    assert!(wait_until(Duration::from_secs(10), || !journal
+        .status()
+        .lagging));
     journal.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }

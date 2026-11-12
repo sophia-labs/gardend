@@ -205,8 +205,8 @@ impl ReplayObserver for Witness {
 
 /// A real file sink behind a hop that can stall (a request that hangs), be unreachable,
 /// refuse a number of requests, or commit and then lose the reply.
-pub(super) struct FaultySink {
-    pub(super) inner: Arc<FileSink>,
+pub(crate) struct FaultySink {
+    pub(crate) inner: Arc<FileSink>,
     stalled: Mutex<bool>,
     released: Condvar,
     unreachable: AtomicBool,
@@ -230,7 +230,7 @@ fn take_one(counter: &AtomicUsize) -> bool {
 }
 
 impl FaultySink {
-    pub(super) fn new(inner: Arc<FileSink>) -> Arc<FaultySink> {
+    pub(crate) fn new(inner: Arc<FileSink>) -> Arc<FaultySink> {
         Arc::new(FaultySink {
             inner,
             stalled: Mutex::new(false),
@@ -246,33 +246,33 @@ impl FaultySink {
     }
 
     /// Hang every append until released.
-    pub(super) fn stall(&self, stalled: bool) {
+    pub(crate) fn stall(&self, stalled: bool) {
         *self.stalled.lock().unwrap() = stalled;
         self.released.notify_all();
     }
 
-    pub(super) fn set_unreachable(&self, unreachable: bool) {
+    pub(crate) fn set_unreachable(&self, unreachable: bool) {
         self.unreachable.store(unreachable, Ordering::SeqCst);
     }
 
-    pub(super) fn fail_next(&self, count: usize) {
+    pub(crate) fn fail_next(&self, count: usize) {
         self.fail_next.store(count, Ordering::SeqCst);
     }
 
-    pub(super) fn lose_next_reply(&self, count: usize) {
+    pub(crate) fn lose_next_reply(&self, count: usize) {
         self.lose_next_reply.store(count, Ordering::SeqCst);
     }
 
-    pub(super) fn attempts(&self) -> usize {
+    pub(crate) fn attempts(&self) -> usize {
         self.attempts.load(Ordering::SeqCst)
     }
 
-    pub(super) fn max_in_flight(&self) -> usize {
+    pub(crate) fn max_in_flight(&self) -> usize {
         self.max_in_flight.load(Ordering::SeqCst)
     }
 
     /// What the real sink answered, in order.
-    pub(super) fn outcomes(&self) -> Vec<Result<AppendOutcome, SinkError>> {
+    pub(crate) fn outcomes(&self) -> Vec<Result<AppendOutcome, SinkError>> {
         self.outcomes.lock().unwrap().clone()
     }
 

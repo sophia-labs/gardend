@@ -156,6 +156,51 @@ impl PlaneKind {
 #[cfg_attr(not(test), allow(dead_code))] // issued by the journal (storage.md section 5 row 4)
 pub(crate) struct JournalSeq(pub(crate) u64);
 
+/// What a checkpoint learns from the journal before its capture (design
+/// section 4.2 step 1), from `Journal::checkpoint_cut`.
+///
+/// "No journal position" is spelt `Option<JournalCut>` (and, in a manifest or
+/// a pointer record, `journal_watermark: None`): the plane that took the
+/// checkpoint has no journal, so the checkpoint makes no claim about one. A
+/// journal that has issued nothing still has a position, `JournalSeq(0)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JournalCut {
+    /// `H0`: the last sequence issued, now sealed. Every record at or below it
+    /// had its local effect applied before it was appended, so a capture taken
+    /// after the cut (and after the dirty rooms are flushed) holds them all, and
+    /// may claim `journal_watermark = H0`.
+    pub(crate) sealed: JournalSeq,
+    /// The last sequence at or below `sealed` whose record changed the disk
+    /// (anything but the checkpoint marker the journal sequences after each
+    /// commit). A base whose watermark is at or above it already holds every
+    /// effect of the cut: an unchanged capture over it is `Unchanged`.
+    pub(crate) effects: JournalSeq,
+}
+
+/// The rooms whose edits can be applied in memory before they reach their
+/// sidecar: a deferred websocket frame is journaled when it is applied in
+/// memory, and only the room's group commit (or a flush) writes it. A
+/// journaled checkpoint flushes them after the journal seal and before the
+/// capture (design section 4.2 step 2); otherwise it could claim, and then
+/// truncate, a record whose effect was only in memory.
+pub(crate) trait DirtyRooms: Send + Sync {
+    /// Write every dirty room to its sidecar. An error means some room's
+    /// state did not reach its file, and the checkpoint must not proceed.
+    /// Returns how many rooms were written.
+    fn flush_dirty_rooms(&self) -> Result<usize, String>;
+}
+
+/// A process that hosts no websocket rooms (tools, tests of the plane alone).
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(test), allow(dead_code))] // gardend registers its app's rooms
+pub(crate) struct NoRooms;
+
+impl DirtyRooms for NoRooms {
+    fn flush_dirty_rooms(&self) -> Result<usize, String> {
+        Ok(0)
+    }
+}
+
 /// One durable write as a journal would record it (design section 3.1),
 /// borrowed from what the write site already holds, so building one costs
 /// nothing. Handed to [`hooks::journal`] after the write's local effect.
