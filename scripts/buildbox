@@ -170,7 +170,7 @@ cmd_test() {
   # run again) and, as its own step, the ledger workspace crate, which the root package does not depend on. The same skips
   # apply. On a Mac the four binaries that spawn a real gardend (a nested cargo build, child processes) fail with
   # SIGTERM/EBADF beside the rest in parallel; they run as their own serial group below (docs/headless-engine.md).
-  local spawn_bins=(cell_lease_durability flow_board_process manifest_secret_redaction observatory_gardend_process) tt=() b n
+  local spawn_bins=(cell_lease_durability flow_board_process journal_process_kill manifest_secret_redaction observatory_gardend_process) tt=() b n
   for b in "$REPO"/src-tauri/tests/*.rs; do
     n=$(basename "$b" .rs)
     if [[ $(uname -s) == Darwin && " ${spawn_bins[*]} " == *" $n "* ]]; then continue; fi
