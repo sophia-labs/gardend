@@ -29,10 +29,16 @@ blake3 of the payload in `payload_hash`. The journal fills the header with `v: 1
 | `journal.store` | `store`, `counter`, `ingest_epoch` | one tapped RocksDB write batch | `rocksdb_writebatch_create_from` + `rocksdb_write` |
 | `journal.ingest` | `store`, `ingest_epoch` when known | empty | nothing; nothing after it may be replayed without a covering checkpoint marker |
 | `journal.checkpoint` | `watermark` | empty | nothing |
+| `journal.part` | `offset`, `total` | one slice of another record's whole frame | joined with the parts that follow; the record they carry is applied once the last part arrives; a run that never completes is dropped |
 
 Paths are relative to the profile, `/`-separated, every component a plain name. A reader refuses an unknown `jv`, an
-unknown kind, a path that is not plain, and a payload that fails its hash. A rename is journaled as a put of the new name
-followed by a remove of the old one, in one call; a copy or a new hard link as a put of the target's bytes.
+unknown kind, a path that is not plain, and a payload that fails its hash. A copy or a new hard link is journaled as a put
+of the target's bytes; a directory published by a rename (a new graph) as a put of every file in it at its new path.
+
+A document record (`graphs/{g}/documents/{d}/document.json`) written by a room projection (a text kind) travels as a put
+of the record without `body`, `tiptapXml`, `tiptapJson`, `tree` and `blocks`, with a `journalDerive` field naming the
+BLAKE3 of what was left out; replay makes those fields again from the record's own `ydocUpdateBase64` with the code that
+made them (`journal/derive.rs`). Any other record travels whole.
 
 Every kind is an overwrite (last writer wins per path), a range write at a fixed offset, or a monotone merge (a Y.Doc
 update, ledger frames, a RocksDB batch). So an ordered suffix of the journal replayed onto any state between the suffix's
@@ -52,13 +58,26 @@ over the checkpoint at its floor, is always a prefix of the sequence at a batch 
 could have been left in by a power cut at that boundary. The module documentation of `journal/mod.rs` gives the argument
 in full.
 
-One call's records are never split across batches. Batches are sealed:
+No batch is larger than 8 MiB (the spill size): records, including the records of one call, are split across
+batches at record boundaries, and a record whose frame alone is larger travels as `journal.part` records (a file put above
+32 MiB is first cut into `journal.put-part` records). Batches are sealed:
 
 - 2 ms after the first `durable()` waiter for a record in the open batch arrives (group commit);
 - 250 ms after the open batch's first record when nobody waits (typing frames);
 - as soon as it holds 1 MiB;
-- before a call whose records would carry it past 8 MiB (so an oversized record travels alone);
+- before a record that would carry it past 8 MiB;
 - at an ingest barrier, at `seal_for_checkpoint`, and at `seal_and_ship`.
+
+**Why a call may span batches.** After a crash between two batches of one call, the replayed prefix ends inside the call,
+and that is still a state the local disk could have been left in: the caller was never told the write succeeded (a reply
+waits for `durable` of the last record it issued); every record is an overwrite or a monotone merge of its own path; and
+the only calls that produce several records write one path each: the parts of one file put (assembled in
+`{path}.journal-part`, renamed by the last part) and the parts of one large record (applied once the last part arrives). A
+prefix holding some of the parts leaves the target as a crash in the middle of an atomic write leaves it: the old file and
+a temp file that replay removes when it reaches the end of the journal. Operations that touch several files (a document
+save: the record, its history, the graph touch, the tail marker) were always several calls, and the recovery passes a
+power cut needs repair them (`ensure_document_persistence_tail`, the read fence, the RDF seed walk, the CRDT operation
+queue's recovery at boot). No operation's records need to be kept together.
 
 Time cuts happen only when no sealed batch waits to ship: while a request is in flight, what arrives joins the open batch
 and rides the next request. One request is in flight at a time. A retryable error is retried with the same batch (same
@@ -121,9 +140,16 @@ for example `journal(first_seq, last_seq, epoch, sha256, sealed_ms, chunks)` plu
 | `200` committed, duplicate, covered | durable |
 | `409` epoch | terminal (fenced) |
 | `409` conflict | terminal |
+| `413` (a request or an assembled batch too large) | split the batch in two at the record boundary nearest its middle and send the halves; a batch of one record still refused is terminal |
 | `400` digest or parts | retry the whole append, parts included |
 | `408`, `425`, `429`, `5xx`, a timeout, no connection | retry the same batch |
-| anything else (`401`, `403`, `404`, `413`, a `200` without a known status) | terminal |
+| anything else (`401`, `403`, `404`, a `200` without a known status) | terminal |
+
+A terminal answer stops the journal for good. gardend refuses every write from then on, keeps answering for a short
+grace (`GARDEN_JOURNAL_STOP_GRACE_MS`, default 5 s) so clients get an explicit error rather than a reset connection, then
+stops admitting work, lets what is in flight receive its error (at most 5 s more), and exits: code **4** when the answer
+was a fence (`409 epoch`: a successor holds the graph), code **5** otherwise. It runs no final checkpoint. Its supervisor (the graph's Durable Object) starts a successor, which replays the
+committed prefix; nothing that was refused was ever confirmed.
 
 **Idempotency.** The client retries only with the identical batch. The receiver answers a repeat as `duplicate` (or
 `covered` once a checkpoint truncated it), so a reply lost after the commit costs one more round trip and never a second
@@ -170,7 +196,11 @@ starts at `max(head, floor) + 1`, which may be above `head + 1`: a checkpoint ca
 frame is written and fsynced. On open, a torn tail (a short frame, zeros, a damaged last frame, chunks with no batch frame
 after them) is cut back to the last whole unit; damage that valid frames follow is refused. Truncation appends a floor
 frame, its commit point, and rewrites the file without the dropped batches once they are most of it.
-`FileSink::claim_epoch` is the authority's act of starting a new process: the sink then refuses the old epoch.
+`FileSink::claim_epoch` is the authority's act of starting a new process: the sink then refuses the old epoch. The local
+joined plane uses `FileSink::claim(epoch, holder)` and opens the sink beside its pointer file, and is then as strict as the
+Durable Object in the three places a plain log would not be: it fences on the holder as well as the epoch; a truncation is
+clamped to the journal watermark of the committed checkpoint (it can never drop a batch no checkpoint holds); and the
+reference receiver in the tests keys staged parts by epoch and first sequence.
 
 ## The ingest barrier
 
@@ -203,6 +233,25 @@ effect, so a checkpoint with nothing new after a commit stays `Unchanged`. A ref
 nothing; a commit whose answer was lost leaves the sink untruncated until the next commit or the next boot (replay
 starts above the newest checkpoint, and `resume` truncates the sink to it).
 
+## What replay rebuilds
+
+The journal holds authority only (see the classification in [durable-plane.md](durable-plane.md)). After applying a
+record, replay makes true again exactly what hangs off it:
+
+| Replayed | Rebuilt by replay | Rebuilt later by the engine |
+|---|---|---|
+| a document record | its projected fields, if it travelled stripped; the projection side files under `ydocs/documents/{d}/` (`write_document_projection_files`) | the tail marker and projection stamp, which replay removes: the next projection of the document (the read fence takes the slow path without a stamp) repairs its RDF faces and writes both |
+| `graph.json` (every document save touches its content revision) | nothing | the RDF seed walk: the store's in-store seed marker no longer matches, so the next query re-materializes the graph record, the workspace and every document record replayed (newer than the marker) |
+| a ledger frame | nothing | the Emporium ledger fold: its watermark lives in the store beside its sink, so after a replay it is the checkpoint's, and the fold folds the replayed frames above it |
+
+**RDF after a replay.** Recovered by projection from journaled files: the graph record's triples and the workspace's (the
+seed walk), every replayed document's faces (Meaningful Object, flow board, PDF source and whiteboard lanes: the seed walk
+and the tail repair), and the Emporium ledger projections (the fold). Only as durable as the last checkpoint, until the
+patched store journals RocksDB batches (row 9): triples a writer puts into the store directly instead of deriving them from
+a journaled file, which are `sparql_update`, `rdf_load` (a bulk load is an ingest barrier, and its reply waits for a
+checkpoint), and the RDF-only writes the seed key names (memory, salience, song, semantic index) unless a file they come
+from is re-applied (not audited in this lane).
+
 ## Replay on boot
 
 `JournaledPlane::hydrate` treats the disk as a cache: it never keeps a profile an earlier process left when a checkpoint
@@ -230,7 +279,8 @@ The hooks (`durable_plane::hooks`) reach the journaled plane activated for the p
 | `journal(Ydoc)` in `Room::apply_client_update_inner` | 5 | Admission first (`hooks::admit_write`: a frame is refused before any effect while the journal lags, is full or has stopped). After the effect (the sidecar, or, for a deferred websocket frame, the in-memory doc), under the lock: the client's update. A deferred frame is remembered as journaled-in-memory until a sidecar write covers its state epoch; an eviction before that reports it lost (`Journal::effect_lost`). The lock is released, then the broadcast waits for the commit. |
 | `journal(Ledger)` in `LedgerRoom::append` | 6 | Admission first. Under the ledger lock, after the append: `dir`, the origin and the stream's bytes from the previous tip frame to the end (read back only on a journaled plane). A read that fails stands in a barrier. The ledger's `origin` file is journaled as a put when the registry opens the ledger room. |
 | `journal(Ledger)` in `LedgerRoom::apply` | 6 | Admission first. Under the ledger lock, for each chunk that added a frame: the chunk as applied (it carries its own overlap). |
-| `journal(File*)` in `storage_file_ops` | 7 | After the effect: a put (write, deferred-dir write, secret), a put of the target's bytes (copy, link), an append at the offset its descriptor landed at, a remove, a tree removal. Left out: the cache class (`models/`, lock and temp files) and the derived indexes (`graphs/*/indexes/`). A write inside a RocksDB store directory stands in a barrier. Writes outside the helpers: [journal-row8-inventory.md](journal-row8-inventory.md). |
+| `journal(File*)` in `storage_file_ops` | 7 | After the effect: a put (write, deferred-dir write, secret), a put of the target's bytes (copy, link), an append at the offset its descriptor landed at, a remove, a tree removal. Left out: whatever `durable_plane::classes` does not journal (process-local files, local secrets, derived files; [durable-plane.md](durable-plane.md), "What every file is"). A room projection's document record travels stripped of its projected fields (`hooks::derived_record_scope`). A write inside a RocksDB store directory stands in a barrier. Writes outside the helpers: [journal-row8-inventory.md](journal-row8-inventory.md). |
+| `journal_tree` after a graph's publication rename | 8 | A put of every file of the published directory at its final path; a new graph's store (its record's triples, rebuilt by the RDF seed walk) is left out, a duplicated graph's store stands in a barrier. |
 | `ingest_barrier` after a bulk load | 4, 9 | The store's path from the graph store cache, then `DurablePlane::ingest_barrier(path, None)`, then a checkpoint is requested at once (`hooks::request_checkpoint`). |
 
 ### Reply rules (row 10)

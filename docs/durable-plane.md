@@ -34,6 +34,24 @@ snapshot plane) every hook returns after one atomic load: nothing is allocated, 
 happens under the room's lock exactly as before, and a reply keeps the verdict it computed before the seam. What each
 hook does on a journaled plane, and the reply rules, are in [journal.md](journal.md), "What the write path does".
 
+## What every file is
+
+`durable_plane::classes` is the one classification of the files a profile holds. The journal hooks, both checkpoint
+inventories (the snapshot plane's capture walker and completeness check, the object plane's upload inventory and
+completeness check) and both hydrates consult it; `durable_plane::classes::tests` names every file kind the source writes,
+and `durable_plane::engine_tests::lean_replay_rebuilds_derived_state_equal_to_no_kill` fails when a real profile holds a
+file no rule names.
+
+| Class | Files | Journaled | Checkpointed | After a hydrate |
+|---|---|---|---|---|
+| process-local | `loopback.json` (the port, pid and master token of one process), `loopback-audit.jsonl`, every `.lock`, temp and `*.journal-tmp`/`*.journal-part` file, `worklog/.jsonl-locks/`, `models/`, `.graph-staging/`, `.graph-trash/`, `pending-uploads/` (root and graph), `services/*.supervisor.json` (a pid), `hosted-mode-config.json`, `hosted-credentials.json`, `window-settings.json`, `selfhost-key.json`, `graphs/*/.graph-record-lock/`, `graphs/*/.history-locks/`, `graphs/*/images/*/original/access-token.json` (24-hour tokens minted on demand) | no | no | absent; a fresh process writes its own |
+| local secret | `provider-keys.json`, `services.env`, `services/*.env`: plaintext credentials a person configured, not encrypted at rest | no | not in an object checkpoint; the snapshot plane keeps carrying them | absent after an object hydrate |
+| derived | `ydocs/documents/*/{tiptap.xml, tiptap.json, tree.json, blocks.json}`, `documents/*/history/{tail-commit.json, projection-stamp.json}`, `graphs/*/indexes/`, `metadata.turso*`, `metadata.oxigraph/` | no | yes | as checkpointed; replay rebuilds what its records touch ([journal.md](journal.md), "What replay rebuilds") |
+| authority | everything else: Y.Doc sidecars, document records (their projected fields travel only as their Y.Doc state), history, restore points, keepsakes, ledgers, originals, memory and Emporium files, `graph.json`, the RDF stores, `worklog/crdt-operations.jsonl` (a crashed operation is re-run from it at boot) and `worklog/operation-completion.jsonl` (a retried operation id is answered from it), `jobs/`, `omphalos/`, `profile.json`, `identity.json`, `loopback-client-tokens.json` (hashes), configuration | yes | yes | as checkpointed |
+
+A path no rule names is treated as authority. A checkpoint written before the classification may hold process-local files
+or secrets; neither hydrate writes them back.
+
 ## The planes
 
 | `GARDEN_STORAGE` | `GARDEN_DURABLE_DIR` | Plane | Promise |
@@ -129,11 +147,17 @@ and names it.
   checkpoint; a file helper writing inside a store directory stands in a barrier too. What this lane assumes of the
   store: the projections that land in RDF (document triples, Emporium folds) are re-derivable from journaled state (the
   Y.Doc sidecars, document records, ledgers) by the repair passes a power cut already needs, so a replayed disk whose
-  store is older than its files is a state the engine can be in today. The tail marker (`tail-commit.json`) is the one
-  known place where that is not true (storage design section 3.1): it is journaled, the RDF it vouches for is not, so
-  until row 9 a replay can leave a document's RDF older than its marker says. Row 9 closes it.
+  store is older than its files is a state the engine can be in today. The tail marker (`tail-commit.json`) was the one
+  known place where that was not true (storage design section 3.1). It is now derived: never journaled, and removed by
+  replay for every document record it replays, so it never claims RDF a replay lacks; the next projection of the
+  document repairs the RDF and writes it again. What RDF replay recovers by projection, and what stays checkpoint-only:
+  [journal.md](journal.md), "What replay rebuilds".
 - **Object boot and stop in gardend** (row 13). Boot through `PlaneSelection::hydrate_and_replay`, which activates the
-  hooks; register the rooms after setup (gardend already does). A checkpoint a barrier owes is already run by the
+  hooks; register the rooms after setup (gardend already does). A boot that found no checkpoint and an empty journal
+  creates the graph the cell was started for (`GARDEN_CELL_GRAPH_ID`, title = id; `headless::create_pristine_cell_graph`).
+  When the journal stops for good, gardend refuses every write, keeps answering for `GARDEN_JOURNAL_STOP_GRACE_MS`
+  (default 5 s), stops admitting work, lets in-flight requests receive their errors (at most 5 s) and exits with code 4
+  (fenced) or 5 (any other terminal answer), with no final checkpoint (`PlaneSelection::journal_stopped`). A checkpoint a barrier owes is already run by the
   hooks (`hooks::request_checkpoint`, on a thread of its own, through `checkpoint_forced_through`): a reply behind a
   barrier, a bulk load, an imported profile's boot barrier on its first write. What the boot lane adds: the periodic
   checkpoint (16 MiB of journal, the oldest uncovered batch 10 minutes old), the stop sequence

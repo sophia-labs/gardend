@@ -42,7 +42,8 @@ journal has no record for an empty directory, and a put creates its parents.
 
 | Site | What it writes | Note |
 |---|---|---|
-| `src/graph_duplicate_storage.rs:145`, `:212`, `:228`, `:342` | a duplicated graph: a staged directory renamed into place, manifest removals | the whole target tree appears at once: journal it as puts of its files (large), or make duplicate a strict operation (barrier, then a checkpoint before the reply) |
+| `src/graph_duplicate_storage.rs:212`, `:228`, `:342` | manifest removals of a duplicate | still to decide |
+| `src/graph_duplicate_storage.rs:145` (publication rename) | a staged graph renamed into `graphs/` | **journaled since the LEAN lane**: `hooks::journal_tree` puts every file at its final path; a new graph's store is left out (the seed walk rebuilds its record's triples), a duplicate's store stands in a barrier (strict) |
 | `src/crdt_engine/import_archive_ops.rs:2511`, `:2529`, `:2537`, `:2539`, `:2545`, `:2557` | the archive-restore marker, by hard link | a put of the marker; the restore itself is strict (it rewrites stores) |
 | `src/crdt_engine/preservation_v2.rs:3797` | custody files under `.migration/` (create-new) | cold class (design section 2.1): journal, or route through the cold seam |
 | `src/pending_upload_paths.rs:62` | an upload being streamed into `pending-uploads/` | a streamed file: journal it when it is complete (a put), or treat uploads in flight as lost on a crash |

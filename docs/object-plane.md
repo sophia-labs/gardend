@@ -36,7 +36,7 @@ A typical small change costs two PUTs: one pack and the manifest.
 |---|---|---|
 | hot | everything not below, including `restore-points/index.json`, each restore point's `manifest.json`, each custody folder's `claim.json` | hydrated before the cell serves |
 | cold | `graphs/*/documents/*/history/snapshots/**`; `graphs/*/restore-points/*/**`; `graphs/*/.migration/*/**` | hydrated too |
-| cache | `models/`, `.lock`, `*.tmp`, `*.tmp-*` | never uploaded (the capture never stages them) |
+| not uploaded | process-local files and local secrets ([durable-plane.md](durable-plane.md), "What every file is") | never uploaded; never written by a hydrate, even from an older manifest that names them |
 
 An unknown path is hot. Cold files are recorded as cold in the manifest and packed apart from hot ones, so the cold seam
 can leave them remote without a format change (below).
