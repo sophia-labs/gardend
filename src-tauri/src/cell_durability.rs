@@ -57,6 +57,10 @@ use crate::cell_durability_trace::{
     FlushTrigger, KnownCrdtKind, StoreDecision, StoreKind, StoreObservation, TimingPhase,
     TraceOutcome,
 };
+use crate::durable_plane::{
+    CheckpointBase, CheckpointOutcome, CheckpointStart, Coverage, DurablePlane,
+};
+use local_snapshot::LocalSnapshotPlane;
 use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 use std::{
     fs,
@@ -68,6 +72,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+pub(crate) mod local_snapshot;
 
 const CURRENT_FILE: &str = "CURRENT";
 const CURRENT_TMP_FILE: &str = "CURRENT.tmp";
@@ -793,86 +799,10 @@ pub fn hydrate(profile_dir: &Path, durable_dir: &Path) -> Result<bool, String> {
 }
 
 /// Detailed form of [`hydrate`], retaining the selected snapshot identifier
-/// and exact copied-byte count for Observatory boot testimony.
+/// and exact copied-byte count for Observatory boot testimony. The snapshot
+/// plane's hydrate ([`local_snapshot::LocalSnapshotPlane`]).
 pub fn hydrate_detailed(profile_dir: &Path, durable_dir: &Path) -> Result<HydrateOutcome, String> {
-    // First-call proof only. Warm/fresh/failed hydrate outcomes deliberately
-    // leave no seed, so the first observed store remains dirty by default.
-    let hydrate_epoch_before_copy = begin_profile_hydration(profile_dir);
-    if profile_has_content(profile_dir) {
-        log::info!(
-            "durable hydrate skipped: profile dir {} is non-empty (same-pod restart)",
-            display(profile_dir)
-        );
-        return Ok(HydrateOutcome {
-            mode: HydrateMode::WarmProfile,
-            snapshot_id: None,
-            hydrated_bytes: None,
-        });
-    }
-
-    let current_path = durable_dir.join(CURRENT_FILE);
-    let snap_name = match fs::read_to_string(&current_path) {
-        Ok(raw) => raw.trim().to_string(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            log::info!(
-                "durable hydrate: no {} under {} — fresh profile (first boot)",
-                CURRENT_FILE,
-                display(durable_dir)
-            );
-            return Ok(HydrateOutcome {
-                mode: HydrateMode::Fresh,
-                snapshot_id: None,
-                hydrated_bytes: None,
-            });
-        }
-        Err(error) => return Err(format!("read durable {}: {error}", display(&current_path))),
-    };
-
-    if !is_valid_snap_name(&snap_name) {
-        return Err(format!(
-            "durable {} names an invalid snapshot {snap_name:?}",
-            CURRENT_FILE
-        ));
-    }
-    let mut snap_name = snap_name;
-    let mut snap_dir = durable_dir.join(&snap_name);
-    if !snap_dir.is_dir() {
-        // Self-heal a dangling CURRENT (e.g. a prune raced a briefly
-        // overlapping writer): every snap-* dir is complete by construction
-        // (claimed via atomic rename), so the newest one present is safe.
-        let fallback_seq = max_existing_snap_seq(durable_dir)?;
-        if fallback_seq == 0 {
-            return Err(format!(
-                "durable {} points at missing snapshot {} and no other snapshots exist",
-                CURRENT_FILE,
-                display(&snap_dir)
-            ));
-        }
-        let fallback = format!("{SNAP_PREFIX}{fallback_seq:06}");
-        log::warn!(
-            "durable {} points at missing snapshot {snap_name}; falling back to newest complete snapshot {fallback}",
-            CURRENT_FILE
-        );
-        snap_name = fallback;
-        snap_dir = durable_dir.join(&snap_name);
-    }
-
-    let started = Instant::now();
-    fs::create_dir_all(profile_dir)
-        .map_err(|error| format!("create profile dir {}: {error}", display(profile_dir)))?;
-    let bytes = copy_tree(&snap_dir, profile_dir)?;
-    finish_profile_hydration(profile_dir, &snap_dir, hydrate_epoch_before_copy);
-    log::info!(
-        "durable hydrate: restored {snap_name} ({} bytes) into {} in {:?}",
-        bytes,
-        display(profile_dir),
-        started.elapsed()
-    );
-    Ok(HydrateOutcome {
-        mode: HydrateMode::Restored,
-        snapshot_id: Some(snap_name),
-        hydrated_bytes: Some(bytes),
-    })
+    LocalSnapshotPlane::new(durable_dir).hydrate(profile_dir)
 }
 
 /// Flush a consistent snapshot of `profile_dir` to `durable_dir` and publish it.
@@ -974,7 +904,30 @@ fn flush_inner(
     } else {
         PERIODIC_FLUSH_GATE_WAIT
     };
-    flush_inner_with_trigger_and_gate_wait(profile_dir, durable_dir, force, trigger, gate_wait)
+    flush_inner_with_trigger_and_gate_wait(
+        &LocalSnapshotPlane::new(durable_dir),
+        profile_dir,
+        force,
+        trigger,
+        gate_wait,
+    )
+}
+
+/// A forced checkpoint through any plane: the stop sequence's final
+/// checkpoint (`durable_plane::stop_sequence`), and for the snapshot plane
+/// exactly [`flush_forced_detailed_with_trigger`].
+pub(crate) fn checkpoint_forced_through(
+    plane: &dyn DurablePlane,
+    profile_dir: &Path,
+    trigger: FlushTrigger,
+) -> Result<(FlushOutcome, FlushAttemptOutcome), String> {
+    flush_inner_with_trigger_and_gate_wait(
+        plane,
+        profile_dir,
+        true,
+        trigger,
+        FORCED_FLUSH_GATE_WAIT,
+    )
 }
 
 #[cfg(test)]
@@ -989,16 +942,26 @@ fn flush_inner_with_gate_wait(
     } else {
         FlushTrigger::ManualPeriodic
     };
-    flush_inner_with_trigger_and_gate_wait(profile_dir, durable_dir, force, trigger, gate_wait)
+    flush_inner_with_trigger_and_gate_wait(
+        &LocalSnapshotPlane::new(durable_dir),
+        profile_dir,
+        force,
+        trigger,
+        gate_wait,
+    )
 }
 
+/// The flush funnel: one checkpoint attempt through `plane`, serialized
+/// process-wide, with the receipt watermark advanced in the same stroke as
+/// the completion that pays it.
 fn flush_inner_with_trigger_and_gate_wait(
+    plane: &dyn DurablePlane,
     profile_dir: &Path,
-    durable_dir: &Path,
     force: bool,
     trigger: FlushTrigger,
     gate_wait: Duration,
 ) -> Result<(FlushOutcome, FlushAttemptOutcome), String> {
+    crate::durable_plane::hooks::witness(|| crate::durable_plane::hooks::HookEvent::Checkpoint);
     let trace_enabled = tracing_enabled();
     let epoch_at_start = if trace_enabled {
         current_write_epoch()
@@ -1030,8 +993,8 @@ fn flush_inner_with_trigger_and_gate_wait(
         trace.set_global_evidence(evidence.clone());
     }
     let result = flush_inner_body(
+        plane,
         profile_dir,
-        durable_dir,
         force,
         gate_wait,
         receipt_epoch_before,
@@ -1079,6 +1042,225 @@ fn flush_inner_with_trigger_and_gate_wait(
     result
 }
 
+/// One checkpoint attempt: the import-defer check, the plane's admission
+/// and base, the capture, then the plane's publication (see
+/// `durable_plane`'s module docs for the protocol). Every early return and
+/// error path below is the one the single function had before the seam.
+fn flush_inner_body(
+    plane: &dyn DurablePlane,
+    profile_dir: &Path,
+    force: bool,
+    gate_wait: Duration,
+    receipt_epoch_before: u64,
+    trace: &FlushTrace,
+) -> Result<(FlushOutcome, FlushAttemptOutcome), String> {
+    // Start the stuck-flush clock only after this attempt owns the process
+    // serializer. Time queued behind another local flush is not authority
+    // work and must not cause this holder to forfeit. Serialization itself is
+    // owned by `flush_inner_with_trigger_and_gate_wait`, which also records
+    // the causal trace's serial-wait duration.
+    let mut lease_flush_marker = LeaseFlushMarker::start();
+
+    // Periodic flushes SKIP (pure optimization, not a correctness gate — see
+    // `capture_profile`'s doc comment) while a heavy import looks active: an
+    // import's own write_guard()-gated per-document saves will very likely
+    // keep the flush gate contended for the whole ~90s anyway, so trying
+    // costs a wasted RDF checkpoint under the gate for nothing. Correctness
+    // does NOT depend on this check's freshness: even if IMPORT_ACTIVE flips
+    // to >0 the instant after this read, the unconditional gate-first
+    // ordering in the capture still closes the torn-composition race
+    // regardless. The forced path (shutdown / post-import / RPO-ceiling)
+    // always proceeds.
+    if !force && IMPORT_ACTIVE.load(Ordering::Acquire) > 0 {
+        trace.set_defer_reason(DeferReason::ImportActive);
+        log::debug!("durable flush deferred: import in progress");
+        return Ok((FlushOutcome::default(), FlushAttemptOutcome::Deferred));
+    }
+
+    trace.set_phase(FailedPhase::Prepare);
+
+    // The plane's admission (the snapshot plane's lease Gate A) and the base
+    // the capture diffs against.
+    let base = match plane.begin_checkpoint(profile_dir, trace)? {
+        CheckpointStart::Ready(base) => base,
+        CheckpointStart::Fenced => {
+            return Ok((FlushOutcome::default(), FlushAttemptOutcome::Fenced));
+        }
+    };
+
+    let capture = match capture_profile(
+        profile_dir,
+        &base,
+        force,
+        gate_wait,
+        receipt_epoch_before,
+        trace,
+    ) {
+        Ok(Some(capture)) => capture,
+        Ok(None) => {
+            trace.set_phase(FailedPhase::Cleanup);
+            plane.abandon_checkpoint(base)?;
+            return Ok((
+                FlushOutcome {
+                    sequence: 0,
+                    ..FlushOutcome::default()
+                },
+                FlushAttemptOutcome::Deferred,
+            ));
+        }
+        Err(error) => {
+            let _ = plane.abandon_checkpoint(base);
+            return Err(error);
+        }
+    };
+
+    match plane.checkpoint(base, capture, trace)? {
+        CheckpointOutcome::Published(commit) => {
+            // A plane reports the coverage of the capture it published.
+            debug_assert_eq!(commit.covers.write_epoch, receipt_epoch_before);
+            lease_flush_marker.mark_ok();
+            Ok((commit.outcome, FlushAttemptOutcome::Published))
+        }
+        CheckpointOutcome::Unchanged => {
+            lease_flush_marker.mark_ok();
+            Ok((
+                FlushOutcome {
+                    sequence: 0,
+                    ..FlushOutcome::default()
+                },
+                FlushAttemptOutcome::ConfirmedClean,
+            ))
+        }
+        CheckpointOutcome::Fenced(outcome) => Ok((outcome, FlushAttemptOutcome::Fenced)),
+    }
+}
+
+/// One store a capture checkpointed, with the watermark the design calls
+/// `S_c` (storage.md section 4.2 step 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // read by the object plane's manifest (storage.md section 5 row 3)
+pub(crate) struct CapturedStore {
+    /// The store's directory, relative to the profile.
+    pub(crate) rel: PathBuf,
+    /// Every Garden write to this store whose completion mark landed at or
+    /// before this write epoch is in the checkpoint (gardend's own counter;
+    /// a sound under-claim: the epoch was read before `Store::backup`).
+    pub(crate) covered_write_epoch: u64,
+    /// RocksDB's sequence number read before the backup. `None` until the
+    /// Oxigraph patch (storage.md section 5 row 9) exposes it.
+    pub(crate) rocks_sequence: Option<u64>,
+}
+
+/// Removes the local staging tree on EVERY exit from a checkpoint attempt —
+/// success, early return, error, or panic. A checkpoint has a dozen return
+/// points across the capture and the plane; a guard is the only way to be
+/// sure none of them leaks a full copy of the profile onto local disk once
+/// per flush.
+struct StagingGuard(PathBuf);
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A coherent copy of the profile in local staging (the capture, storage
+/// design section 1.3 steps 2 to 4), handed to a plane to publish. Dropping
+/// it removes the staging tree.
+pub(crate) struct Capture {
+    profile_dir: PathBuf,
+    staging_dir: PathBuf,
+    /// Durable-plane I/O so far: stores backed up and their sidecars.
+    outcome: FlushOutcome,
+    /// Open stores left out of the capture because the base holds them clean.
+    clean_store_rels: Vec<PathBuf>,
+    stores: Vec<CapturedStore>,
+    backed_store_epochs: Vec<(PathBuf, Arc<oxigraph::store::Store>, StoreBackupPlan)>,
+    covers_write_epoch: u64,
+    lifecycle: Option<LifecycleHold>,
+    _staging: StagingGuard,
+}
+
+/// The RDF store lifecycle gate (store open, evict, replace), held closed
+/// from the capture until the plane drops this. The capture froze the set of
+/// open stores; a plane that still reads the live profile (the snapshot
+/// plane's completeness check) must keep that set frozen until it is done.
+pub(crate) struct LifecycleHold {
+    _guard: std::sync::RwLockWriteGuard<'static, ()>,
+}
+
+impl Capture {
+    pub(crate) fn profile_dir(&self) -> &Path {
+        &self.profile_dir
+    }
+
+    /// The frozen tree, on the profile's own filesystem.
+    pub(crate) fn staging_dir(&self) -> &Path {
+        &self.staging_dir
+    }
+
+    /// The I/O the capture already did on the plane's behalf.
+    pub(crate) fn outcome(&self) -> FlushOutcome {
+        self.outcome
+    }
+
+    /// Store directories (relative to the profile) the plane must carry
+    /// forward from the base, because their RocksDB files are not in staging.
+    pub(crate) fn clean_store_rels(&self) -> &[PathBuf] {
+        &self.clean_store_rels
+    }
+
+    /// Every store this capture checkpointed, with its `S_c`.
+    #[cfg_attr(not(test), allow(dead_code))] // read by the object plane's manifest (row 3)
+    pub(crate) fn stores(&self) -> &[CapturedStore] {
+        &self.stores
+    }
+
+    /// The store lifecycle gate the capture still holds. The snapshot plane
+    /// keeps it through its ship walk, dirty-skip decision and completeness
+    /// check, exactly as the single function did before the seam, and drops
+    /// it before Gate B. If a plane never takes it, it is released when the
+    /// capture is dropped.
+    pub(crate) fn take_lifecycle_hold(&mut self) -> Option<LifecycleHold> {
+        self.lifecycle.take()
+    }
+
+    /// What a checkpoint of this capture covers. The write epoch is the one
+    /// read after this attempt owned the flush serializer and before its dirty
+    /// computation; the journal watermark is set by the journal lane (row 4).
+    pub(crate) fn coverage(&self) -> Coverage {
+        Coverage {
+            write_epoch: self.covers_write_epoch,
+            journal: None,
+        }
+    }
+
+    /// The plane calls this the instant the capture is readable on the plane,
+    /// whatever its commit then decides: those epochs must never be reported
+    /// "revoked" (see [`PLANE_VISIBLE_EPOCH`]).
+    pub(crate) fn mark_visible(&self) {
+        PLANE_VISIBLE_EPOCH.fetch_max(self.covers_write_epoch, Ordering::SeqCst);
+    }
+
+    /// The plane calls this once its publication is committed, before it
+    /// retires any older checkpoint: each backed-up store is acknowledged up to
+    /// the epoch captured before its checkpoint. Any write that completed
+    /// during backup has a greater epoch and remains dirty.
+    pub(crate) fn acknowledge_committed(&self, trace: &FlushTrace) {
+        for (store_path, store, plan) in &self.backed_store_epochs {
+            if let Some(backed_up_epoch_after) = acknowledge_store_backup(store_path, store, plan) {
+                trace.acknowledge_store(plan.slot_id, plan.incarnation, backed_up_epoch_after);
+            }
+        }
+    }
+}
+
+/// The capture (storage design section 1.3 steps 2 to 4), against `base`:
+/// the store lifecycle gate, the flush gate's write side, a RocksDB checkpoint
+/// of every dirty open store, and the hard-link freeze of the rest of the
+/// profile, all into local staging. `Ok(None)` means the flush gate stayed
+/// contended past `gate_wait` and nothing was captured (`Deferred`).
+///
 /// DURABILITY AUDIT FINDING (2026-07-18, re-refute #3 — TOCTOU on the
 /// re-refute #2 fix): the previous fix computed a `gate_first` bool from a
 /// ONE-SHOT `IMPORT_ACTIVE` sample taken before this function even acquired
@@ -1129,123 +1311,14 @@ fn flush_inner_with_trigger_and_gate_wait(
 /// that unverified-invariant risk higher than the disclosed, bounded cost
 /// of the simpler fix below, given the time available — flagged explicitly
 /// as the preferred follow-up, not a rejected idea.
-fn flush_inner_body(
+fn capture_profile(
     profile_dir: &Path,
-    durable_dir: &Path,
+    base: &CheckpointBase,
     force: bool,
     gate_wait: Duration,
     receipt_epoch_before: u64,
     trace: &FlushTrace,
-) -> Result<(FlushOutcome, FlushAttemptOutcome), String> {
-    // Start the stuck-flush clock only after this attempt owns the process
-    // serializer. Time queued behind another local flush is not authority
-    // work and must not cause this holder to forfeit. Serialization itself is
-    // owned by `flush_inner_with_trigger_and_gate_wait`, which also records
-    // the causal trace's serial-wait duration.
-    let mut lease_flush_marker = LeaseFlushMarker::start();
-
-    // Periodic flushes SKIP (pure optimization, not a correctness gate — see
-    // this function's doc comment) while a heavy import looks active: an
-    // import's own write_guard()-gated per-document saves will very likely
-    // keep the flush gate contended for the whole ~90s anyway, so trying
-    // costs a wasted RDF checkpoint under the gate for nothing. Correctness
-    // does NOT depend on this check's freshness: even if IMPORT_ACTIVE flips
-    // to >0 the instant after this read, the unconditional gate-first
-    // ordering below still closes the torn-composition race regardless. The
-    // forced path (shutdown / post-import / RPO-ceiling) always proceeds.
-    if !force && IMPORT_ACTIVE.load(Ordering::Acquire) > 0 {
-        trace.set_defer_reason(DeferReason::ImportActive);
-        log::debug!("durable flush deferred: import in progress");
-        return Ok((FlushOutcome::default(), FlushAttemptOutcome::Deferred));
-    }
-
-    trace.set_phase(FailedPhase::Prepare);
-
-    // Gate A (U8 spec §3.4) — the cross-process write lease's zero-I/O
-    // check, evaluated for every flush attempt regardless of force. A no-op
-    // whenever no lease is active: `cell_lease::handle()` is `None` on
-    // desktop and on legacy-unfenced boots (no `GARDEN_DURABLE_EPOCH`), which
-    // preserves today's behavior byte for byte on both paths. `false` here
-    // covers "never yet renewed" (still inside the boot-time effective
-    // wait), "margin exhausted", and a latched publish fence. A successful
-    // renew clears a recoverable publish fence; until then Gate A must not
-    // allow another intent to overwrite the unresolved pending snapshot.
-    if let Some(lease) = crate::cell_lease::handle() {
-        // TEST-ONLY escape hatch (U8 spec section 6.2, Z1 bypass-injection) —
-        // never set by production pod specs; exists solely so the integration
-        // suite can prove Gate B/C are an independent fencing layer, not
-        // merely downstream of Gate A's own check.
-        let bypass_gate_a = std::env::var("GARDEN_LEASE_TEST_BYPASS_GATE_A").is_ok();
-        if bypass_gate_a {
-            log::warn!(
-                "TEST ONLY: bypassing lease Gate A for U8 bypass-injection proof; Gates B/C remain active"
-            );
-        } else if lease.terminal_reason().is_some()
-            || lease.is_fenced()
-            || !lease.valid_with_margin()
-        {
-            match lease.mode() {
-                crate::cell_lease::LeaseMode::Enforce => {
-                    log::warn!(
-                        "durable flush FENCED at Gate A: lease for {} epoch {} is terminal, \
-                         latched fenced, or has no margin remaining",
-                        lease.graph_id(),
-                        lease.epoch()
-                    );
-                    return Ok((FlushOutcome::default(), FlushAttemptOutcome::Fenced));
-                }
-                crate::cell_lease::LeaseMode::Observe => {
-                    lease.testify_observe_degraded(
-                        crate::cell_lease::ObserveLeaseDegradation::GateAMargin,
-                    );
-                    log::warn!(
-                        "durable flush WOULD HAVE been fenced at Gate A (observe mode): lease for \
-                         {} epoch {} is terminal, latched fenced, or has no margin remaining — \
-                         proceeding unfenced, full protocol still exercised at Gates B/C below",
-                        lease.graph_id(),
-                        lease.epoch()
-                    );
-                }
-            }
-        }
-    }
-
-    let started = Instant::now();
-    fs::create_dir_all(durable_dir)
-        .map_err(|error| format!("create durable dir {}: {error}", display(durable_dir)))?;
-
-    let previous = read_current(durable_dir)?;
-    let previous_dir = previous.as_ref().map(|name| durable_dir.join(name));
-    // Never reuse a sequence number, even one held by a complete-but-unreferenced
-    // dir from an earlier crash — claiming an existing name would mean deleting a
-    // tree someone else may still be writing.
-    let current_seq = previous.as_ref().and_then(|name| parse_seq(name));
-    trace.set_previous_sequence(current_seq);
-    let next_seq = current_seq
-        .unwrap_or(0)
-        .max(max_existing_snap_seq(durable_dir)?)
-        + 1;
-    let next_name = format!("{SNAP_PREFIX}{next_seq:06}");
-    let next_dir = durable_dir.join(&next_name);
-
-    // Build under a unique temp name, then claim the final name atomically.
-    // The epoch stamp (0 when no lease is active — desktop, or a
-    // legacy-unfenced boot) kills the verified cross-container PID collision
-    // (`std::process::id()` alone: two gateway-managed containers can share
-    // PID 1 in their own namespaces on the same EFS mount) for free, and lets
-    // an operator eyeball which incarnation built a stale `.building-*` dir
-    // without touching the `snap-NNNNNN` namespace at all (spec §3.4).
-    static BUILD_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let build_epoch = crate::cell_lease::handle()
-        .map(|lease| lease.epoch())
-        .unwrap_or(0);
-    let build_name = format!(
-        "{BUILDING_PREFIX}{next_seq:06}-e{build_epoch:010}-{}-{}",
-        std::process::id(),
-        BUILD_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    let build_dir = durable_dir.join(&build_name);
-
+) -> Result<Option<Capture>, String> {
     // P5: the under-the-gate capture stages on the profile's OWN filesystem.
     // This is load-bearing, not incidental — `fs::hard_link` cannot cross a
     // filesystem boundary, and linking is what makes the capture cost ~6 µs
@@ -1254,25 +1327,14 @@ fn flush_inner_body(
     let staging_root = profile_dir
         .parent()
         .ok_or_else(|| format!("profile dir {} has no parent", display(profile_dir)))?;
-    let staging_dir = staging_root.join(format!(".{build_name}.staging"));
+    let staging_dir = staging_root.join(format!(".{}.staging", base.staging_label));
     // A previous crash can only ever strand a uniquely-named staging tree,
     // never a half-published generation; clear our own name defensively.
     let _ = fs::remove_dir_all(&staging_dir);
-
-    /// Removes the local staging tree on EVERY exit from the flush body —
-    /// success, early return, error, or panic. `flush_inner_body` has a dozen
-    /// return points; a guard is the only way to be sure none of them leaks a
-    /// full copy of the profile onto local disk once per flush.
-    struct StagingGuard(PathBuf);
-    impl Drop for StagingGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let _staging_guard = StagingGuard(staging_dir.clone());
+    let staging_guard = StagingGuard(staging_dir.clone());
 
     let mut outcome = FlushOutcome {
-        sequence: next_seq,
+        sequence: base.sequence,
         ..FlushOutcome::default()
     };
     // The capture walk's link/copy counts describe local staging work, not the
@@ -1281,458 +1343,240 @@ fn flush_inner_body(
     let mut capture_outcome = FlushOutcome::default();
     let mut backed_store_epochs: Vec<(PathBuf, Arc<oxigraph::store::Store>, StoreBackupPlan)> =
         Vec::new();
+    let mut stores: Vec<CapturedStore> = Vec::new();
 
-    let result = (|| -> Result<FlushAttemptOutcome, String> {
-        // Freeze the set of physical Oxigraph path incarnations before taking
-        // the registry snapshot, and keep it frozen until the plain-file walk
-        // finishes. Store::backup remains concurrent with writes to an
-        // already-open store; this barrier covers only open/evict/replace.
-        //
-        // Lock ordering is intentionally lifecycle -> flush gate. A normal
-        // persistence root can hold the flush gate while waiting to open a
-        // store; the bounded try_write below therefore skips after ~1s rather
-        // than waiting forever while holding this exclusive lifecycle guard.
-        trace.set_phase(FailedPhase::StoreLifecycleGate);
-        let lifecycle_wait = trace.timer(TimingPhase::StoreLifecycleWait);
-        let _rdf_store_lifecycle_guard = crate::rdf_store_service::rdf_store_lifecycle_gate()
-            .write()
-            .map_err(|_| "Oxigraph store lifecycle gate poisoned".to_string())?;
-        drop(lifecycle_wait);
+    let result =
+        (|| -> Result<Option<(Vec<PathBuf>, std::sync::RwLockWriteGuard<'static, ()>)>, String> {
+            // Freeze the set of physical Oxigraph path incarnations before taking
+            // the registry snapshot, and keep it frozen until the plain-file walk
+            // finishes. Store::backup remains concurrent with writes to an
+            // already-open store; this barrier covers only open/evict/replace.
+            //
+            // Lock ordering is intentionally lifecycle -> flush gate. A normal
+            // persistence root can hold the flush gate while waiting to open a
+            // store; the bounded try_write below therefore skips after ~1s rather
+            // than waiting forever while holding this exclusive lifecycle guard.
+            trace.set_phase(FailedPhase::StoreLifecycleGate);
+            let lifecycle_wait = trace.timer(TimingPhase::StoreLifecycleWait);
+            let _rdf_store_lifecycle_guard = crate::rdf_store_service::rdf_store_lifecycle_gate()
+                .write()
+                .map_err(|_| "Oxigraph store lifecycle gate poisoned".to_string())?;
+            drop(lifecycle_wait);
 
-        // Acquire the plain-file flush gate NOW, unconditionally, before the
-        // RDF checkpoint below, and carry it into step 2 without ever
-        // releasing it in between — see this function's doc comment for the
-        // torn-import-composition race this closes and why deriving this
-        // ordering from any `IMPORT_ACTIVE` sample (past or present) is not
-        // an option: the completion-ledger append (and every per-document
-        // save) of ANY concurrent operation — an import or otherwise — takes
-        // this identical gate, so once we hold it, such a write is provably
-        // either (a) already fully landed before our wait started, in which
-        // case every step that happens-before it in that operation's own
-        // program order (e.g. an import's archive-wide RDF load, which
-        // precedes its ledger append) is ALSO already landed, and the
-        // checkpoint we are about to take will correctly capture it, or (b)
-        // still blocked behind our held gate and therefore cannot appear in
-        // the file walk we are about to run either. `Store::backup` remains
-        // a live, engine-consistent checkpoint regardless of when it runs
-        // relative to this gate, so holding the gate across it only costs
-        // time (the checkpoint's own duration, added to the walk's — see
-        // this function's doc comment for the disclosed, unmeasured cost of
-        // that), never correctness.
-        trace.set_phase(FailedPhase::FlushGateWait);
-        let flush_gate_wait = trace.timer(TimingPhase::FlushGateWait);
-        let early_gate_guard = match acquire_flush_gate(force, gate_wait)? {
-            Some(guard) => guard,
-            None => {
-                drop(flush_gate_wait);
-                trace.set_defer_reason(DeferReason::FlushGateContended);
-                log::info!(
+            // Acquire the plain-file flush gate NOW, unconditionally, before the
+            // RDF checkpoint below, and carry it into step 2 without ever
+            // releasing it in between — see this function's doc comment for the
+            // torn-import-composition race this closes and why deriving this
+            // ordering from any `IMPORT_ACTIVE` sample (past or present) is not
+            // an option: the completion-ledger append (and every per-document
+            // save) of ANY concurrent operation — an import or otherwise — takes
+            // this identical gate, so once we hold it, such a write is provably
+            // either (a) already fully landed before our wait started, in which
+            // case every step that happens-before it in that operation's own
+            // program order (e.g. an import's archive-wide RDF load, which
+            // precedes its ledger append) is ALSO already landed, and the
+            // checkpoint we are about to take will correctly capture it, or (b)
+            // still blocked behind our held gate and therefore cannot appear in
+            // the file walk we are about to run either. `Store::backup` remains
+            // a live, engine-consistent checkpoint regardless of when it runs
+            // relative to this gate, so holding the gate across it only costs
+            // time (the checkpoint's own duration, added to the walk's — see
+            // this function's doc comment for the disclosed, unmeasured cost of
+            // that), never correctness.
+            trace.set_phase(FailedPhase::FlushGateWait);
+            let flush_gate_wait = trace.timer(TimingPhase::FlushGateWait);
+            let early_gate_guard = match acquire_flush_gate(force, gate_wait)? {
+                Some(guard) => guard,
+                None => {
+                    drop(flush_gate_wait);
+                    trace.set_defer_reason(DeferReason::FlushGateContended);
+                    log::info!(
                     "durable flush skipped: write paths busy (gate contended for {gate_wait:?}); \
                      will retry next tick"
                 );
-                return Ok(FlushAttemptOutcome::Deferred);
-            }
-        };
-        drop(flush_gate_wait);
-        let flush_gate_held = trace.timer(TimingPhase::FlushGateHeld);
-
-        // 1. Oxigraph stores — RocksDB checkpoint, now under the SAME held
-        //    gate as step 2 (see above). Dirty open stores use a checkpoint;
-        //    clean open stores are omitted from the build until we know
-        //    another profile change actually requires publishing. Closed
-        //    stores on disk still go through the plain walker.
-        // A cache entry can outlive a directory that was detached before a
-        // same-ID publication reached its eviction boundary. Never resurrect
-        // that detached incarnation into the canonical path in a snapshot.
-        trace.set_phase(FailedPhase::StoreBackup);
-        let open_stores = open_store_paths()
-            .into_iter()
-            .filter(|(store_path, _)| store_path.is_dir())
-            .collect::<Vec<_>>();
-        #[cfg(test)]
-        pause_after_rdf_store_enumeration_for_test();
-        let mut clean_store_rels = Vec::new();
-        for (store_path, store) in &open_stores {
-            // A real cell only ever has its own graph's stores open, all under
-            // the profile dir. A store outside it can only appear when an
-            // unrelated process shares the global store registry (the test
-            // harness, where many modules open stores) — skip it rather than
-            // fail the whole flush.
-            let Some(rel) = relative_to(profile_dir, store_path) else {
-                continue;
+                    return Ok(None);
+                }
             };
-            let previous_store_dir = previous_dir.as_ref().map(|dir| dir.join(&rel));
-            let plan = store_epoch_to_backup(
-                profile_dir,
-                store_path,
-                store,
-                previous_store_dir.as_deref(),
-            );
-            trace.record_store(plan.observation());
-            if !plan.needs_backup {
-                clean_store_rels.push(rel);
-                continue;
-            }
-            // P5: checkpoint into LOCAL staging. `Store::backup` on the same
-            // filesystem lets RocksDB hard-link its SSTs instead of streaming
-            // O(store bytes) across EFS inside the hold. The checkpoint still
-            // happens inside the same uninterrupted gate hold as the file
-            // capture below, so R1 is untouched.
-            let target = staging_dir.join(&rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("create {}: {error}", display(parent)))?;
-            }
-            let store_backup = trace.timer(TimingPhase::StoreBackup);
-            let backup_started = trace.enabled().then(Instant::now);
-            store.backup(&target).map_err(|error| {
-                format!("backup oxigraph store {}: {error}", display(store_path))
-            })?;
-            drop(store_backup);
-            if let Some(backup_started) = backup_started {
-                trace.complete_store_backup(
-                    plan.slot_id,
-                    plan.incarnation,
-                    elapsed_ms(backup_started),
-                );
-            }
-            outcome.stores_backed_up += 1;
-            trace.observe_io(
-                outcome.files_copied,
-                outcome.files_linked,
-                outcome.stores_backed_up,
-                outcome.bytes_copied,
-            );
-            copy_registered_store_sidecars(store_path, &target, &mut outcome)?;
-            trace.observe_io(
-                outcome.files_copied,
-                outcome.files_linked,
-                outcome.stores_backed_up,
-                outcome.bytes_copied,
-            );
-            backed_store_epochs.push((store_path.clone(), Arc::clone(store), plan));
-        }
-        let open_store_paths: Vec<PathBuf> = open_stores.iter().map(|(p, _)| p.clone()).collect();
+            drop(flush_gate_wait);
+            let flush_gate_held = trace.timer(TimingPhase::FlushGateHeld);
 
-        // 2. Everything else — under the SAME flush-gate write guard
-        //    acquired before step 1 above. `early_gate_guard` is never
-        //    released and reacquired between steps 1 and 2 — doing so would
-        //    reopen exactly the torn-composition window this ordering exists
-        //    to close.
-        //
-        // NEVER block indefinitely acquiring the gate in the first place: a
-        // queued writer makes std RwLock hold back NEW readers, so any write
-        // path that acquires a second read guard while holding one deadlocks
-        // the whole cell (observed live: the chat-archive import froze at
-        // its first flush tick — every smaller import simply finished
-        // inside the 30s window). That is why acquisition above uses a
-        // bounded `try_write` poll (periodic ticks retry briefly and skip;
-        // a forced shutdown/post-import/RPO-ceiling flush retries to its
-        // substantially longer deadline and returns an explicit error if
-        // the write paths still have not drained — it must never disguise
-        // that failure as an unchanged snapshot). Once acquired, though, the
-        // guard is simply held across both steps; there is no second
-        // acquisition here to bound.
-        {
-            let _guard = early_gate_guard;
-            trace.set_phase(FailedPhase::Walk);
-            let walk = trace.timer(TimingPhase::Walk);
-            fs::create_dir_all(&staging_dir)
-                .map_err(|error| format!("create {}: {error}", display(&staging_dir)))?;
-            {
-                // P5: capture into LOCAL staging, not onto EFS. This is the
-                // whole point of the change — the gate now covers only
-                // local-filesystem work (hard links at ~6 µs/inode), so the
-                // hold is tens of milliseconds instead of the seconds of EFS
-                // namespace operations it used to be. Nothing about the
-                // consistency argument changes: capture and the RDF
-                // checkpoints above still happen inside ONE uninterrupted
-                // hold, so R1 (cross-subsystem happens-before) and R3
-                // (document.json vs sidecar cannot skew) are preserved
-                // exactly as before.
-                let mut walker = FlushWalker {
-                    profile_dir,
-                    next_dir: &staging_dir,
-                    previous_dir: None,
-                    open_store_paths: &open_store_paths,
-                    outcome: &mut capture_outcome,
-                    link_from_source: true,
+            // 1. Oxigraph stores — RocksDB checkpoint, now under the SAME held
+            //    gate as step 2 (see above). Dirty open stores use a checkpoint;
+            //    clean open stores are omitted from the build until we know
+            //    another profile change actually requires publishing. Closed
+            //    stores on disk still go through the plain walker.
+            // A cache entry can outlive a directory that was detached before a
+            // same-ID publication reached its eviction boundary. Never resurrect
+            // that detached incarnation into the canonical path in a snapshot.
+            trace.set_phase(FailedPhase::StoreBackup);
+            let open_stores = open_store_paths()
+                .into_iter()
+                .filter(|(store_path, _)| store_path.is_dir())
+                .collect::<Vec<_>>();
+            #[cfg(test)]
+            pause_after_rdf_store_enumeration_for_test();
+            let mut clean_store_rels = Vec::new();
+            for (store_path, store) in &open_stores {
+                // A real cell only ever has its own graph's stores open, all under
+                // the profile dir. A store outside it can only appear when an
+                // unrelated process shares the global store registry (the test
+                // harness, where many modules open stores) — skip it rather than
+                // fail the whole flush.
+                let Some(rel) = relative_to(profile_dir, store_path) else {
+                    continue;
                 };
-                walker.copy_dir(profile_dir)?;
-                // The walker skips whole registered roots. Authored store
-                // sidecars are ordinary profile state and must still
-                // participate in the dirty decision even when the RocksDB
-                // contents are clean.
-                for rel in &clean_store_rels {
-                    walker.copy_store_sidecars(&profile_dir.join(rel))?;
-                }
-            }
-            drop(walk);
-        }
-        drop(flush_gate_held);
-
-        // ---- Everything below runs with NO gate held. ----
-        //
-        // Ship the frozen staging tree to EFS using today's
-        // link-against-the-previous-generation logic. This is still O(inodes)
-        // of EFS namespace work for a dirty flush, and that cost is disclosed
-        // rather than hidden: it simply no longer blocks a document open, a
-        // write, or a health check, because the gate was released above. v2's
-        // log removes this tail entirely; P5 only de-fangs it.
-        trace.set_phase(FailedPhase::Walk);
-        {
-            fs::create_dir_all(&build_dir)
-                .map_err(|error| format!("create {}: {error}", display(&build_dir)))?;
-            let mut walker = FlushWalker {
-                profile_dir: &staging_dir,
-                next_dir: &build_dir,
-                previous_dir: previous_dir.as_deref(),
-                // Staging already contains the checkpointed store directories
-                // as ordinary files; nothing may be skipped on the way out.
-                open_store_paths: &[],
-                outcome: &mut outcome,
-                link_from_source: false,
-            };
-            walker.copy_dir(&staging_dir)?;
-        }
-        trace.observe_io(
-            outcome.files_copied,
-            outcome.files_linked,
-            outcome.stores_backed_up,
-            outcome.bytes_copied,
-        );
-
-        // 3. Dirty-skip. Clean open stores are deliberately absent from the
-        //    candidate tree, so compare the rest of the tree while ignoring
-        //    their RocksDB files (but not authored sidecars).
-        trace.set_phase(FailedPhase::Decision);
-        let decision = trace.timer(TimingPhase::Decision);
-        if let Some(prev_dir) = &previous_dir {
-            if outcome.files_copied == 0
-                && outcome.stores_backed_up == 0
-                && trees_equal_ignoring_clean_stores(&build_dir, prev_dir, &clean_store_rels)
-            {
-                log::debug!(
-                    "durable flush no-op: nothing changed since {} ({:?})",
-                    previous.as_deref().unwrap_or("?"),
-                    started.elapsed()
+                let previous_store_dir = base.previous_store(&rel);
+                let plan = store_epoch_to_backup(
+                    profile_dir,
+                    store_path,
+                    store,
+                    previous_store_dir.as_deref(),
                 );
-                return Ok(FlushAttemptOutcome::ConfirmedClean);
+                trace.record_store(plan.observation());
+                if !plan.needs_backup {
+                    clean_store_rels.push(rel);
+                    continue;
+                }
+                // P5: checkpoint into LOCAL staging. `Store::backup` on the same
+                // filesystem lets RocksDB hard-link its SSTs instead of streaming
+                // O(store bytes) across EFS inside the hold. The checkpoint still
+                // happens inside the same uninterrupted gate hold as the file
+                // capture below, so R1 is untouched.
+                let target = staging_dir.join(&rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("create {}: {error}", display(parent)))?;
+                }
+                let store_backup = trace.timer(TimingPhase::StoreBackup);
+                let backup_started = trace.enabled().then(Instant::now);
+                // Storage design section 5 row 9 fills `rocks_sequence` here: read
+                // the store's latest RocksDB sequence BEFORE the backup (it then
+                // under-claims, which replay tolerates; `oxigraph-wal.md` section
+                // 1.4). Oxigraph 0.5.9 exposes no accessor, so it stays `None`.
+                let rocks_sequence = None;
+                store.backup(&target).map_err(|error| {
+                    format!("backup oxigraph store {}: {error}", display(store_path))
+                })?;
+                drop(store_backup);
+                if let Some(backup_started) = backup_started {
+                    trace.complete_store_backup(
+                        plan.slot_id,
+                        plan.incarnation,
+                        elapsed_ms(backup_started),
+                    );
+                }
+                outcome.stores_backed_up += 1;
+                trace.observe_io(
+                    outcome.files_copied,
+                    outcome.files_linked,
+                    outcome.stores_backed_up,
+                    outcome.bytes_copied,
+                );
+                copy_registered_store_sidecars(store_path, &target, &mut outcome)?;
+                trace.observe_io(
+                    outcome.files_copied,
+                    outcome.files_linked,
+                    outcome.stores_backed_up,
+                    outcome.bytes_copied,
+                );
+                stores.push(CapturedStore {
+                    rel,
+                    covered_write_epoch: plan.dirty_epoch,
+                    rocks_sequence,
+                });
+                backed_store_epochs.push((store_path.clone(), Arc::clone(store), plan));
             }
+            let open_store_paths: Vec<PathBuf> =
+                open_stores.iter().map(|(p, _)| p.clone()).collect();
 
-            // Another file changed, so a snapshot really will publish. Reuse
-            // each clean store from the immutable previous snapshot without
-            // touching live RocksDB or manufacturing a fresh checkpoint.
-            for rel in &clean_store_rels {
-                link_tree_missing(&prev_dir.join(rel), &build_dir.join(rel), &mut outcome)?;
+            // 2. Everything else — under the SAME flush-gate write guard
+            //    acquired before step 1 above. `early_gate_guard` is never
+            //    released and reacquired between steps 1 and 2 — doing so would
+            //    reopen exactly the torn-composition window this ordering exists
+            //    to close.
+            //
+            // NEVER block indefinitely acquiring the gate in the first place: a
+            // queued writer makes std RwLock hold back NEW readers, so any write
+            // path that acquires a second read guard while holding one deadlocks
+            // the whole cell (observed live: the chat-archive import froze at
+            // its first flush tick — every smaller import simply finished
+            // inside the 30s window). That is why acquisition above uses a
+            // bounded `try_write` poll (periodic ticks retry briefly and skip;
+            // a forced shutdown/post-import/RPO-ceiling flush retries to its
+            // substantially longer deadline and returns an explicit error if
+            // the write paths still have not drained — it must never disguise
+            // that failure as an unchanged snapshot). Once acquired, though, the
+            // guard is simply held across both steps; there is no second
+            // acquisition here to bound.
+            {
+                let _guard = early_gate_guard;
+                trace.set_phase(FailedPhase::Walk);
+                let walk = trace.timer(TimingPhase::Walk);
+                fs::create_dir_all(&staging_dir)
+                    .map_err(|error| format!("create {}: {error}", display(&staging_dir)))?;
+                {
+                    // P5: capture into LOCAL staging, not onto EFS. This is the
+                    // whole point of the change — the gate now covers only
+                    // local-filesystem work (hard links at ~6 µs/inode), so the
+                    // hold is tens of milliseconds instead of the seconds of EFS
+                    // namespace operations it used to be. Nothing about the
+                    // consistency argument changes: capture and the RDF
+                    // checkpoints above still happen inside ONE uninterrupted
+                    // hold, so R1 (cross-subsystem happens-before) and R3
+                    // (document.json vs sidecar cannot skew) are preserved
+                    // exactly as before.
+                    let mut walker = FlushWalker {
+                        profile_dir,
+                        next_dir: &staging_dir,
+                        previous_dir: None,
+                        open_store_paths: &open_store_paths,
+                        outcome: &mut capture_outcome,
+                        link_from_source: true,
+                    };
+                    walker.copy_dir(profile_dir)?;
+                    // The walker skips whole registered roots. Authored store
+                    // sidecars are ordinary profile state and must still
+                    // participate in the dirty decision even when the RocksDB
+                    // contents are clean.
+                    for rel in &clean_store_rels {
+                        walker.copy_store_sidecars(&profile_dir.join(rel))?;
+                    }
+                }
+                drop(walk);
             }
-            trace.observe_io(
-                outcome.files_copied,
-                outcome.files_linked,
-                outcome.stores_backed_up,
-                outcome.bytes_copied,
-            );
-        }
+            drop(flush_gate_held);
+            // The store lifecycle gate stays closed past the capture: the plane
+            // holds it through its own reads of the live profile (see
+            // `Capture::take_lifecycle_hold`).
+            Ok(Some((clean_store_rels, _rdf_store_lifecycle_guard)))
+        })();
 
-        // 4. Refuse to publish a snapshot missing top-level profile entries —
-        //    cheap insurance against any walk/skip regression silently losing
-        //    a whole subtree (graphs/, metadata.oxigraph, ...).
-        verify_snapshot_complete(profile_dir, &build_dir)?;
-        trace.observe_io(
-            outcome.files_copied,
-            outcome.files_linked,
-            outcome.stores_backed_up,
-            outcome.bytes_copied,
-        );
-        drop(decision);
-        Ok(FlushAttemptOutcome::Published)
-    })();
-
-    let decision = match result {
-        Ok(decision) => decision,
+    match result {
+        Ok(Some((clean_store_rels, lifecycle_guard))) => Ok(Some(Capture {
+            profile_dir: profile_dir.to_path_buf(),
+            staging_dir,
+            outcome,
+            clean_store_rels,
+            stores,
+            backed_store_epochs,
+            covers_write_epoch: receipt_epoch_before,
+            lifecycle: Some(LifecycleHold {
+                _guard: lifecycle_guard,
+            }),
+            _staging: staging_guard,
+        })),
+        Ok(None) => Ok(None),
         Err(error) => {
-            // Preserve partial work testimony (for example, a long hard-link
-            // walk that failed near its end) before discarding the candidate.
+            // Preserve partial work testimony before discarding the candidate.
             trace.observe_io(
                 outcome.files_copied,
                 outcome.files_linked,
                 outcome.stores_backed_up,
                 outcome.bytes_copied,
             );
-            let _ = fs::remove_dir_all(&build_dir);
-            return Err(error);
-        }
-    };
-    if !matches!(decision, FlushAttemptOutcome::Published) {
-        trace.set_phase(FailedPhase::Cleanup);
-        if let Err(error) = fs::remove_dir_all(&build_dir) {
-            // The build dir may not exist at all on the contended-skip path
-            // (no open stores backed up before the walk was skipped).
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!(
-                    "remove unchanged snapshot {}: {error}",
-                    display(&build_dir)
-                ));
-            }
-        }
-        if matches!(decision, FlushAttemptOutcome::ConfirmedClean) {
-            lease_flush_marker.mark_ok();
-        }
-        return Ok((
-            FlushOutcome {
-                sequence: 0,
-                ..FlushOutcome::default()
-            },
-            decision,
-        ));
-    }
-
-    // 5. Publish under the cross-process lease fence.
-    trace.set_phase(FailedPhase::Publish);
-    //    Gate B (U8 spec §3.4) — the real fence: a conditional publish-intent
-    //    write to the lease authority, immediately before the rename that
-    //    would make this build visible to `hydrate`/a racing reader. Gate A
-    //    above is a cached, zero-I/O check; the window between it and here is
-    //    unbounded by construction (the EFS walk above has no timeout, and
-    //    84s stalls have been observed in production — spec §1.6), so a
-    //    cached check alone cannot be the fence: this CAS is.
-    //    `// U1: delete with the snapshot flush path`.
-    if let Some(lease) = crate::cell_lease::handle() {
-        if let Err(error) = lease.publish(next_seq, crate::cell_lease::PublishPhase::Intent) {
-            match lease.mode() {
-                crate::cell_lease::LeaseMode::Enforce => {
-                    log::warn!(
-                        "durable flush FENCED at Gate B: publish_intent(seq={next_seq}) refused \
-                         for lease {} epoch {} ({error:?}) — discarding the build dir, CURRENT \
-                         untouched (lost work, never corruption)",
-                        lease.graph_id(),
-                        lease.epoch()
-                    );
-                    lease.mark_fenced_by_publish_error(error);
-                    let _ = fs::remove_dir_all(&build_dir);
-                    return Ok((
-                        FlushOutcome {
-                            sequence: 0,
-                            ..FlushOutcome::default()
-                        },
-                        FlushAttemptOutcome::Fenced,
-                    ));
-                }
-                crate::cell_lease::LeaseMode::Observe => {
-                    lease.testify_observe_degraded(
-                        crate::cell_lease::ObserveLeaseDegradation::GateBPublishIntent,
-                    );
-                    log::warn!(
-                        "durable flush WOULD HAVE been fenced at Gate B (observe mode): \
-                         publish_intent(seq={next_seq}) refused for lease {} epoch {} ({error:?}) \
-                         — proceeding unfenced",
-                        lease.graph_id(),
-                        lease.epoch()
-                    );
-                }
-            }
+            Err(error)
         }
     }
-
-    // Claim the snapshot name (atomic; the name is fresh by construction),
-    // publish CURRENT, then prune old snapshots and stale build dirs. Keep the
-    // existing publish timer scoped to local durable-plane publication; the
-    // Gate B authority round trip above is not part of that established metric.
-    let publish = trace.timer(TimingPhase::Publish);
-    fs::rename(&build_dir, &next_dir).map_err(|error| {
-        format!(
-            "claim snapshot {} -> {}: {error}",
-            display(&build_dir),
-            display(&next_dir)
-        )
-    })?;
-    publish_current(durable_dir, &next_name)?;
-    outcome.published = true;
-    trace.set_snapshot_sequence(next_seq);
-    drop(publish);
-
-    // The build is now VISIBLE on the durable plane (renamed and named by
-    // CURRENT), whatever Gate C decides below. If the commit is refused the
-    // standing snapshot becomes the successor's repair carrier (boot repair
-    // `S == P` → `AcceptPending`), so the epochs it captures must never be
-    // reported "revoked" by a later fence stroke — record their plane
-    // visibility BEFORE Gate C can latch that stroke. Same epoch discipline
-    // as the resolved watermark: only what was captured before the dirty
-    // computation is claimed. On the ordinary Published path the resolved
-    // watermark catches up to this same value in the outer funnel.
-    PLANE_VISIBLE_EPOCH.fetch_max(receipt_epoch_before, Ordering::SeqCst);
-
-    // Gate C (U8 spec §3.4) — `publish_commit` after `CURRENT` is rewritten.
-    // Unlike Gate B, a failure here cannot be undone: the tree has already
-    // advanced locally. It must nevertheless NOT acknowledge captured dirty
-    // epochs or report Published. Any HTTP 409 here is positive authority
-    // inconsistency and becomes terminal immediately (platform-next's current
-    // `lease_contended` body does not include an epoch); an unavailable
-    // authority remains a recoverable fence. The successor's boot repair
-    // reconciles the local pointer. `// U1: delete with the snapshot flush
-    // path`.
-    if let Some(lease) = crate::cell_lease::handle() {
-        if let Err(error) = lease.publish(next_seq, crate::cell_lease::PublishPhase::Commit) {
-            match lease.mode() {
-                crate::cell_lease::LeaseMode::Enforce => {
-                    log::error!(
-                        "durable flush Gate C publish_commit(seq={next_seq}) failed for lease {} \
-                         epoch {} ({error:?}) — CURRENT already advanced to {next_name}; fencing \
-                         this incarnation, the successor's boot repair reconciles via S==P",
-                        lease.graph_id(),
-                        lease.epoch()
-                    );
-                    lease.mark_terminal_by_commit_refusal(error);
-                    outcome.published = false;
-                    return Ok((outcome, FlushAttemptOutcome::Fenced));
-                }
-                crate::cell_lease::LeaseMode::Observe => {
-                    lease.testify_observe_degraded(
-                        crate::cell_lease::ObserveLeaseDegradation::GateCPublishCommit,
-                    );
-                    log::warn!(
-                        "durable flush Gate C WOULD HAVE fenced (observe mode): \
-                         publish_commit(seq={next_seq}) failed for lease {} epoch {} ({error:?})",
-                        lease.graph_id(),
-                        lease.epoch()
-                    );
-                }
-            }
-        }
-    }
-
-    // Acknowledge only the epochs captured before their checkpoints. Any write
-    // that completed during backup has a greater epoch and remains dirty.
-    for (store_path, store, plan) in &backed_store_epochs {
-        if let Some(backed_up_epoch_after) = acknowledge_store_backup(store_path, store, plan) {
-            trace.acknowledge_store(plan.slot_id, plan.incarnation, backed_up_epoch_after);
-        }
-    }
-
-    trace.set_phase(FailedPhase::Prune);
-    let prune = trace.timer(TimingPhase::Prune);
-    let authority_snapshot = crate::cell_lease::handle()
-        .and_then(|lease| lease.authority_last_snap())
-        .filter(|seq| *seq > 0)
-        .map(|seq| format!("{SNAP_PREFIX}{seq:06}"));
-    prune_snapshots(
-        durable_dir,
-        &next_name,
-        previous.as_deref(),
-        authority_snapshot.as_deref(),
-    )?;
-    drop(prune);
-
-    log::info!(
-        "durable flush published {next_name}: {} files copied, {} hard-linked, {} stores backed up, {} bytes, in {:?}",
-        outcome.files_copied,
-        outcome.files_linked,
-        outcome.stores_backed_up,
-        outcome.bytes_copied,
-        started.elapsed()
-    );
-    lease_flush_marker.mark_ok();
-    Ok((outcome, FlushAttemptOutcome::Published))
 }
 
 fn acquire_flush_gate(
@@ -2672,6 +2516,28 @@ impl FlushWalker<'_> {
         }
         Ok(())
     }
+}
+
+/// The snapshot plane's ship walk: copy the frozen staging tree into
+/// `build_dir`, hard-linking each file unchanged since `previous_dir` (same
+/// size and mtime) instead of copying it. Runs with no gate held.
+fn ship_staging_tree(
+    staging_dir: &Path,
+    build_dir: &Path,
+    previous_dir: Option<&Path>,
+    outcome: &mut FlushOutcome,
+) -> Result<(), String> {
+    let mut walker = FlushWalker {
+        profile_dir: staging_dir,
+        next_dir: build_dir,
+        previous_dir,
+        // Staging already contains the checkpointed store directories
+        // as ordinary files; nothing may be skipped on the way out.
+        open_store_paths: &[],
+        outcome,
+        link_from_source: false,
+    };
+    walker.copy_dir(staging_dir)
 }
 
 /// Reuse an immutable subtree from the previous snapshot. Existing targets are
@@ -6732,6 +6598,146 @@ HydrateOutcome { mode: WarmProfile, snapshot_id: None, hydrated_bytes: None }
             actual == SNAPSHOT_PLANE_GOLDEN,
             "the snapshot plane's on-disk result changed; the actual description is on stderr"
         );
+    }
+
+    /// A checkpoint and a hydrate through the `DurablePlane` trait reproduce
+    /// the pinned on-disk result: once on the trait object through the flush
+    /// funnel, once through the selection handle gardend boots and stops with.
+    #[test]
+    fn checkpoint_and_hydrate_through_the_trait_match_the_pinned_snapshot_plane() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("snapshot-plane-golden-trait");
+        let actual = describe_snapshot_plane_scenario(
+            &root,
+            &|profile, durable| {
+                let plane: Box<dyn DurablePlane> = Box::new(LocalSnapshotPlane::new(durable));
+                checkpoint_forced_through(&*plane, profile, FlushTrigger::ManualForced)
+            },
+            &|profile, durable| {
+                let plane: Box<dyn DurablePlane> = Box::new(LocalSnapshotPlane::new(durable));
+                plane.hydrate(profile)
+            },
+        );
+        let _ = fs::remove_dir_all(&root);
+        assert_matches_snapshot_plane_golden(&actual);
+
+        let root = temp_dir("snapshot-plane-golden-selection");
+        let selection = |durable: &Path| crate::durable_plane::PlaneSelection::LocalSnapshot {
+            durable_dir: durable.to_path_buf(),
+        };
+        let actual = describe_snapshot_plane_scenario(
+            &root,
+            &|profile, durable| {
+                selection(durable).final_checkpoint(profile, FlushTrigger::FinalShutdown)
+            },
+            &|profile, durable| selection(durable).hydrate_and_replay(profile),
+        );
+        let _ = fs::remove_dir_all(&root);
+        assert_matches_snapshot_plane_golden(&actual);
+    }
+
+    /// The capture reports, per store it checkpointed, the watermark the
+    /// design calls `S_c`; the plane publishes it and reports the capture's
+    /// coverage; dropping the capture removes its staging tree.
+    #[test]
+    fn capture_reports_s_c_per_backed_up_store_and_the_commit_its_coverage() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("capture-s-c");
+        let profile = root.join("profile");
+        let durable = root.join("durable");
+        let graph_id = root
+            .file_name()
+            .expect("temp dir name")
+            .to_string_lossy()
+            .into_owned();
+        let graph_dir = profile.join("graphs").join(&graph_id);
+        fs::create_dir_all(&graph_dir).expect("create graph dir");
+        write(&profile.join("profile.json"), b"{}");
+        let store =
+            crate::rdf_store_service::open_graph_store(&graph_dir).expect("open real graph store");
+        crate::rdf_query_service::execute_sparql_update(
+            &store,
+            "INSERT DATA { <http://example.com/s> <http://example.com/p> <http://example.com/o> . }",
+        )
+        .expect("write a real quad");
+        let epoch_after_write = current_write_epoch();
+
+        let plane = LocalSnapshotPlane::new(&durable);
+        let serial = flush_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let receipt = current_write_epoch();
+        let trace = FlushTrace::new(FlushTrigger::ManualForced, true, receipt);
+        let CheckpointStart::Ready(base) = plane.begin_checkpoint(&profile, &trace).expect("begin")
+        else {
+            panic!("no lease is active in tests, so Gate A cannot fence");
+        };
+        assert_eq!(base.sequence, 1);
+        assert_eq!(base.previous, None);
+        let capture = capture_profile(
+            &profile,
+            &base,
+            true,
+            FORCED_FLUSH_GATE_WAIT,
+            receipt,
+            &trace,
+        )
+        .expect("capture")
+        .expect("the gate is free under the test lock");
+        let rel = PathBuf::from("graphs")
+            .join(&graph_id)
+            .join("store.oxigraph");
+        let captured: Vec<&CapturedStore> = capture
+            .stores()
+            .iter()
+            .filter(|store| store.rel == rel)
+            .collect();
+        assert_eq!(captured.len(), 1, "the dirty store was checkpointed");
+        assert!(
+            captured[0].covered_write_epoch >= epoch_after_write,
+            "S_c covers the write that preceded the capture"
+        );
+        assert_eq!(
+            captured[0].rocks_sequence, None,
+            "Oxigraph 0.5.9 exposes none"
+        );
+        assert_eq!(
+            capture.coverage(),
+            Coverage {
+                write_epoch: receipt,
+                journal: None
+            }
+        );
+        let staging = capture.staging_dir().to_path_buf();
+        assert!(staging.join(&rel).is_dir(), "the checkpoint is in staging");
+
+        let CheckpointOutcome::Published(commit) =
+            plane.checkpoint(base, capture, &trace).expect("publish")
+        else {
+            panic!("a first checkpoint publishes");
+        };
+        drop(serial);
+        assert_eq!(
+            commit.covers,
+            Coverage {
+                write_epoch: receipt,
+                journal: None
+            }
+        );
+        assert!(commit.outcome.published);
+        assert_eq!(commit.outcome.sequence, 1);
+        assert_eq!(commit.outcome.stores_backed_up, 1);
+        assert!(!staging.exists(), "dropping the capture removed staging");
+        assert_eq!(
+            fs::read_to_string(durable.join(CURRENT_FILE)).unwrap(),
+            "snap-000001"
+        );
+        let restored = Store::open_read_only(&durable.join("snap-000001").join(&rel))
+            .expect("open the published store");
+        assert_eq!(restored.len().expect("quad count"), 1);
+        drop(restored);
+
+        crate::rdf_store_service::evict_graph_store(&graph_dir).expect("evict graph store");
+        drop(store);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The public flush and hydrate entry points produce the pinned on-disk

@@ -93,6 +93,8 @@ mod document_tombstone_store;
 mod document_trash_service;
 mod document_types;
 mod document_ydoc_projection;
+/// The `DurablePlane` seam: where a cell's state survives (cloud-4 storage design).
+mod durable_plane;
 /// The board layout engine (ELK on QuickJS), used by the whiteboard's `layout` move.
 mod elk;
 mod emporium;
@@ -638,6 +640,8 @@ pub mod headless {
 
     /// Durable-plane hydrate/flush machinery for the EFS cell pattern.
     /// Active only when `GARDEN_DURABLE_DIR` is set; see `cell_durability`.
+    /// The plane itself is selected through `select_plane_from_env` (see
+    /// `durable_plane`).
     pub mod durability {
         pub use crate::cell_durability::{
             boot_repair, current_write_epoch, flush, flush_forced, flush_forced_detailed,
@@ -647,6 +651,10 @@ pub mod headless {
             HydrateOutcome, SchedulerAction,
         };
         pub use crate::cell_durability_trace::FlushTrigger;
+        pub use crate::durable_plane::{
+            select_plane, select_plane_from_env, PlaneKind, PlaneSelection, PlaneSelectionError,
+            STORAGE_ENV,
+        };
     }
 
     /// Closed, content-free Observatory testimony emitted by a headless cell.
