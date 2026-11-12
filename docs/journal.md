@@ -1,0 +1,233 @@
+# The write journal
+
+On a cloud cell the local disk disappears whenever the cell sleeps. The promise is: *when Sophia confirms a change, it is
+already stored away from the computer running your graph; text you are typing is stored within about a second.* The
+journal (`src-tauri/src/journal/`) is what makes it true. It records every durable write in the order the local disk saw
+it, ships sealed batches to a durable sink, tells callers when a given write is durable, and replays on boot. Checkpoints
+(the object plane) only shorten the replay.
+
+This page is the specification of the record format, of the HTTP protocol the graph's Durable Object serves, and of what
+the write path must do at each hook. `docs/durable-plane.md` describes the seam the journal sits behind.
+
+## Records
+
+Every record is one garden-ledger frame (`garden_ledger::frame`, format v1): `[u32 LE body_len][u16 LE hdr_len][header
+JSON][u32 LE crc32c(hdr_len, header)][payload][u32 LE crc32c(payload)]`, the header in RFC 8785 canonical JSON with the
+blake3 of the payload in `payload_hash`. The journal fills the header with `v: 1`, `origin` (`journal` unless configured),
+`seq` (the record's journal sequence), `hlc`, `witness: "garden:journal"`, `vocab: "garden.journal"`, `subjects: []`,
+`mode` (the kind), `jv` (the record layout version, now 1) and the kind's fields:
+
+| `mode` | Fields | Payload | Replay |
+|---|---|---|---|
+| `journal.ydoc` | `room` | yrs v1 update | merge into the room's sidecar |
+| `journal.ledger` | `dir`, `stream` | frames, garden-ledger encoding | `Ledger::apply` on `dir/{stream}.log` (dedupes by position) |
+| `journal.put` | `path` | the file's whole content | temp file and rename |
+| `journal.put-part` | `path`, `offset`, `total` | one part of a put above 32 MiB | write into `path.journal-part`; the last part renames |
+| `journal.write-at` | `path`, `offset` | appended bytes | write at `offset`, no truncation |
+| `journal.remove` | `path` | empty | remove, missing is fine |
+| `journal.remove-tree` | `path` | empty | remove the tree, missing is fine |
+| `journal.store` | `store`, `counter`, `ingest_epoch` | one tapped RocksDB write batch | `rocksdb_writebatch_create_from` + `rocksdb_write` |
+| `journal.ingest` | `store`, `ingest_epoch` when known | empty | nothing; nothing after it may be replayed without a covering checkpoint marker |
+| `journal.checkpoint` | `watermark` | empty | nothing |
+
+Paths are relative to the profile, `/`-separated, every component a plain name. A reader refuses an unknown `jv`, an
+unknown kind, a path that is not plain, and a payload that fails its hash. A rename is journaled as a put of the new name
+followed by a remove of the old one, in one call; a copy or a new hard link as a put of the target's bytes.
+
+Every kind is an overwrite (last writer wins per path), a range write at a fixed offset, or a monotone merge (a Y.Doc
+update, ledger frames, a RocksDB batch). So an ordered suffix of the journal replayed onto any state between the suffix's
+start and its end gives the end state: a checkpoint's watermark may under-claim. The exception is a bulk load, which
+bypasses RocksDB's write-ahead log and is not in the journal (see "The ingest barrier").
+
+## Order, batches and the prefix argument
+
+Sequence numbers are one process-wide counter, from 1, issued under one mutex, in the order write sites append their
+records. Write sites append after their local effect and before the write is observable, under the lock that orders the
+path (effect, then log). So the sequence is a linearization consistent with happens-before, and per path it is the disk's
+order. A **batch** is a contiguous range of sequence numbers, the concatenated record frames, sealed at a cut and
+committed whole. A sink accepts a batch only when it starts at `max(head, floor) + 1`. So what a sink holds is always a
+prefix of the sequence at a batch boundary, which is a state a local disk could have been left in by a power cut at that
+boundary. The module documentation of `journal/mod.rs` gives the argument in full.
+
+One call's records are never split across batches. Batches are sealed:
+
+- 2 ms after the first `durable()` waiter for a record in the open batch arrives (group commit);
+- 250 ms after the open batch's first record when nobody waits (typing frames);
+- as soon as it holds 1 MiB;
+- before a call whose records would carry it past 8 MiB (so an oversized record travels alone);
+- at an ingest barrier, at `seal_for_checkpoint`, and at `seal_and_ship`.
+
+Time cuts happen only when no sealed batch waits to ship: while a request is in flight, what arrives joins the open batch
+and rides the next request. One request is in flight at a time. A retryable error is retried with the same batch (same
+range, same digest) after 20 ms, doubling to 1 s. The **lag bound**: when the oldest unshipped record is 1 s old,
+`status().lagging` turns on and `admission()` answers `Lagging`; the write path stops admitting writes and closes
+sockets. An epoch refusal, or an answer only a bug explains, is **terminal**: every waiter gets `Failed`, every later call
+errors, and the process must stop (exit 4); nothing it does can become durable.
+
+## The HTTP sink protocol
+
+The receiving end is the graph's Durable Object (SQLite). Base URL `B`, for example `http://authority.internal/journal`.
+Every request carries:
+
+| Header | Value |
+|---|---|
+| `x-garden-journal` | `1`, the protocol version |
+| `authorization` | `Bearer <capability>`, when the container was given one |
+
+Fenced requests also carry `x-garden-epoch` (decimal) and `x-garden-holder` (the holder token minted with the epoch). The
+Durable Object compares both with its `cell` row in the same transaction as the write. A mismatch answers
+`409 {"error": "epoch", "epoch": <current>}`, and the client treats it as terminal.
+
+Bodies of answers are JSON (`content-type: application/json`) except the read page.
+
+### Append a batch: `POST B/batches`
+
+| Request header | Value |
+|---|---|
+| `x-garden-epoch`, `x-garden-holder` | the fence |
+| `x-garden-first-seq`, `x-garden-last-seq` | the batch's range, decimal |
+| `x-garden-sha256` | lowercase hex SHA-256 of the batch bytes (checkable with WebCrypto) |
+| `x-garden-sealed-ms` | wall-clock milliseconds at the seal |
+| `x-garden-parts` | present only when the batch was staged in parts (below) |
+| `content-type` | `application/vnd.garden.journal-batch` |
+
+The body is the batch bytes (empty when `x-garden-parts` is present). The receiver does not need to parse them.
+
+In one transaction the Durable Object:
+
+1. checks the fence (`409 epoch` otherwise);
+2. assembles the bytes (the body, or the staged parts `0..n-1` in order; a missing part is `400 {"error": "parts"}`)
+   and checks their SHA-256 against `x-garden-sha256` (`400 {"error": "digest"}` otherwise);
+3. lets `expected = max(head, floor) + 1`, then:
+   - `last_seq <= floor`: answers `200 {"status": "covered"}` and stores nothing (a checkpoint already covers it);
+   - `first_seq < expected`: a stored batch with the same `first_seq`, `last_seq` and SHA-256 answers
+     `200 {"status": "duplicate"}` (a retry after a lost reply); anything else is
+     `409 {"error": "conflict", "detail": ...}`;
+   - `first_seq > expected`: `409 {"error": "conflict", "detail": "gap ..."}`;
+   - otherwise stores the batch, sets `head = last_seq`, answers `200 {"status": "committed", "head": <head>}`.
+
+It replies only once the transaction is durable (storage design R1: confirm SQL writes are covered by the output gate,
+or use the storage API that is). A Durable Object row holds at most 2 MB, so a batch is stored as rows of at most 1 MiB:
+for example `journal(first_seq, last_seq, epoch, sha256, sealed_ms, chunks)` plus
+`journal_chunk(first_seq, idx, bytes)`.
+
+| Answer | Client |
+|---|---|
+| `200` committed, duplicate, covered | durable |
+| `409` epoch | terminal (fenced) |
+| `409` conflict | terminal |
+| `400` digest or parts | retry the whole append, parts included |
+| `408`, `425`, `429`, `5xx`, a timeout, no connection | retry the same batch |
+| anything else (`401`, `403`, `404`, `413`, a `200` without a known status) | terminal |
+
+**Idempotency.** The client retries only with the identical batch. The receiver answers a repeat as `duplicate` (or
+`covered` once a checkpoint truncated it), so a reply lost after the commit costs one more round trip and never a second
+copy.
+
+### Parts, for a batch above the request size: `PUT B/batches/{first_seq}/parts/{index}`
+
+A request body is at most 100 MB and a Durable Object has 128 MB of memory, so the client sends any batch above
+`max_request_bytes` (8 MiB) as parts first: `index` from 0, each part at most 8 MiB, with the fence, `x-garden-sha256`
+(the whole batch's) and `x-garden-part-sha256` (this part's). The receiver checks the fence (`409 epoch`) and the part's
+digest (`400 digest`), stages the part under `(epoch, first_seq, index)`, overwriting a previous upload of the same index,
+and answers `200 {"status": "staged"}`. Then the client sends the `POST` with `x-garden-parts: n` and an empty body. Parts
+are idempotent; staged parts that no commit claims (a process that died between parts) are garbage-collected by the
+Durable Object after a while.
+
+### Read: `GET B/batches?after=<seq>&max_bytes=<n>`
+
+Not fenced. Answers `200`, `content-type: application/vnd.garden.journal-page`, with headers `x-garden-head` (the last
+committed sequence), `x-garden-floor`, and `x-garden-more` (`1` when batches remain after this page). The body is the
+committed batches with `last_seq > after`, in order, whole, about `max_bytes` of them (always at least one when any
+exists), each framed as:
+
+```
+[u32 LE meta_len][meta JSON][batch bytes]
+meta = {"first_seq": u64, "last_seq": u64, "epoch": u64, "sha256": "<hex>", "sealed_ms": u64, "len": u64}
+```
+
+The client checks every batch against its SHA-256. A `floor` above the `after` the client asked from means the client
+hydrated a checkpoint older than the journal's truncation: replay refuses.
+
+### Truncate: `POST B/truncate`
+
+Fenced; body `{"through": <W>}`. Deletes every batch with `last_seq <= W` (and its chunks), sets
+`floor = max(floor, W)`, and answers `200 {"floor": f, "head": h}`. Idempotent. The checkpoint commit (storage design
+section 4.2 step 7) does the same deletion in its own transaction; this route is how the journal asks for it explicitly
+after `checkpoint_committed`, and it costs nothing when the commit already did it. After a truncation the next append
+starts at `max(head, floor) + 1`, which may be above `head + 1`: a checkpoint can cover batches the sink never received.
+
+## The file sink
+
+`journal.sink` in a directory: the same ledger frames, with modes `sink.epoch` (`epoch`), `sink.floor` (`floor`),
+`sink.chunk` (`first_seq`, `index`; a part of a batch above 32 MiB) and `sink.batch` (`first_seq`, `last_seq`, `epoch`,
+`sealed_ms`, `sha256`, `chunks`; the batch bytes inline when `chunks` is 0). A batch is committed when its `sink.batch`
+frame is written and fsynced. On open, a torn tail (a short frame, zeros, a damaged last frame, chunks with no batch frame
+after them) is cut back to the last whole unit; damage that valid frames follow is refused. Truncation appends a floor
+frame, its commit point, and rewrites the file without the dropped batches once they are most of it.
+`FileSink::claim_epoch` is the authority's act of starting a new process: the sink then refuses the old epoch.
+
+## The ingest barrier
+
+A bulk load ingests SST files and bypasses RocksDB's write-ahead log, so it is not in the journal, and replaying across
+it silently loses the load (`plans/2026-11-11-cloud-4/design/oxigraph-tap-experiment.md`, cases D and E). After a bulk
+load the write path calls `Journal::ingest_barrier`: the barrier record ends its batch, which ships, and every later batch
+is held until `checkpoint_committed(W)` with `W >= barrier` (a checkpoint taken after the load). Then held batches at or
+below `W` are dropped (the checkpoint holds them), the sink is truncated to `W`, and what follows ships. A strict operation
+(bulk load, import, restore) replies after `Journal::covered(barrier)` resolves. Held batches count toward the lag
+bound: the checkpoint after a load must run at once (`status().barrier` says one is owed). A record that cannot be
+encoded, and a seam record the journal cannot hold, are treated the same way, so the journal never has a hole.
+
+## Checkpoints
+
+1. `H0 = journal.seal_for_checkpoint()`. Every record at or below `H0` had its effect applied before it was appended.
+2. Flush the dirty rooms (`flush_dirty_rooms`): a deferred websocket frame is journaled when it is applied in memory, and
+   only this flush puts it in the sidecar.
+3. Capture, inventory, upload, commit with `journal_watermark = H0` (the object plane; `Capture::coverage().journal`
+   carries `H0`).
+4. Once committed: `journal.checkpoint_committed(H0)`. `JournaledPlane::checkpoint` does this when the inner plane's
+   commit reports `covers.journal`.
+
+An `Unchanged` checkpoint does not truncate the journal or release a barrier: its base holds an older watermark.
+
+## Replay on boot
+
+After `hydrate`, `JournaledPlane::replay` reads the batches above the hydrated checkpoint's `W` and hands each record, in
+order, to the applier for its kind (`journal::replay::Appliers`): files (`ProfileFiles`) and Y.Doc sidecars
+(`YdocSidecars`) are built in; ledger (`LedgerApplier`) and store (`StoreApplier`) plug in. It refuses a gap, a floor above
+`W`, a head beyond the batches returned, and a record after a barrier with no covering checkpoint marker. It is
+idempotent: run it again after it dies. Then `Journal::resume` continues the sequence above `max(head, floor, W)`, and
+truncates the sink to `W` first if the floor is below it. Read `boot_write_epoch` after this.
+
+## What the write-path lane must do at each hook
+
+| Hook (`durable_plane::hooks`) | Design row | What to do |
+|---|---|---|
+| `journal(Ydoc)` in `update_doc_classified` and `apply_client_update_inner` | 5 | Append the delta under the room's `authority_lock`, after the sidecar write (or the in-memory apply, for a deferred frame). Release the lock, then await `durable` before replying (API writes only). Exclude the whole-state sidecar rewrite from file journaling. |
+| `journal(Ledger)` in `LedgerRoom::append` and `apply` | 6 | Under the ledger lock, append `Record::Ledger { dir, origin, frames }` with the stream's directory relative to the profile and the frame bytes (for `append`, the frame just written). |
+| `journal(File*)` in `storage_file_ops` | 7 | Pass the offset of an append (`write_at`), journal a rename as put + remove in one call, keep a cache deny-list (indexes, caches) out, and skip fsync when the disk is a cache. Writes that go straight to `storage_atomic` bypass these hooks (row 8 audits them). |
+| `reply_durability` in the reply paths | 10 | Await `durable(journal.last_issued())` taken after the write's records were appended, under the reply's own timeout; answer `journaled` on `Committed`, an error otherwise. Strict operations await `covered(barrier)`. |
+| `ingest_barrier` after a bulk load | 4, 9 | Call `Journal::ingest_barrier(store, ingest_epoch)` before the next write to that store, then request a checkpoint. |
+| store write tap | 9 | `Journal::append_store_batch(store, counter, ingest_epoch, bytes)` inside the store's write lock; register the tap at every `Store::open`. |
+| admission | 10 | Ask `Journal::admission()` before a write's effect; refuse while `Lagging`, `Full` or `Failed`. Close sockets while lagging. |
+| boot | 13 | `hydrate`, then `replay` (which resumes the journal), then read `boot_write_epoch`. |
+| stop | 13 | Stop admission, drain, flush dirty rooms, `seal_and_ship` (30 s), final checkpoint, `checkpoint_committed`. A terminal failure exits 4. |
+
+### Changes the seam needs
+
+The `DurablePlane` signatures are unchanged. Two seam records carry less than replay needs, and the adapter
+(`journal::plane::JournaledPlane`) stands an ingest barrier in for them until they are extended (correct, but each such
+write then waits for a checkpoint):
+
+- `JournalRecord::Ledger` needs the stream's directory (`dir: &Path`), and `LedgerChange::Appended` the frame bytes
+  (`frame: &[u8]`).
+- `JournalRecord::FileAppend` needs the `offset` the bytes landed at; without it the adapter reads the file's length after
+  the append, which is right only while appends to that path are serialized.
+- A `JournalRecord::StoreBatch` variant (or the tap calling `Journal::append_store_batch` directly), and
+  `ingest_barrier` taking the store's path and ingest epoch instead of a `&Store` that names no path.
+
+## Tests
+
+`cargo test --lib journal::tests::` (groups: `records`, `file_sink`, `shipper`, `barrier`, `replay`, `http`, `plane`;
+`pilot_lost_edit` for the October pilot's regression). Real files, a real receiver on a real socket, real yrs documents;
+failures come from a fault-injecting hop in front of a real file sink.
