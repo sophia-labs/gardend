@@ -35,7 +35,7 @@ nothing outside tests; the tests pin their order against the real writes around 
 |---|---|---|---|
 | unset | unset | none (desktop, `gardend serve`) | the local profile is the durable ground; nothing is hydrated, journaled or checkpointed |
 | unset | set | snapshot | a `CURRENT` pointer names one immutable `snap-*` directory; a write is durable once a published snapshot covers its epoch; the write lease fences publication (Gates A, B, C) |
-| `object` | any | object | designed, **not built**: gardend refuses to boot with exit code 2 |
+| `object` | unset | object | a checkpoint is a manifest and content-addressed objects, committed by a compare-and-set on a pointer ([object-plane.md](object-plane.md)); incomplete configuration, or `GARDEN_DURABLE_DIR` set beside it, refuses to boot (exit code 2). gardend hydrates through it; its periodic and stop checkpoints are wired by a later lane |
 | anything else | any | refused | gardend refuses to boot (exit code 2): a misspelling never runs a cell without a plane |
 
 ## What a new plane must keep

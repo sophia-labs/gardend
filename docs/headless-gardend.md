@@ -299,7 +299,7 @@ answers from that work.
 | `GARDEN_PROFILE_DIR` | Profile directory (required in containers). |
 | `GARDEN_CELL_GRAPH_ID` | Enables the hosted [single-graph ownership boundary](headless-single-graph-boundary.md). Platform cells set this to their exact graph slug; local `sophia-mcp` headless runtimes leave it unset and remain multi-graph. |
 | `GARDEN_DURABLE_DIR` | Durable NFS/EFS snapshot dir; enables hydrate/flush (EFS cell pattern). |
-| `GARDEN_STORAGE` | Durable plane ([durable-plane.md](durable-plane.md)). Unset: chosen by `GARDEN_DURABLE_DIR`. `object` names the object plane, which is not built: the cell refuses to boot (exit 2). Any other value is refused too. |
+| `GARDEN_STORAGE` | Durable plane ([durable-plane.md](durable-plane.md)). Unset: chosen by `GARDEN_DURABLE_DIR`. `object` selects the object plane, configured by its own variables ([object-plane.md](object-plane.md)); missing ones, or `GARDEN_DURABLE_DIR` beside it, refuse boot (exit 2). Any other value is refused too. |
 | `GARDEN_FLUSH_INTERVAL_SECONDS` | Dirty-driven durable-flush max-RPO ceiling — forces a flush at least this often while dirty, regardless of debounce (default 30). |
 | `GARDEN_FLUSH_DEBOUNCE_SECONDS` | Dirty-driven durable-flush debounce window — flush this long after the last observed write, coalescing bursts (default 5). |
 | `GARDEN_LOOPBACK_HOST` | Bind host (default `127.0.0.1`; use `0.0.0.0` in pods). |
