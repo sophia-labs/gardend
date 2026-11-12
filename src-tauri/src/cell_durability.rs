@@ -2495,8 +2495,17 @@ fn pause_inside_mark_dirty_for_test() {
 ///
 /// This also closes the live growing-snapshot defect: an unrotated `.jsonl`
 /// hard-linked into a snapshot keeps growing after publication.
+///
+/// `.log` covers the Emporium ledger streams (`ledger/{vocab}/{origin}.log`),
+/// which are appended in place and outside the flush gate (cloud-4
+/// `design/storage.md` §1.7 item 4, §5 row 2). A linked stream keeps growing
+/// in staging after the gate is released, so the ship walk would read frames
+/// written after the capture's cut; the ledger's torn-tail recovery makes that
+/// benign for a directory snapshot, but a content-addressed upload must read a
+/// fixed length. Copying freezes the length at the cut.
 fn never_hardlink(name: &str) -> bool {
     name.ends_with(".jsonl")
+        || name.ends_with(".log")
         || name.ends_with(".turso")
         || name.ends_with(".turso-wal")
         || name.ends_with(".turso-tshm")
@@ -4750,6 +4759,69 @@ mod tests {
             b"authored constitution"
         );
         assert_eq!(outcome.files_copied, 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Why `.log` is in [`never_hardlink`]: a ledger stream is appended in
+    /// place, outside the flush gate. The capture walk freezes the profile into
+    /// staging under the gate and the ship walk reads staging after the gate is
+    /// released, so a hard-linked stream would carry frames appended after the
+    /// cut. A copied stream keeps the length it had at the cut.
+    #[test]
+    fn capture_freezes_an_appended_in_place_ledger_stream_at_the_cut() {
+        let root = temp_dir("ledger-log-capture");
+        let profile = root.join("profile");
+        let staging = root.join("staging");
+        let stream = profile.join("graphs/g1/ledger/test/cell-a.log");
+        let atomic = profile.join("graphs/g1/documents/doc-1/document.json");
+        write(&stream, b"frame-1;frame-2;");
+        write(&atomic, b"{\"doc\":1}");
+        fs::create_dir_all(&staging).unwrap();
+
+        let mut outcome = FlushOutcome::default();
+        FlushWalker {
+            profile_dir: &profile,
+            next_dir: &staging,
+            previous_dir: None,
+            open_store_paths: &[],
+            outcome: &mut outcome,
+            link_from_source: true,
+        }
+        .copy_dir(&profile)
+        .expect("capture walk");
+
+        // The ledger appends after the gate is released, before the ship walk.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&stream)
+            .unwrap()
+            .write_all(b"frame-3;")
+            .unwrap();
+
+        let staged = staging.join("graphs/g1/ledger/test/cell-a.log");
+        assert_eq!(
+            fs::read(&staged).unwrap(),
+            b"frame-1;frame-2;",
+            "the staged stream must keep the length it had at the cut"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_ne!(
+                fs::metadata(&staged).unwrap().ino(),
+                fs::metadata(&stream).unwrap().ino(),
+                "a .log stream is copied, never linked"
+            );
+            // Atomic-rename writers are still linked: the predicate is narrow.
+            assert_eq!(
+                fs::metadata(staging.join("graphs/g1/documents/doc-1/document.json"))
+                    .unwrap()
+                    .ino(),
+                fs::metadata(&atomic).unwrap().ino(),
+            );
+        }
+        assert_eq!(outcome.files_copied, 1);
+        assert_eq!(outcome.files_linked, 1);
         let _ = fs::remove_dir_all(root);
     }
 
