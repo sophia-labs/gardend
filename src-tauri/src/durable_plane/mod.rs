@@ -112,6 +112,7 @@
 // The desktop build compiles the seam but never selects a plane at boot.
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
+pub(crate) mod cell;
 pub(crate) mod classes;
 #[cfg(test)]
 mod engine_tests;
@@ -710,18 +711,21 @@ impl PlaneSelection {
     }
 }
 
-/// The boot order every plane follows: hydrate, then replay.
+/// The boot order every plane follows: hydrate, then replay. The cell's phase
+/// (`cell_boot`, read by `/health` on an object cell) follows them.
 pub(crate) fn boot_sequence(
     plane: &dyn DurablePlane,
     profile_dir: &Path,
 ) -> Result<HydrateOutcome, String> {
     hooks::witness(|| hooks::HookEvent::Hydrate);
+    crate::cell_boot::enter(crate::cell_boot::CellPhase::Hydrate);
     let outcome = plane.hydrate(profile_dir)?;
-    // Storage design section 5 rows 4 and 13 fill this: replay the journal
-    // batches in (W, head] onto the hydrated profile. A no-op on both planes
-    // that exist.
+    // Replay the journal batches in (W, head] onto the hydrated profile (the
+    // joined plane); a no-op on the planes without a journal.
     hooks::witness(|| hooks::HookEvent::Replay);
+    crate::cell_boot::enter(crate::cell_boot::CellPhase::Replay);
     plane.replay(profile_dir)?;
+    crate::cell_boot::enter(crate::cell_boot::CellPhase::Setup);
     Ok(outcome)
 }
 

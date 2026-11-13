@@ -16,6 +16,7 @@ mod artifact_text_service;
 mod artifact_upload_service;
 #[cfg(feature = "headless")]
 mod capture_event;
+mod cell_boot;
 mod cell_durability;
 mod cell_durability_trace;
 mod cell_graph_boundary;
@@ -724,6 +725,22 @@ pub mod headless {
         pub use crate::cell_lease::{
             handle, init, FirstRenew, InitOutcome, LeaseMode, PublishError, PublishPhase,
             PublishRefusalCode, TerminalReason, WriteLease,
+        };
+    }
+
+    /// A cell that comes and goes on the object plane (cloud-4): its boot phases and readiness,
+    /// periodic checkpoints, the stop sequence and its exit codes (`docs/durable-plane.md`,
+    /// "The cell's life on the object plane").
+    pub mod cell {
+        pub use crate::cell_boot::{
+            arm, armed, enter, is_ready, mark_ready, mark_stopping, phase, serve_boot_status,
+            timings, BootTimings, CellPhase,
+        };
+        pub use crate::durable_plane::cell::{
+            exit, reproject_replayed_documents, run_checkpointer, stop_cell, CheckpointPolicy,
+            CheckpointReason, FinalCheckpoint, StopBudget, StopReport, BOOT_PROJECTION_WAIT_ENV,
+            CHECKPOINT_JOURNAL_BYTES_ENV, CHECKPOINT_MAX_AGE_ENV, CHECKPOINT_RETRY_ENV,
+            STOP_CHECKPOINT_ENV, STOP_DRAIN_ENV, STOP_SEAL_ENV,
         };
     }
 

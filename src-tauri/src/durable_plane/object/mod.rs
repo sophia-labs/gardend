@@ -491,6 +491,12 @@ impl ObjectPlane {
             .and_then(|base| base.manifest.entry(rel).map(|entry| entry.b3.clone()))
     }
 
+    /// The pointer record of the checkpoint this plane holds as its base: the one it hydrated,
+    /// or the last it committed. `None` before any.
+    pub(crate) fn committed_pointer(&self) -> Option<pointer::PointerRecord> {
+        self.lock().base.as_ref().map(|base| base.pointer.clone())
+    }
+
     fn lock(&self) -> MutexGuard<'_, PlaneState> {
         self.inner
             .state

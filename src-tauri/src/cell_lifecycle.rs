@@ -486,6 +486,20 @@ impl SocketActivity {
         }
     }
 
+    /// Resolves once the cell has begun draining (a stop): the socket loop of a cell that
+    /// comes and goes then closes the socket so the client reconnects to the graph's next cell.
+    pub async fn cell_stopping(&self) {
+        loop {
+            let changed = self.lifecycle.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.lifecycle.is_draining() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Resolves when this socket has carried no document edit for the idle period
     /// (counted from its opening when it never edited). Pends forever when no idle
     /// time-to-live is set. Cancel-safe: every call recomputes from the state.

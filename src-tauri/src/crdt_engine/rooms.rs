@@ -24,7 +24,7 @@ use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -2616,6 +2616,12 @@ impl Convergent for Room {
         Some(self.state_path.clone())
     }
 
+    /// `diff` reads the doc under its own mutex, while a write mutates the doc and then journals
+    /// it under the authority lock: taking that lock once waits out a write in between.
+    async fn journal_settled(&self) {
+        let _authority_guard = self.authority_lock.lock().await;
+    }
+
     fn awareness(&self) -> &AwarenessTable {
         &self.awareness
     }
@@ -3585,6 +3591,30 @@ pub(crate) const SOCKET_IDLE_CLOSE: u16 = 4408;
 /// re-sends it on reconnect (y-sync does that from its own state).
 pub(crate) const JOURNAL_UNAVAILABLE_CLOSE: u16 = 4503;
 
+/// The reason a socket of a stopping cell is closed with (code [`JOURNAL_UNAVAILABLE_CLOSE`]).
+pub(crate) const CELL_STOPPING_REASON: &str = "the cell is stopping; reconnect to resend";
+
+/// How long a sync reply waits for the room's state to be stored before it gives up and the
+/// socket is closed with [`JOURNAL_UNAVAILABLE_CLOSE`] (inside the delivery's own bound).
+const SYNC_STORED_WAIT: Duration = Duration::from_secs(4);
+
+/// The initial (or any) sync reply on a journaled plane: before a room's state reaches a socket,
+/// every record issued so far, the changes in that state among them, is committed off the
+/// machine. Otherwise a socket that connects while another's frame is applied but not yet
+/// stored could receive that frame and outlive a crash that loses it (the broadcast to sockets
+/// already connected waits for the same commit). An error (starting with
+/// `hooks::UNAVAILABLE`) when that does not happen within [`SYNC_STORED_WAIT`].
+async fn state_stored_before_sync<C: Convergent + ?Sized>(
+    room: &C,
+    root: Option<&Path>,
+) -> Result<(), String> {
+    let Some(root) = root else {
+        return Ok(());
+    };
+    room.journal_settled().await;
+    crate::durable_plane::hooks::state_stored(root, SYNC_STORED_WAIT).await
+}
+
 /// Resolves when the journal behind `status` lags past its bound or has stopped (with the reason);
 /// never when there is no journal.
 async fn journal_trouble(
@@ -3852,6 +3882,10 @@ pub(crate) async fn serve_convergent<C: Convergent>(
     let mut journal_status = room
         .journal_root()
         .and_then(|root| crate::durable_plane::hooks::journal_status_watch(&root));
+    // A cell that comes and goes (a journaled plane) closes its sockets when it stops, and
+    // sends a room's state only once that state is stored (see `state_stored_before_sync`).
+    let journaled = journal_status.is_some();
+    let journal_root = room.journal_root();
 
     // Server-initiated SyncStep1 is graph content: deletion must either wait
     // until the socket accepted it or win the lease and evict the room first.
@@ -3889,6 +3923,23 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                 let _ = tokio::time::timeout(
                     WS_STATE_SEND_TIMEOUT,
                     sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason)),
+                )
+                .await;
+                break;
+            }
+            // The cell is stopping (a journaled plane only): the client reconnects, through the
+            // graph's authority, to the next cell, and re-sends what it holds (4503).
+            _ = async {
+                if journaled {
+                    activity.cell_stopping().await
+                } else {
+                    std::future::pending::<()>().await
+                }
+            } => {
+                log::info!("closing websocket room for {graph_id}: the cell is stopping");
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, CELL_STOPPING_REASON)),
                 )
                 .await;
                 break;
@@ -3948,6 +3999,9 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                                     }
                                     Err(error) => return Err(error.to_string()),
                                 };
+                                if journaled {
+                                    state_stored_before_sync(&*room, journal_root.as_deref()).await?;
+                                }
                                 for part in parts {
                                     sink.send(WsMessage::binary(sync_message(SYNC_STEP2, &part)))
                                         .await
@@ -3959,6 +4013,13 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                         .await;
                         if let Err(error) = result {
                             log::warn!("closing websocket sync reply for {graph_id}: {error}");
+                            if error.starts_with(crate::durable_plane::hooks::UNAVAILABLE) {
+                                let _ = tokio::time::timeout(
+                                    WS_STATE_SEND_TIMEOUT,
+                                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &error)),
+                                )
+                                .await;
+                            }
                             break;
                         }
                     }
@@ -3987,6 +4048,19 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                                 break;
                             }
                         };
+                        if journaled {
+                            if let Err(error) =
+                                state_stored_before_sync(&*room, journal_root.as_deref()).await
+                            {
+                                log::warn!("closing websocket sync reply for {graph_id}: {error}");
+                                let _ = tokio::time::timeout(
+                                    WS_STATE_SEND_TIMEOUT,
+                                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &error)),
+                                )
+                                .await;
+                                break;
+                            }
+                        }
                         let mut failed = false;
                         let parts = if parts.is_empty() {
                             room.empty_diff().into_iter().collect()

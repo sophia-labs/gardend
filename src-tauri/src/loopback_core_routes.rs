@@ -68,7 +68,65 @@ fn activity_json(lifecycle: &crate::cell_lifecycle::CellLifecycle) -> serde_json
     })
 }
 
+/// `/health` of a cell on the object plane (`cell_boot::armed`): process up is not ready.
+/// `200 {"status": "ok", "ready": true, ...}` only once hydrate and replay are done and the
+/// engine serves; `503 {"status": "starting", "ready": false}` before; `503 {"status":
+/// "draining", "ready": false, "stopping": true}` once the stop sequence has begun. Every answer
+/// carries `activity` and `cell` (the phase, boot timings and progress, the re-projection of
+/// replayed documents, the journal's head and durable position, the checkpoints): what the
+/// graph's Durable Object reads to decide to route, to wait, or to stop the cell.
+fn object_cell_health(state: &LoopbackState) -> Response {
+    let mut cell = crate::cell_boot::boot_json();
+    crate::durable_plane::cell::add_plane_json(&mut cell, None);
+    let activity = activity_json(&state.lifecycle);
+    if state.lifecycle.is_draining() || crate::cell_boot::phase() == crate::cell_boot::CellPhase::Stopping {
+        if let Some(object) = cell.as_object_mut() {
+            object.insert("stopping".into(), serde_json::Value::Bool(true));
+        }
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "draining",
+                "ready": false,
+                "stopping": true,
+                "capabilities": CELL_CAPABILITIES,
+                "activity": activity,
+                "cell": cell,
+            })),
+        )
+            .into_response();
+    }
+    if !crate::cell_boot::is_ready() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "starting",
+                "ready": false,
+                "capabilities": CELL_CAPABILITIES,
+                "activity": activity,
+                "cell": cell,
+            })),
+        )
+            .into_response();
+    }
+    let drift = state.cell_graph.surface_drift();
+    Json(serde_json::json!({
+        "status": "ok",
+        "ready": true,
+        "surfacePolicy": if drift.is_empty() { "current" } else { "drift" },
+        "surfaceDriftCount": drift.len(),
+        "blockContract": crate::crdt_engine::block_contract::contract_status(),
+        "capabilities": CELL_CAPABILITIES,
+        "activity": activity,
+        "cell": cell,
+    }))
+    .into_response()
+}
+
 pub(crate) async fn loopback_health(State(state): State<Arc<LoopbackState>>) -> Response {
+    if crate::cell_boot::armed() {
+        return object_cell_health(&state);
+    }
     // The cell is a self-contained in-process runtime (Oxigraph + CRDT engine);
     // there is no Redis or other external dependency to report on. Keep the
     // payload to the single honest fact: the server is up.

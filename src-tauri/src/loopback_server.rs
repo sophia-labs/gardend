@@ -55,8 +55,13 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
             .map_err(|error| format!("parse GARDEN_LOOPBACK_PORT: {error}"))?,
         _ => 0,
     };
-    let listener = TcpListener::bind(SocketAddr::new(bind_ip, bind_port))
-        .map_err(|error| format!("bind loopback API: {error}"))?;
+    // A cell on the object plane bound this address before hydrate and has answered `/health`
+    // on it since (`cell_boot`): serve on that same socket, so no connection is ever refused.
+    let listener = match crate::cell_boot::take_prebound_listener() {
+        Some(listener) => listener,
+        None => TcpListener::bind(SocketAddr::new(bind_ip, bind_port))
+            .map_err(|error| format!("bind loopback API: {error}"))?,
+    };
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("configure loopback API socket: {error}"))?;
@@ -126,6 +131,9 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
     app_for_state.manage(state.clone());
     let router = loopback_router(state);
     crate::app_runtime::async_runtime::spawn(async move {
+        // The boot-status server stops accepting first (a no-op unless one ran); what arrives
+        // meanwhile waits in the socket's backlog for this server.
+        crate::cell_boot::stop_boot_server().await;
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(listener) => listener,
             Err(error) => {

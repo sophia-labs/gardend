@@ -206,9 +206,22 @@ pub(crate) fn write_tree(
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
 
+    // Progress for a supervisor while a large graph hydrates (`cell_boot`, on `/health`).
+    let unit_bytes = |unit: &Unit<'_>| -> u64 {
+        match unit {
+            Unit::Empty(_) => 0,
+            Unit::Chunked(entry) => entry.size,
+            Unit::Pack { members, .. } => members.iter().map(|entry| entry.size).sum(),
+        }
+    };
+    crate::cell_boot::hydrate_total(units.len() as u64, units.iter().map(unit_bytes).sum());
     let budget = ByteBudget::new(TRANSFER_MEMORY);
     let results = run_parallel(&units, HYDRATE_PARALLELISM, |unit| {
-        write_unit(store, profile, unit, &budget)
+        let written = write_unit(store, profile, unit, &budget);
+        if written.is_ok() {
+            crate::cell_boot::hydrate_unit_done(unit_bytes(unit));
+        }
+        written
     })?;
     let mut report = WriteReport::default();
     for (objects, written) in results {

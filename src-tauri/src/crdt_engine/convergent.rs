@@ -162,6 +162,15 @@ pub(crate) trait Convergent: Send + Sync + 'static {
         None
     }
 
+    /// Wait until every change this room has already applied has its journal record issued: a
+    /// change another connection applied whose record is being appended right now. After a
+    /// `diff`, the journal's last issued sequence then covers everything the diff holds. The
+    /// default does nothing: a room whose `diff` takes the lock its journaling holds (the
+    /// ledger's) never sees an effect before its record.
+    fn journal_settled(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// The ephemeral presence table.
     fn awareness(&self) -> &AwarenessTable;
 

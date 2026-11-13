@@ -327,6 +327,13 @@ pub(crate) fn admit_write(path: &Path) -> Result<(), String> {
     let Some(plane) = plane_for(path) else {
         return Ok(());
     };
+    if plane.is_stopping() {
+        // The stop sequence (`durable_plane::cell::stop_cell`): what was admitted finishes,
+        // nothing new starts; the client retries against the graph's next cell.
+        return Err(format!(
+            "{UNAVAILABLE}: the cell is stopping; retry shortly"
+        ));
+    }
     match plane.journal_handle().admission() {
         Admission::Open => Ok(()),
         Admission::Lagging { oldest } => Err(format!(
@@ -412,6 +419,28 @@ async fn wait_for_plane(plane: &JoinedPlane) -> Result<(), String> {
             } else {
                 plane.reply_timeout()
             },
+        )),
+    }
+}
+
+/// Before a room's state is sent to a socket (a sync reply): wait, at most `within`, until
+/// every record issued so far under `path`'s journaled plane is committed off the machine, so
+/// no client is shown a change that a crash could still lose. `Ok` at once without a journaled
+/// plane, or when nothing is pending; an error starting with [`UNAVAILABLE`] otherwise.
+pub(crate) async fn state_stored(path: &Path, within: Duration) -> Result<(), String> {
+    if !active() {
+        return Ok(());
+    }
+    let Some(plane) = plane_for(path) else {
+        return Ok(());
+    };
+    let journal = plane.journal_handle().clone();
+    let seq = journal.last_issued();
+    match tokio::time::timeout(within, journal.durable(seq)).await {
+        Ok(DurableAck::Committed) | Ok(DurableAck::NoJournal) => Ok(()),
+        Ok(DurableAck::Failed(reason)) => Err(format!("{UNAVAILABLE}: {reason}")),
+        Err(_) => Err(format!(
+            "{UNAVAILABLE}: the room's state is not stored yet; reconnect to resend"
         )),
     }
 }
@@ -503,12 +532,11 @@ pub(crate) fn request_checkpoint(plane: &JoinedPlane) {
         .spawn(move || {
             let mut succeeded = false;
             for _ in 0..3 {
-                let Some(profile) = plane.profile_dir() else {
+                if plane.profile_dir().is_none() {
                     break;
-                };
-                let result = crate::cell_durability::checkpoint_forced_through(
-                    &plane,
-                    &profile,
+                }
+                let result = plane.run_checkpoint(
+                    super::cell::CheckpointReason::Barrier,
                     crate::cell_durability_trace::FlushTrigger::PostImport,
                 );
                 if let Err(error) = result {

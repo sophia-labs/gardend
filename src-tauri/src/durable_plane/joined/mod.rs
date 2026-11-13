@@ -216,6 +216,10 @@ struct Joined {
     strict_timeout: Mutex<Duration>,
     /// A checkpoint requested by a barrier is running (`hooks::request_checkpoint`).
     checkpoint_requested: AtomicBool,
+    /// The stop sequence has begun: no new write is admitted (`hooks::admit_write`).
+    stopping: AtomicBool,
+    /// What the checkpoints of this process did, for `/health` and the periodic trigger.
+    checkpoints: Mutex<super::cell::CheckpointLedger>,
 }
 
 /// The cloud-4 durable plane: object checkpoints joined with the write
@@ -310,6 +314,26 @@ impl JoinedPlane {
         Self::build(config, sink, journal_config, None)
     }
 
+    /// [`JoinedPlane::assemble`] over a given object transport (the tests put a hop in front of
+    /// a real directory store); the pointer is the configured one, which must be a local file.
+    #[cfg(test)]
+    pub(crate) fn assemble_with_store(
+        config: JoinedConfig,
+        sink: Arc<dyn JournalSink>,
+        journal_config: JournalConfig,
+        store: Box<dyn super::object::store::ObjectStore>,
+    ) -> Result<Self, String> {
+        let Endpoint::Local(pointer) = &config.object.pointer else {
+            return Err("assemble_with_store needs a local pointer".to_string());
+        };
+        let object = ObjectPlane::with_parts(
+            config.object.clone(),
+            store,
+            Box::new(FilePointer::new(pointer.clone())),
+        );
+        Self::build_with(config, object, sink, journal_config, None)
+    }
+
     fn build(
         config: JoinedConfig,
         sink: Arc<dyn JournalSink>,
@@ -317,6 +341,16 @@ impl JoinedPlane {
         journal_lock: Option<fs::File>,
     ) -> Result<Self, String> {
         let object = ObjectPlane::from_config(config.object.clone())?;
+        Self::build_with(config, object, sink, journal_config, journal_lock)
+    }
+
+    fn build_with(
+        config: JoinedConfig,
+        object: ObjectPlane,
+        sink: Arc<dyn JournalSink>,
+        journal_config: JournalConfig,
+        journal_lock: Option<fs::File>,
+    ) -> Result<Self, String> {
         let journal = Journal::start(sink.clone(), config.fence(), journal_config)
             .map_err(|error| format!("start the journal: {error}"))?;
         let plane = JournaledPlane::unbound(object, journal, sink);
@@ -330,8 +364,65 @@ impl JoinedPlane {
                 reply_timeout: Mutex::new(reply_timeout),
                 strict_timeout: Mutex::new(reply_timeout.max(Duration::from_secs(120))),
                 checkpoint_requested: AtomicBool::new(false),
+                stopping: AtomicBool::new(false),
+                checkpoints: Mutex::new(super::cell::CheckpointLedger::default()),
             }),
         })
+    }
+
+    /// The stop sequence has begun: from now on a write is refused at admission with an
+    /// explicit error ("the cell is stopping"), before any effect; what was admitted finishes.
+    pub(crate) fn begin_stopping(&self) {
+        self.inner.stopping.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.inner.stopping.load(Ordering::Acquire)
+    }
+
+    /// What the checkpoints of this process did.
+    pub(crate) fn checkpoint_ledger(&self) -> MutexGuard<'_, super::cell::CheckpointLedger> {
+        lock(&self.inner.checkpoints)
+    }
+
+    /// The documents the boot's replay changed (graph id, document id).
+    pub(crate) fn replayed_documents(&self) -> Vec<(String, String)> {
+        self.inner.plane.replayed_documents()
+    }
+
+    /// One checkpoint of the hydrated profile now, forced (an import does not defer it),
+    /// recorded in the ledger `/health` reads: in progress while it runs, then its outcome or
+    /// its error. Serialized with every other checkpoint of the process (the flush funnel).
+    /// A checkpoint the pointer refused on the epoch fences the journal too, so the process
+    /// exits with its fence code whichever half learnt it first.
+    pub(crate) fn run_checkpoint(
+        &self,
+        reason: super::cell::CheckpointReason,
+        trigger: crate::cell_durability_trace::FlushTrigger,
+    ) -> Result<
+        (
+            crate::cell_durability::FlushOutcome,
+            crate::cell_durability::FlushAttemptOutcome,
+        ),
+        String,
+    > {
+        let profile = self.profile_dir().ok_or_else(|| {
+            "checkpoint: this plane has not hydrated a profile yet".to_string()
+        })?;
+        self.checkpoint_ledger().started(reason);
+        let result = crate::cell_durability::checkpoint_forced_through(self, &profile, trigger);
+        let pointer = self.object().committed_pointer();
+        self.checkpoint_ledger()
+            .finished(reason, &result, pointer.as_ref());
+        if let Ok((_, crate::cell_durability::FlushAttemptOutcome::Fenced)) = &result {
+            if self.journal_handle().status().failure.is_none() {
+                self.journal_handle().fenced_elsewhere(
+                    "the checkpoint pointer refused this cell's epoch: a successor holds the graph"
+                        .to_string(),
+                );
+            }
+        }
+        result
     }
 
     /// Route every write hook under `profile_dir` to this plane, for as long as the
