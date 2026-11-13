@@ -382,20 +382,35 @@ type Socket =
 
 /// Serve `room` over a real socket through the room loop the routes use.
 async fn serve(room: Arc<Room>, app: AppHandle) -> String {
+    serve_with(room, app, Arc::new(crate::cell_lifecycle::CellLifecycle::new())).await
+}
+
+/// [`serve`], each socket holding a lease of `lifecycle` as the routes' sockets do (the room loop
+/// takes the socket's activity handle since the idle-sleep work; a lifecycle with no idle period
+/// that never drains closes nothing).
+async fn serve_with(
+    room: Arc<Room>,
+    app: AppHandle,
+    lifecycle: Arc<crate::cell_lifecycle::CellLifecycle>,
+) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = axum::Router::new().route(
         "/ws",
         axum::routing::get(move |ws: axum::extract::ws::WebSocketUpgrade| {
-            let (room, app) = (room.clone(), app.clone());
+            let (room, app, lifecycle) = (room.clone(), app.clone(), lifecycle.clone());
             async move {
+                let lease = lifecycle.open_websocket().expect("the cell admits the socket");
                 ws.on_upgrade(move |socket| async move {
+                    let activity = lease.activity();
+                    let _lease = lease;
                     crate::crdt_engine::rooms::serve_convergent(
                         socket,
                         room,
                         app,
                         GRAPH.to_string(),
                         RoomAccess::ReadWrite,
+                        activity,
                     )
                     .await
                 })
@@ -1410,4 +1425,480 @@ fn lean_a_fenced_cell_learns_it_must_exit() {
     });
     assert!(stop.fenced, "{stop:?}");
     one.kill();
+}
+
+// -------------------------------------------- the boot lane: a cell that comes and goes
+
+/// A hop in front of the real directory object store that holds every PUT while `hold` is on
+/// (a checkpoint caught in its upload phase); everything else passes straight through.
+struct StallingStore {
+    inner: super::object::store::DirObjectStore,
+    held: std::sync::Mutex<bool>,
+    released: std::sync::Condvar,
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+impl StallingStore {
+    fn new(root: PathBuf) -> Arc<StallingStore> {
+        Arc::new(StallingStore {
+            inner: super::object::store::DirObjectStore::new(root),
+            held: std::sync::Mutex::new(false),
+            released: std::sync::Condvar::new(),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn hold(&self, on: bool) {
+        *self.held.lock().unwrap() = on;
+        self.released.notify_all();
+    }
+
+    /// PUTs held right now.
+    fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl super::object::store::ObjectStore for StallingStore {
+    fn put_if_absent(
+        &self,
+        key: &str,
+        body: &[u8],
+    ) -> Result<super::object::store::PutOutcome, String> {
+        {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut held = self.held.lock().unwrap();
+            if *held {
+                self.waiting
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                while *held && Instant::now() < deadline {
+                    held = self
+                        .released
+                        .wait_timeout(held, Duration::from_millis(50))
+                        .unwrap()
+                        .0;
+                }
+                self.waiting
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.inner.put_if_absent(key, body)
+    }
+
+    fn get(
+        &self,
+        key: &str,
+        range: Option<super::object::store::ByteRange>,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get(key, range, limit)
+    }
+
+    fn head(&self, key: &str) -> Result<Option<super::object::store::ObjectInfo>, String> {
+        self.inner.head(key)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.inner.delete(key)
+    }
+
+    fn list(
+        &self,
+        prefix: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<super::object::store::ListPage, String> {
+        self.inner.list(prefix, cursor, limit)
+    }
+
+    fn describe(&self) -> String {
+        format!("stalling hop over {}", self.inner.describe())
+    }
+}
+
+impl Cell {
+    /// [`Cell::boot`] with the object store behind `store`.
+    fn boot_with_store(
+        cloud: &Cloud,
+        epoch: u64,
+        disk: &str,
+        journal: JournalConfig,
+        store: Arc<StallingStore>,
+    ) -> Cell {
+        cloud
+            .sink
+            .claim_epoch(epoch)
+            .expect("admit the epoch in the journal");
+        FilePointer::new(cloud.root.join("pointer.json"))
+            .claim(epoch, &format!("holder-{epoch}"))
+            .expect("admit the epoch in the pointer");
+        let hop = FaultySink::new(cloud.sink.clone());
+        let plane = JoinedPlane::assemble_with_store(
+            cloud.config(epoch),
+            hop.clone(),
+            journal,
+            Box::new(store),
+        )
+        .expect("assemble");
+        plane.set_reply_timeouts(Duration::from_secs(20), Duration::from_secs(60));
+        let profile = cloud.disk(disk);
+        let selection = PlaneSelection::Object(plane.clone());
+        selection
+            .hydrate_and_replay(&profile)
+            .expect("hydrate and replay");
+        std::env::set_var("GARDEN_PROFILE_DIR", &profile);
+        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        crate::headless::register_rooms_with_plane(&selection, &app);
+        Cell {
+            plane,
+            hop,
+            app,
+            profile,
+        }
+    }
+}
+
+/// The next SyncStep2 the socket receives within `within`.
+async fn next_step2(socket: &mut Socket, within: Duration) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        let left = deadline - tokio::time::Instant::now();
+        match tokio::time::timeout(left, socket.next()).await {
+            Ok(Some(Ok(Ws::Binary(data)))) => {
+                if let Ok(Message::Sync(SyncMessage::SyncStep2(update))) =
+                    Message::decode_v1(&data)
+                {
+                    return Some(update);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The periodic checkpoint's triggers read the journal no committed checkpoint covers: it grows
+/// with every write, a checkpoint drops what it holds (its own marker is never counted, so a
+/// quiet cell owes nothing for its last commit), and a boot that replays an uncovered tail
+/// counts it from the start, together with the documents the replay changed.
+#[test]
+fn boot_the_uncovered_journal_is_what_no_checkpoint_holds() {
+    use super::cell::{CheckpointPolicy, CheckpointReason};
+    let _serial = serial();
+    let cloud = Cloud::new("uncovered");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Counted until a checkpoint holds it.")
+        .expect("the write");
+    one.settle();
+    let before = one.plane.journal_handle().uncovered();
+    assert!(before.bytes > 0, "{before:?}");
+    assert!(before.oldest_age.is_some(), "{before:?}");
+    let selection = PlaneSelection::Object(one.plane.clone());
+    let by_size = CheckpointPolicy {
+        journal_bytes: 1,
+        max_age: Duration::from_secs(3600),
+        ..CheckpointPolicy::default()
+    };
+    assert_eq!(
+        selection.checkpoint_due(&by_size),
+        Some(CheckpointReason::JournalBytes)
+    );
+    let cut_at = Instant::now();
+    let (_, outcome) = one.checkpoint().expect("a checkpoint");
+    assert_eq!(outcome, FlushAttemptOutcome::Published);
+    let after = one.plane.journal_handle().uncovered();
+    assert!(
+        after
+            .oldest_age
+            .map_or(true, |age| age <= cut_at.elapsed()),
+        "what the checkpoint holds is no longer counted: {after:?}"
+    );
+    assert!(after.bytes < before.bytes, "{after:?} vs {before:?}");
+
+    one.write("d1", "Written after the checkpoint.")
+        .expect("a second write");
+    one.settle();
+    std::thread::sleep(Duration::from_millis(20));
+    let by_age = CheckpointPolicy {
+        journal_bytes: u64::MAX,
+        max_age: Duration::from_millis(10),
+        ..CheckpointPolicy::default()
+    };
+    assert_eq!(
+        selection.checkpoint_due(&by_age),
+        Some(CheckpointReason::JournalAge)
+    );
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let replayed = two.plane.journal_handle().uncovered();
+    assert!(replayed.bytes > 0, "the replayed tail is counted: {replayed:?}");
+    assert!(
+        two.plane
+            .replayed_documents()
+            .contains(&(GRAPH.to_string(), "d1".to_string())),
+        "{:?}",
+        two.plane.replayed_documents()
+    );
+    two.kill();
+}
+
+/// A checkpoint caught in its upload phase (every PUT held) stalls no reader: a document read,
+/// the graph-wide read fence, a SPARQL query, and a write all finish while the upload is still
+/// held, and `/health`'s ledger says a checkpoint is in progress. The object plane gives the
+/// store lifecycle gate back before it hashes or sends a byte.
+#[test]
+fn boot_reads_proceed_while_a_checkpoint_uploads() {
+    let _serial = serial();
+    let cloud = Cloud::new("upload-stall");
+    let store = StallingStore::new(cloud.root.join("objects"));
+    let one = Cell::boot_with_store(
+        &cloud,
+        1,
+        "one",
+        journal_config(Duration::from_secs(30)),
+        store.clone(),
+    );
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Readable while the checkpoint uploads.")
+        .expect("the write");
+    one.settle();
+
+    store.hold(true);
+    let plane = one.plane.clone();
+    let checkpoint = std::thread::spawn(move || {
+        plane.run_checkpoint(
+            super::cell::CheckpointReason::JournalBytes,
+            FlushTrigger::RpoCeiling,
+        )
+    });
+    assert!(
+        wait_until(Duration::from_secs(60), || store.waiting() > 0),
+        "the checkpoint reached its upload phase"
+    );
+    assert!(one.plane.checkpoint_ledger().in_progress());
+
+    let started = Instant::now();
+    assert!(one.read("d1").contains("Readable while the checkpoint uploads."));
+    block_on(crate::crdt_engine::flush_ops::await_document_projections(
+        one.app.clone(),
+        GRAPH.to_string(),
+        None,
+    ))
+    .expect("the graph-wide read fence");
+    block_on(crate::mcp_graph_service::mcp_local_query_graph(
+        one.app.clone(),
+        &json!({"graph_id": GRAPH,
+                "query": "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }"}),
+    ))
+    .expect("a SPARQL read");
+    one.write("d1", "Written while the checkpoint uploads.")
+        .expect("a write");
+    let elapsed = started.elapsed();
+    assert!(
+        store.waiting() > 0,
+        "the upload was held the whole time the reads ran"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "the reads waited for the upload: {elapsed:?}"
+    );
+
+    store.hold(false);
+    let (_, outcome) = checkpoint
+        .join()
+        .expect("the checkpoint thread")
+        .expect("the checkpoint");
+    assert_eq!(outcome, FlushAttemptOutcome::Published);
+    assert!(!one.plane.checkpoint_ledger().in_progress());
+    one.kill();
+}
+
+/// The mid-commit hole: a socket that connects while another client's frame is applied but its
+/// journal batch is not committed yet is not sent that frame in its sync reply until the batch
+/// commits (the broadcast to sockets already connected waits for the same commit), so no
+/// client can hold a change a crash then loses.
+#[test]
+fn boot_a_socket_that_joins_mid_commit_is_sent_only_stored_state() {
+    let _serial = serial();
+    let cloud = Cloud::new("join-mid-commit");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Typed into: ").expect("the seed write");
+    let room = one.room("d1");
+    let state_path = crate::paths::document_ydoc_state_path(&one.graph_dir(), "d1");
+    let room_rel = relative(&one.profile, &state_path);
+    let person = person_synced(&room);
+    let frame = person_types(&person, "a frame the sink has not taken yet");
+
+    block_on(async {
+        let url = serve(room.clone(), one.app.clone()).await;
+        let mut writer = connect(&url).await;
+        one.hop.stall(true);
+        writer
+            .send(Ws::Binary(y_update(&frame).into()))
+            .await
+            .unwrap();
+        let mut applied = false;
+        for _ in 0..500 {
+            if room
+                .with_doc(|doc| doc_xml(doc).contains("a frame the sink has not taken yet"))
+                .await
+            {
+                applied = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(applied, "the room applied the frame");
+
+        let mut joiner = connect(&url).await;
+        let step1 =
+            Message::Sync(SyncMessage::SyncStep1(StateVector::default())).encode_v1();
+        joiner.send(Ws::Binary(step1.into())).await.unwrap();
+        let early = next_step2(&mut joiner, Duration::from_millis(1500)).await;
+        if let Some(state) = &early {
+            let seen = Doc::new();
+            seen.transact_mut()
+                .apply_update(Update::decode_v1(state).unwrap())
+                .unwrap();
+            assert!(
+                !doc_xml(&seen).contains("a frame the sink has not taken yet"),
+                "the joiner was sent a frame the sink had not taken"
+            );
+        }
+        assert!(
+            journaled_updates(&cloud, &room_rel)
+                .iter()
+                .all(|update| update != &frame),
+            "the sink was still held"
+        );
+        one.hop.stall(false);
+        let state = next_step2(&mut joiner, Duration::from_secs(10))
+            .await
+            .expect("the sync reply once the batch committed");
+        let seen = Doc::new();
+        seen.transact_mut()
+            .apply_update(Update::decode_v1(&state).unwrap())
+            .unwrap();
+        assert!(doc_xml(&seen).contains("a frame the sink has not taken yet"));
+        assert!(journaled_updates(&cloud, &room_rel)
+            .iter()
+            .any(|update| update == &frame));
+    });
+    one.kill();
+}
+
+/// The stop sequence's first step: once the plane is stopping a write is refused before any
+/// effect with an explicit error, and once the cell drains every socket on a journaled room is
+/// closed with 4503 ("the cell is stopping; reconnect"), so its client reconnects to the next.
+#[test]
+fn boot_a_stopping_cell_refuses_writes_and_closes_its_sockets() {
+    use crate::crdt_engine::rooms::CELL_STOPPING_REASON;
+    let _serial = serial();
+    let cloud = Cloud::new("stopping");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Before the stop.").expect("the write");
+    let room = one.room("d1");
+    let lifecycle = Arc::new(crate::cell_lifecycle::CellLifecycle::new());
+    block_on(async {
+        let url = serve_with(room.clone(), one.app.clone(), lifecycle.clone()).await;
+        let mut socket = connect(&url).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        one.plane.begin_stopping();
+        assert!(lifecycle.begin_draining());
+        let (code, reason) = next_close(&mut socket, Duration::from_secs(10))
+            .await
+            .expect("the socket was closed");
+        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE);
+        assert_eq!(reason, CELL_STOPPING_REASON);
+    });
+    let refused = one
+        .write("d1", "After the stop began.")
+        .expect_err("a stopping cell admits no write");
+    assert!(
+        refused.contains(UNAVAILABLE) && refused.contains("stopping"),
+        "{refused}"
+    );
+    one.kill();
+}
+
+/// After a replay, the documents it changed are re-projected in the background from boot; while
+/// one is still pending, its read fence (and a graph-wide one) answers "projection pending"
+/// within about two seconds instead of running the projection itself, and once the
+/// re-projection is done reads answer at once.
+#[test]
+fn boot_replayed_documents_reproject_in_the_background_and_reads_answer_pending() {
+    use crate::crdt_engine::flush_ops::{
+        await_document_projections, boot_reprojection, hold_passes_for_test,
+        is_projection_pending,
+    };
+    let _serial = serial();
+    let cloud = Cloud::new("reproject");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "Replayed, then re-projected.")
+        .expect("the write");
+    one.settle();
+    one.kill();
+
+    let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let selection = PlaneSelection::Object(two.plane.clone());
+    assert!(selection
+        .replayed_documents()
+        .contains(&(GRAPH.to_string(), "d1".to_string())));
+    let lifecycle = Arc::new(crate::cell_lifecycle::CellLifecycle::new());
+    hold_passes_for_test(Some(GRAPH));
+    let pending = block_on(super::cell::reproject_replayed_documents(
+        &selection,
+        &two.app,
+        &lifecycle,
+        Duration::from_millis(200),
+    ));
+    assert!(pending >= 1, "the projection is held: {pending}");
+
+    let started = Instant::now();
+    let error = block_on(await_document_projections(
+        two.app.clone(),
+        GRAPH.to_string(),
+        Some("d1".to_string()),
+    ))
+    .expect_err("a pending document answers pending");
+    assert!(is_projection_pending(&error), "{error}");
+    let graph_wide = block_on(await_document_projections(
+        two.app.clone(),
+        GRAPH.to_string(),
+        None,
+    ))
+    .expect_err("so does a graph-wide read");
+    assert!(is_projection_pending(&graph_wide), "{graph_wide}");
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "pending was answered promptly: {:?}",
+        started.elapsed()
+    );
+
+    hold_passes_for_test(None);
+    assert!(
+        wait_until(Duration::from_secs(60), || boot_reprojection::pending_count() == 0),
+        "the re-projection finished"
+    );
+    let at = Instant::now();
+    block_on(await_document_projections(
+        two.app.clone(),
+        GRAPH.to_string(),
+        Some("d1".to_string()),
+    ))
+    .expect("the re-projected document reads");
+    assert!(at.elapsed() < Duration::from_secs(5));
+    assert!(two.read("d1").contains("Replayed, then re-projected."));
+    two.kill();
 }
