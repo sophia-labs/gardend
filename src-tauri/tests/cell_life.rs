@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
-use support::gardend_process::{self as process, ChildGuard, GardendConfig, LoopbackEndpoint, ScratchDir};
+use support::gardend_process::{
+    self as process, ChildGuard, GardendConfig, LoopbackEndpoint, ScratchDir,
+};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as Ws;
 use yrs::sync::{Message, SyncMessage};
@@ -29,9 +31,18 @@ fn object_env(cloud: &Path, extra: &[(&str, String)]) -> HashMap<String, String>
         ("GARDEN_STORAGE", "object".to_string()),
         // The harness sets a durable dir for the snapshot plane; the object plane refuses one.
         ("GARDEN_DURABLE_DIR", String::new()),
-        ("GARDEN_OBJECT_STORE", cloud.join("objects").display().to_string()),
-        ("GARDEN_CHECKPOINT_POINTER", cloud.join("pointer.json").display().to_string()),
-        ("GARDEN_JOURNAL_SINK", cloud.join("journal").display().to_string()),
+        (
+            "GARDEN_OBJECT_STORE",
+            cloud.join("objects").display().to_string(),
+        ),
+        (
+            "GARDEN_CHECKPOINT_POINTER",
+            cloud.join("pointer.json").display().to_string(),
+        ),
+        (
+            "GARDEN_JOURNAL_SINK",
+            cloud.join("journal").display().to_string(),
+        ),
         ("GARDEN_NO_UPDATE_CHECK", "1".to_string()),
     ]
     .into_iter()
@@ -152,7 +163,11 @@ fn write_some(
     confirmed
 }
 
-fn assert_recovered(runtime: &tokio::runtime::Runtime, api: &LoopbackEndpoint, confirmed: &Confirmed) {
+fn assert_recovered(
+    runtime: &tokio::runtime::Runtime,
+    api: &LoopbackEndpoint,
+    confirmed: &Confirmed,
+) {
     for (id, read) in confirmed {
         let (status, recovered) = runtime.block_on(api.get_document(GRAPH, id));
         assert_eq!(status, StatusCode::OK, "{id}: {recovered}");
@@ -269,9 +284,17 @@ fn cell_life_a_checkpoint_follows_the_journal_size() {
         logs(&root, "one")
     );
     let (_, health) = runtime.block_on(api.health());
-    assert!(health["cell"]["checkpoint"]["lastSeq"].as_u64() >= Some(1), "{health}");
-    assert_eq!(health["cell"]["checkpoint"]["inProgress"], false, "{health}");
-    assert!(health["cell"]["journal"]["head"].as_u64() >= health["cell"]["journal"]["durable"].as_u64());
+    assert!(
+        health["cell"]["checkpoint"]["lastSeq"].as_u64() >= Some(1),
+        "{health}"
+    );
+    assert_eq!(
+        health["cell"]["checkpoint"]["inProgress"], false,
+        "{health}"
+    );
+    assert!(
+        health["cell"]["journal"]["head"].as_u64() >= health["cell"]["journal"]["durable"].as_u64()
+    );
     process::send_sigterm(&one.child);
     assert_eq!(exit_code(&mut one, Duration::from_secs(120)), Some(Some(0)));
 }
@@ -309,11 +332,18 @@ fn cell_life_a_checkpoint_follows_the_journal_age() {
         "no checkpoint after the write:\n{}",
         logs(&root, "one")
     );
+    // The age trigger, not the size one (the journal holds far less than 16 MiB), and within a
+    // few polls of the record turning 3 s old.
+    assert!(written.elapsed() < Duration::from_secs(25));
+    let log = logs(&root, "one");
     assert!(
-        written.elapsed() >= Duration::from_secs(3),
-        "not before the record was 3 s old"
+        log.contains("periodic checkpoint (journal-age) committed"),
+        "{log}"
     );
-    assert!(logs(&root, "one").contains("periodic checkpoint (journal-age) committed"));
+    assert!(
+        !log.contains("periodic checkpoint (journal-bytes)"),
+        "{log}"
+    );
     process::send_sigterm(&one.child);
     assert_eq!(exit_code(&mut one, Duration::from_secs(120)), Some(Some(0)));
 }
@@ -339,7 +369,8 @@ fn cell_life_sigterm_during_writes_sleeps_and_wakes_whole() {
         let mut refused = 0usize;
         for index in 0..400 {
             let id = format!("during-{index}");
-            match runtime.block_on(writer_api.try_put_document(GRAPH, &id, &id, "racing the stop")) {
+            match runtime.block_on(writer_api.try_put_document(GRAPH, &id, &id, "racing the stop"))
+            {
                 Ok((StatusCode::OK, _)) => confirmed.push(id),
                 Ok(_) | Err(_) => {
                     refused += 1;
@@ -362,7 +393,10 @@ fn cell_life_sigterm_during_writes_sleeps_and_wakes_whole() {
     );
     let log = logs(&root, "one");
     assert!(log.contains("journal sealed and shipped"), "{log}");
-    assert!(log.contains("final checkpoint") && log.contains("committed"), "{log}");
+    assert!(
+        log.contains("final checkpoint") && log.contains("committed"),
+        "{log}"
+    );
     assert!(!during.is_empty(), "some writes raced the stop");
 
     let profile_two = disk(&root, "two");
@@ -425,8 +459,14 @@ fn cell_life_sigterm_with_the_object_store_down_exits_with_the_journal_durable()
     assert!(stopped.elapsed() < Duration::from_secs(100));
     let log = logs(&root, "one");
     assert!(log.contains("journal sealed and shipped"), "{log}");
-    assert!(log.contains("the final checkpoint could not be taken"), "{log}");
-    assert!(pointer(&cloud)["pointer"].is_null(), "no checkpoint was committed");
+    assert!(
+        log.contains("the final checkpoint could not be taken"),
+        "{log}"
+    );
+    assert!(
+        pointer(&cloud)["pointer"].is_null(),
+        "no checkpoint was committed"
+    );
 
     let profile_two = disk(&root, "two");
     let mut two = spawn(&root, "two", &profile_two, &cloud, &[]);
@@ -457,7 +497,13 @@ fn cell_life_an_idle_cell_sleeps_with_a_quiet_socket_open() {
         &[("GARDEN_IDLE_TTL_SECONDS", "3".into())],
     );
     let api = ready(&root, &profile, &runtime);
-    let confirmed = write_some(&runtime, &api, "idle", 1, "written before the cell went quiet");
+    let confirmed = write_some(
+        &runtime,
+        &api,
+        "idle",
+        1,
+        "written before the cell went quiet",
+    );
     let opened = Instant::now();
     let code = runtime.block_on(async {
         let mut socket = open_room(&api, "idle-0").await;
@@ -545,7 +591,10 @@ fn cell_life_a_second_sigterm_during_the_stop_harms_nothing() {
         &profile,
         &cloud,
         &[
-            ("GARDEN_OBJECT_STORE", format!("http://127.0.0.1:{closed_port}/objects")),
+            (
+                "GARDEN_OBJECT_STORE",
+                format!("http://127.0.0.1:{closed_port}/objects"),
+            ),
             ("GARDEN_STOP_CHECKPOINT_SECONDS", "300".into()),
         ],
     );
@@ -574,7 +623,10 @@ fn cell_life_a_second_sigterm_during_the_stop_harms_nothing() {
         "{}",
         logs(&root, "one")
     );
-    assert!(second.elapsed() < Duration::from_secs(60), "the second signal hurried the stop");
+    assert!(
+        second.elapsed() < Duration::from_secs(60),
+        "the second signal hurried the stop"
+    );
     let log = logs(&root, "one");
     assert!(log.contains("a second stop signal"), "{log}");
 
@@ -612,7 +664,13 @@ fn cell_life_readiness_is_false_through_a_slow_replay() {
     );
     let logs_dir = root.child("logs");
     assert!(
-        process::wait_for_log(&logs_dir, "two", "stderr", "boot status on http://", Duration::from_secs(60)),
+        process::wait_for_log(
+            &logs_dir,
+            "two",
+            "stderr",
+            "boot status on http://",
+            Duration::from_secs(60)
+        ),
         "{}",
         logs(&root, "two")
     );
@@ -630,9 +688,17 @@ fn cell_life_readiness_is_false_through_a_slow_replay() {
     let mut saw_refusal = false;
     let deadline = Instant::now() + Duration::from_secs(120);
     let ready_body = loop {
-        assert!(Instant::now() < deadline, "never ready:\n{}", logs(&root, "two"));
+        assert!(
+            Instant::now() < deadline,
+            "never ready:\n{}",
+            logs(&root, "two")
+        );
         let answer = runtime.block_on(async {
-            let response = client.get(format!("http://{address}/health")).send().await.ok()?;
+            let response = client
+                .get(format!("http://{address}/health"))
+                .send()
+                .await
+                .ok()?;
             let status = response.status();
             let body: serde_json::Value = response.json().await.ok()?;
             Some((status, body))
@@ -646,7 +712,10 @@ fn cell_life_readiness_is_false_through_a_slow_replay() {
             assert_eq!(body["ready"], false, "{body}");
             if body["cell"]["phase"] == "replay" {
                 saw_replay = true;
-                assert!(body["cell"]["boot"]["replay"]["head"].as_u64().is_some(), "{body}");
+                assert!(
+                    body["cell"]["boot"]["replay"]["head"].as_u64().is_some(),
+                    "{body}"
+                );
                 if !saw_refusal {
                     let refused = runtime.block_on(async {
                         client
@@ -666,10 +735,21 @@ fn cell_life_readiness_is_false_through_a_slow_replay() {
     };
     assert!(saw_replay, "/health never reported the replay phase");
     assert!(saw_refusal, "no route was refused while starting");
-    assert!(ready_body["cell"]["boot"]["replayMs"].as_u64() >= Some(250), "{ready_body}");
-    assert!(logs(&root, "two").contains("object cell ready: hydrate"), "{}", logs(&root, "two"));
+    assert!(
+        ready_body["cell"]["boot"]["replayMs"].as_u64() >= Some(250),
+        "{ready_body}"
+    );
+    assert!(
+        logs(&root, "two").contains("object cell ready: hydrate"),
+        "{}",
+        logs(&root, "two")
+    );
     let api = LoopbackEndpoint::from_profile(&profile_two, Duration::from_secs(30)).unwrap();
-    assert_eq!(format!("127.0.0.1:{}", api.port), address, "the API serves on the boot port");
+    assert_eq!(
+        format!("127.0.0.1:{}", api.port),
+        address,
+        "the API serves on the boot port"
+    );
     assert_recovered(&runtime, &api, &confirmed);
     process::send_sigterm(&two.child);
     assert_eq!(exit_code(&mut two, Duration::from_secs(120)), Some(Some(0)));

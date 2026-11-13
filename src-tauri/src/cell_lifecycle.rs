@@ -352,9 +352,7 @@ impl CellLifecycle {
         {
             return None;
         }
-        Some(idle_ttl.saturating_sub(
-            now.saturating_duration_since(state.last_external_activity),
-        ))
+        Some(idle_ttl.saturating_sub(now.saturating_duration_since(state.last_external_activity)))
     }
 
     pub async fn wait_until_idle(self: &Arc<Self>, idle_ttl: Duration) {
@@ -729,11 +727,17 @@ mod tests {
         let lease = lifecycle.begin_maintenance("flush").unwrap();
         assert!(!lifecycle.snapshot().is_idle(), "background work in flight");
         drop(lease);
-        assert!(lifecycle.snapshot().is_idle(), "the lease did not restart it");
+        assert!(
+            lifecycle.snapshot().is_idle(),
+            "the lease did not restart it"
+        );
         let request = lifecycle.admit_request().unwrap();
         assert!(!lifecycle.snapshot().is_idle(), "a request in flight");
         drop(request);
-        assert!(!lifecycle.snapshot().is_idle(), "the request moved the clock");
+        assert!(
+            !lifecycle.snapshot().is_idle(),
+            "the request moved the clock"
+        );
     }
 
     #[tokio::test]

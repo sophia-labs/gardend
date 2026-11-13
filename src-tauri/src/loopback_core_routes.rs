@@ -79,7 +79,9 @@ fn object_cell_health(state: &LoopbackState) -> Response {
     let mut cell = crate::cell_boot::boot_json();
     crate::durable_plane::cell::add_plane_json(&mut cell, None);
     let activity = activity_json(&state.lifecycle);
-    if state.lifecycle.is_draining() || crate::cell_boot::phase() == crate::cell_boot::CellPhase::Stopping {
+    if state.lifecycle.is_draining()
+        || crate::cell_boot::phase() == crate::cell_boot::CellPhase::Stopping
+    {
         if let Some(object) = cell.as_object_mut() {
             object.insert("stopping".into(), serde_json::Value::Bool(true));
         }

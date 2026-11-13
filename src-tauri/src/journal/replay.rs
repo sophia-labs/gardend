@@ -358,9 +358,7 @@ pub(crate) fn replay(
             if records.iter().any(|decoded| {
                 decoded.seq > cursor && !matches!(decoded.record, Record::Checkpoint { .. })
             }) {
-                report.effect_bytes = report
-                    .effect_bytes
-                    .saturating_add(batch.bytes.len() as u64);
+                report.effect_bytes = report.effect_bytes.saturating_add(batch.bytes.len() as u64);
                 report.oldest_effect_sealed_ms = Some(
                     report
                         .oldest_effect_sealed_ms

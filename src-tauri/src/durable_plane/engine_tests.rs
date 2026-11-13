@@ -382,7 +382,12 @@ type Socket =
 
 /// Serve `room` over a real socket through the room loop the routes use.
 async fn serve(room: Arc<Room>, app: AppHandle) -> String {
-    serve_with(room, app, Arc::new(crate::cell_lifecycle::CellLifecycle::new())).await
+    serve_with(
+        room,
+        app,
+        Arc::new(crate::cell_lifecycle::CellLifecycle::new()),
+    )
+    .await
 }
 
 /// [`serve`], each socket holding a lease of `lifecycle` as the routes' sockets do (the room loop
@@ -400,7 +405,9 @@ async fn serve_with(
         axum::routing::get(move |ws: axum::extract::ws::WebSocketUpgrade| {
             let (room, app, lifecycle) = (room.clone(), app.clone(), lifecycle.clone());
             async move {
-                let lease = lifecycle.open_websocket().expect("the cell admits the socket");
+                let lease = lifecycle
+                    .open_websocket()
+                    .expect("the cell admits the socket");
                 ws.on_upgrade(move |socket| async move {
                     let activity = lease.activity();
                     let _lease = lease;
@@ -1565,8 +1572,7 @@ async fn next_step2(socket: &mut Socket, within: Duration) -> Option<Vec<u8>> {
         let left = deadline - tokio::time::Instant::now();
         match tokio::time::timeout(left, socket.next()).await {
             Ok(Some(Ok(Ws::Binary(data)))) => {
-                if let Ok(Message::Sync(SyncMessage::SyncStep2(update))) =
-                    Message::decode_v1(&data)
+                if let Ok(Message::Sync(SyncMessage::SyncStep2(update))) = Message::decode_v1(&data)
                 {
                     return Some(update);
                 }
@@ -1611,9 +1617,7 @@ fn boot_the_uncovered_journal_is_what_no_checkpoint_holds() {
     assert_eq!(outcome, FlushAttemptOutcome::Published);
     let after = one.plane.journal_handle().uncovered();
     assert!(
-        after
-            .oldest_age
-            .map_or(true, |age| age <= cut_at.elapsed()),
+        after.oldest_age.map_or(true, |age| age <= cut_at.elapsed()),
         "what the checkpoint holds is no longer counted: {after:?}"
     );
     assert!(after.bytes < before.bytes, "{after:?} vs {before:?}");
@@ -1635,7 +1639,10 @@ fn boot_the_uncovered_journal_is_what_no_checkpoint_holds() {
 
     let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
     let replayed = two.plane.journal_handle().uncovered();
-    assert!(replayed.bytes > 0, "the replayed tail is counted: {replayed:?}");
+    assert!(
+        replayed.bytes > 0,
+        "the replayed tail is counted: {replayed:?}"
+    );
     assert!(
         two.plane
             .replayed_documents()
@@ -1683,7 +1690,9 @@ fn boot_reads_proceed_while_a_checkpoint_uploads() {
     assert!(one.plane.checkpoint_ledger().in_progress());
 
     let started = Instant::now();
-    assert!(one.read("d1").contains("Readable while the checkpoint uploads."));
+    assert!(one
+        .read("d1")
+        .contains("Readable while the checkpoint uploads."));
     block_on(crate::crdt_engine::flush_ops::await_document_projections(
         one.app.clone(),
         GRAPH.to_string(),
@@ -1758,8 +1767,7 @@ fn boot_a_socket_that_joins_mid_commit_is_sent_only_stored_state() {
         assert!(applied, "the room applied the frame");
 
         let mut joiner = connect(&url).await;
-        let step1 =
-            Message::Sync(SyncMessage::SyncStep1(StateVector::default())).encode_v1();
+        let step1 = Message::Sync(SyncMessage::SyncStep1(StateVector::default())).encode_v1();
         joiner.send(Ws::Binary(step1.into())).await.unwrap();
         let early = next_step2(&mut joiner, Duration::from_millis(1500)).await;
         if let Some(state) = &early {
@@ -1837,8 +1845,7 @@ fn boot_a_stopping_cell_refuses_writes_and_closes_its_sockets() {
 #[test]
 fn boot_replayed_documents_reproject_in_the_background_and_reads_answer_pending() {
     use crate::crdt_engine::flush_ops::{
-        await_document_projections, boot_reprojection, hold_passes_for_test,
-        is_projection_pending,
+        await_document_projections, boot_reprojection, hold_passes_for_test, is_projection_pending,
     };
     let _serial = serial();
     let cloud = Cloud::new("reproject");
@@ -1888,7 +1895,10 @@ fn boot_replayed_documents_reproject_in_the_background_and_reads_answer_pending(
 
     hold_passes_for_test(None);
     assert!(
-        wait_until(Duration::from_secs(60), || boot_reprojection::pending_count() == 0),
+        wait_until(
+            Duration::from_secs(60),
+            || boot_reprojection::pending_count() == 0
+        ),
         "the re-projection finished"
     );
     let at = Instant::now();

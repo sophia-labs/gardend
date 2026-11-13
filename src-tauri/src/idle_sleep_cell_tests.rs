@@ -118,9 +118,7 @@ fn a_socket_with_only_awareness_traffic_is_closed_4408_and_does_not_postpone_the
             fill(&state).await;
             state.lifecycle.set_idle_ttl(Some(TTL));
             let base = serve(&state).await;
-            let mut socket = connect(&base, &doc_path(), (OWNER, "owner"))
-                .await
-                .unwrap();
+            let mut socket = connect(&base, &doc_path(), (OWNER, "owner")).await.unwrap();
             let doc = Doc::new();
             sync(&mut socket, &doc).await;
             let opened = Instant::now();
@@ -155,9 +153,12 @@ fn a_socket_with_only_awareness_traffic_is_closed_4408_and_does_not_postpone_the
             );
 
             // And the idle exit does not wait another whole period for the close.
-            tokio::time::timeout(Duration::from_secs(10), state.lifecycle.wait_until_idle(TTL))
-                .await
-                .expect("the cell idles out");
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                state.lifecycle.wait_until_idle(TTL),
+            )
+            .await
+            .expect("the cell idles out");
             assert!(state.lifecycle.is_draining());
             assert!(
                 closed_at.elapsed() < TTL - Duration::from_millis(500),
@@ -179,9 +180,7 @@ fn a_socket_that_edits_is_kept_until_it_goes_quiet() {
             fill(&state).await;
             state.lifecycle.set_idle_ttl(Some(TTL));
             let base = serve(&state).await;
-            let mut socket = connect(&base, &doc_path(), (OWNER, "owner"))
-                .await
-                .unwrap();
+            let mut socket = connect(&base, &doc_path(), (OWNER, "owner")).await.unwrap();
             let doc = Doc::new();
             sync(&mut socket, &doc).await;
 
@@ -223,19 +222,11 @@ fn with_no_idle_ttl_nothing_closes() {
             let state = state_for(profile);
             fill(&state).await;
             let base = serve(&state).await;
-            let mut socket = connect(&base, &doc_path(), (OWNER, "owner"))
-                .await
-                .unwrap();
+            let mut socket = connect(&base, &doc_path(), (OWNER, "owner")).await.unwrap();
             let doc = Doc::new();
             sync(&mut socket, &doc).await;
 
-            let closed = drive(
-                &mut socket,
-                &doc,
-                TTL + Duration::from_millis(1_500),
-                None,
-            )
-            .await;
+            let closed = drive(&mut socket, &doc, TTL + Duration::from_millis(1_500), None).await;
             assert_eq!(closed, None, "no idle TTL, no quiet-socket close");
             let activity = health(&state).await["activity"].clone();
             assert_eq!(activity["openWebsockets"], json!(1), "{activity}");

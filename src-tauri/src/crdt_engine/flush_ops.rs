@@ -393,7 +393,10 @@ pub(crate) mod boot_reprojection {
             Some(document) => {
                 usize::from(pending.contains(&(graph_id.to_string(), document.to_string())))
             }
-            None => pending.iter().filter(|(graph, _)| graph == graph_id).count(),
+            None => pending
+                .iter()
+                .filter(|(graph, _)| graph == graph_id)
+                .count(),
         }
     }
 
@@ -466,10 +469,9 @@ pub(crate) mod boot_reprojection {
             let mut pending = pending();
             pending.extend(documents.iter().cloned());
         }
-        registry().total.store(
-            documents.len() as u64,
-            std::sync::atomic::Ordering::Release,
-        );
+        registry()
+            .total
+            .store(documents.len() as u64, std::sync::atomic::Ordering::Release);
         crate::app_runtime::async_runtime::spawn(async move {
             let mut documents = documents.into_iter();
             while let Some(document) = documents.next() {
@@ -483,12 +485,11 @@ pub(crate) mod boot_reprojection {
                     break;
                 };
                 let (graph_id, document_id) = document.clone();
-                let result = match spawn_fence_task(app.clone(), graph_id, Some(document_id), None)
-                    .await
-                {
-                    Ok(result) => result,
-                    Err(error) => Err(format!("document re-projection join: {error}")),
-                };
+                let result =
+                    match spawn_fence_task(app.clone(), graph_id, Some(document_id), None).await {
+                        Ok(result) => result,
+                        Err(error) => Err(format!("document re-projection join: {error}")),
+                    };
                 drop(guard);
                 finish(&document);
                 on_done(&document, result);

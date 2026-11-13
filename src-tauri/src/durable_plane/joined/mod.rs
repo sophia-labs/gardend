@@ -406,9 +406,9 @@ impl JoinedPlane {
         ),
         String,
     > {
-        let profile = self.profile_dir().ok_or_else(|| {
-            "checkpoint: this plane has not hydrated a profile yet".to_string()
-        })?;
+        let profile = self
+            .profile_dir()
+            .ok_or_else(|| "checkpoint: this plane has not hydrated a profile yet".to_string())?;
         self.checkpoint_ledger().started(reason);
         let result = crate::cell_durability::checkpoint_forced_through(self, &profile, trigger);
         let pointer = self.object().committed_pointer();

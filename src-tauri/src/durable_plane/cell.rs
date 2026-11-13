@@ -465,9 +465,7 @@ mod tasks {
                         .unwrap_or(60),
                 ),
                 seal: Duration::from_secs(seconds(super::STOP_SEAL_ENV).unwrap_or(30)),
-                checkpoint: Duration::from_secs(
-                    seconds(super::STOP_CHECKPOINT_ENV).unwrap_or(480),
-                ),
+                checkpoint: Duration::from_secs(seconds(super::STOP_CHECKPOINT_ENV).unwrap_or(480)),
                 settle: Duration::from_secs(10),
             }
         }
@@ -477,7 +475,10 @@ mod tasks {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum FinalCheckpoint {
         /// A new checkpoint is current; the journal at or below its watermark was dropped.
-        Committed { seq: Option<u64>, watermark: Option<u64> },
+        Committed {
+            seq: Option<u64>,
+            watermark: Option<u64>,
+        },
         /// The newest checkpoint already held everything.
         Unchanged,
         /// Not taken (why); the journal holds everything it would have covered.
@@ -602,15 +603,24 @@ mod tasks {
         match tokio::time::timeout(budget.seal, crate::headless::flush_dirty_rooms(app)).await {
             Ok(0) => {}
             Ok(rooms) => log::info!("stop: wrote {rooms} dirty rooms"),
-            Err(_) => log::warn!("stop: writing the dirty rooms passed {} s", budget.seal.as_secs()),
+            Err(_) => log::warn!(
+                "stop: writing the dirty rooms passed {} s",
+                budget.seal.as_secs()
+            ),
         }
         let journal = joined.journal_handle().clone();
-        let seal = budget.seal.saturating_sub(seal_started.elapsed()).max(Duration::from_secs(1));
-        let sealed = crate::app_runtime::async_runtime::spawn_blocking(move || {
-            journal.seal_and_ship(seal)
-        })
-        .await
-        .unwrap_or_else(|error| Err(JournalError::Invalid(format!("seal task panicked: {error}"))));
+        let seal = budget
+            .seal
+            .saturating_sub(seal_started.elapsed())
+            .max(Duration::from_secs(1));
+        let sealed =
+            crate::app_runtime::async_runtime::spawn_blocking(move || journal.seal_and_ship(seal))
+                .await
+                .unwrap_or_else(|error| {
+                    Err(JournalError::Invalid(format!(
+                        "seal task panicked: {error}"
+                    )))
+                });
         report.seal_ms = seal_started.elapsed().as_millis() as u64;
         match sealed {
             Ok(()) => {
@@ -626,7 +636,11 @@ mod tasks {
                 // Terminal: a fenced cell's checkpoint would be the zombie write, and an
                 // unfenced one's journal can no longer be truncated behind it.
                 let fenced = joined.journal_handle().status().fenced;
-                report.exit_code = if fenced { exit::FENCED } else { exit::JOURNAL_FAILED };
+                report.exit_code = if fenced {
+                    exit::FENCED
+                } else {
+                    exit::JOURNAL_FAILED
+                };
                 report.journal_error = Some(why.clone());
                 report.final_checkpoint =
                     FinalCheckpoint::Skipped(format!("the journal stopped: {why}"));
