@@ -168,7 +168,27 @@ pub(super) struct State {
     /// evicted with journaled edits its sidecar lacks): no checkpoint may claim it, so the
     /// journal keeps it for replay. Cleared only by a restart.
     pub(super) lost_floor: Option<u64>,
+    /// The journal no committed checkpoint covers yet, oldest first, in spans of records
+    /// sequenced within a second of each other: what the periodic checkpoint's triggers read
+    /// (bytes above the watermark, age of the oldest record above it). Checkpoint markers are
+    /// left out (they change nothing), so a quiet cell never owes a checkpoint for its own
+    /// last commit.
+    pub(super) uncovered: VecDeque<UncoveredSpan>,
+    /// A checkpoint cut was taken since the newest span began: the next record starts a new
+    /// span, so the cut's watermark always falls on a span boundary.
+    pub(super) uncovered_break: bool,
 }
+
+/// Records sequenced together that no checkpoint covers yet (see [`State::uncovered`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct UncoveredSpan {
+    pub(super) last_seq: u64,
+    pub(super) bytes: u64,
+    pub(super) since: Instant,
+}
+
+/// How long a span of uncovered records may grow before a new one starts.
+const UNCOVERED_SPAN: Duration = Duration::from_secs(1);
 
 fn earliest(current: Option<Instant>, candidate: Instant) -> Option<Instant> {
     Some(match current {
@@ -202,7 +222,38 @@ impl State {
             backoff: config.retry_initial,
             unshipped_bytes: 0,
             lost_floor: None,
+            uncovered: VecDeque::new(),
+            uncovered_break: false,
         }
+    }
+
+    /// Count `bytes` of effect records ending at `last` toward the uncovered journal.
+    pub(super) fn note_uncovered(&mut self, last: u64, bytes: u64, now: Instant) {
+        if !self.uncovered_break {
+            if let Some(span) = self.uncovered.back_mut() {
+                if now.saturating_duration_since(span.since) < UNCOVERED_SPAN {
+                    span.last_seq = span.last_seq.max(last);
+                    span.bytes = span.bytes.saturating_add(bytes);
+                    return;
+                }
+            }
+        }
+        self.uncovered_break = false;
+        self.uncovered.push_back(UncoveredSpan {
+            last_seq: last,
+            bytes,
+            since: now,
+        });
+    }
+
+    /// Bytes of effect records no committed checkpoint covers, and when the oldest of them
+    /// was sequenced.
+    pub(super) fn uncovered_totals(&self) -> (u64, Option<Instant>) {
+        let bytes = self
+            .uncovered
+            .iter()
+            .fold(0u64, |sum, span| sum.saturating_add(span.bytes));
+        (bytes, self.uncovered.front().map(|span| span.since))
     }
 
     /// The last sequence issued (0: none).
@@ -411,6 +462,13 @@ impl State {
         {
             self.barriers.pop_front();
         }
+        while self
+            .uncovered
+            .front()
+            .is_some_and(|span| span.last_seq <= watermark)
+        {
+            self.uncovered.pop_front();
+        }
     }
 }
 
@@ -509,6 +567,8 @@ impl Shared {
             .any(|record| record.kind() != RecordKind::Checkpoint)
         {
             state.last_effect = last;
+            let bytes = frames.iter().map(|frame| frame.len() as u64).sum();
+            state.note_uncovered(last, bytes, now);
         }
         state.push(&self.config, first, frames, now);
         Ok(Some(last))

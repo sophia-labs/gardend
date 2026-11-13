@@ -107,6 +107,9 @@ pub(crate) struct JournaledPlane<P> {
     unbacked_profile: Mutex<bool>,
     /// The last hydrate found nothing at all: no checkpoint, an empty journal, an empty disk.
     pristine: Mutex<bool>,
+    /// The documents the last replay changed (graph id, document id): their projections are
+    /// behind their records until re-projected.
+    replayed_documents: Mutex<Vec<(String, String)>>,
     appliers: Appliers,
     seal_timeout: Duration,
     replay_page_bytes: usize,
@@ -139,6 +142,7 @@ impl<P: CheckpointLog> JournaledPlane<P> {
             rooms: Mutex::new(None),
             unbacked_profile: Mutex::new(false),
             pristine: Mutex::new(false),
+            replayed_documents: Mutex::new(Vec::new()),
             appliers: Appliers::default(),
             seal_timeout: Duration::from_secs(30),
             replay_page_bytes: 8 * 1024 * 1024,
@@ -171,6 +175,11 @@ impl<P: CheckpointLog> JournaledPlane<P> {
     /// and an empty disk (the first boot of a new graph).
     pub(crate) fn boot_was_pristine(&self) -> bool {
         *lock(&self.pristine)
+    }
+
+    /// The documents the last replay changed (graph id, document id), in order.
+    pub(crate) fn replayed_documents(&self) -> Vec<(String, String)> {
+        lock(&self.replayed_documents).clone()
     }
 
     /// The profile the plane journals for, once given or hydrated.
@@ -354,18 +363,24 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
         let report = replay::replay(&*self.sink, after, &appliers, self.replay_page_bytes)
             .map_err(|error| format!("journal replay above {}: {error}", after.0))?;
         log::info!(
-            "journal replayed {} records in {} batches above {} (head {}, floor {})",
+            "journal replayed {} records in {} batches above {} (head {}, floor {}; {} bytes, \
+             {} documents)",
             report.records,
             report.batches,
             after.0,
             report.head.0,
-            report.floor.0
+            report.floor.0,
+            report.effect_bytes,
+            report.documents.len()
         );
+        *lock(&self.replayed_documents) = report.documents.iter().cloned().collect();
         self.journal
             .resume(ResumePoint {
                 head: report.head,
                 floor: report.floor,
                 checkpoint: after,
+                uncovered_bytes: report.effect_bytes,
+                uncovered_since_ms: report.oldest_effect_sealed_ms,
             })
             .map_err(|error| error.to_string())?;
         if std::mem::take(&mut *lock(&self.unbacked_profile)) {

@@ -250,6 +250,56 @@ pub(crate) struct ReplayReport {
     pub(crate) dropped_parts: usize,
     pub(crate) head: JournalSeq,
     pub(crate) floor: JournalSeq,
+    /// Bytes of the batches applied that held an effect record (anything but a checkpoint
+    /// marker), and the wall-clock milliseconds the oldest of them was sealed at: the journal
+    /// no checkpoint covers yet, which the periodic checkpoint's triggers count from boot.
+    pub(crate) effect_bytes: u64,
+    pub(crate) oldest_effect_sealed_ms: Option<u64>,
+    /// The documents (graph id, document id) whose record or Y.Doc sidecar a replayed record
+    /// changed: their projections (RDF faces, tail marker, stamp) are behind until re-projected.
+    pub(crate) documents: std::collections::BTreeSet<(String, String)>,
+}
+
+/// The document a profile-relative path belongs to: `graphs/{g}/documents/{d}/...` (its record,
+/// history) or `graphs/{g}/ydocs/documents/{d}/...` (its Y.Doc sidecar).
+pub(crate) fn document_of_path(rel: &str) -> Option<(String, String)> {
+    let mut parts = rel.split('/');
+    if parts.next()? != "graphs" {
+        return None;
+    }
+    let graph = parts.next()?;
+    let document = match parts.next()? {
+        "documents" => parts.next()?,
+        "ydocs" if parts.next()? == "documents" => parts.next()?,
+        _ => return None,
+    };
+    if graph.is_empty() || document.is_empty() {
+        return None;
+    }
+    Some((graph.to_string(), document.to_string()))
+}
+
+/// The document a replayed record touched, if any.
+fn touched_document(record: &Record<'_>) -> Option<(String, String)> {
+    match record {
+        Record::Ydoc { room, .. } => document_of_path(room),
+        Record::File(op) => document_of_path(op.path()),
+        _ => None,
+    }
+}
+
+/// TEST ONLY: `GARDEN_TEST_REPLAY_BATCH_DELAY_MS` slows replay down by that much per batch, so
+/// a process test can watch a cell report "not ready" through a long replay. No production
+/// configuration sets it.
+fn test_batch_delay() -> Option<std::time::Duration> {
+    static DELAY: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+    *DELAY.get_or_init(|| {
+        std::env::var("GARDEN_TEST_REPLAY_BATCH_DELAY_MS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis)
+    })
 }
 
 /// Replay every committed batch above `after` (the hydrated checkpoint's watermark) in
@@ -269,6 +319,9 @@ pub(crate) fn replay(
         dropped_parts: 0,
         head: JournalSeq(0),
         floor: JournalSeq(0),
+        effect_bytes: 0,
+        oldest_effect_sealed_ms: None,
+        documents: std::collections::BTreeSet::new(),
     };
     let mut barrier: Option<u64> = None;
     // A large record's frame being joined from its `journal.part` records: (total, bytes).
@@ -302,6 +355,18 @@ pub(crate) fn replay(
                 first_seq: batch.first_seq.0,
                 detail: error.to_string(),
             })?;
+            if records.iter().any(|decoded| {
+                decoded.seq > cursor && !matches!(decoded.record, Record::Checkpoint { .. })
+            }) {
+                report.effect_bytes = report
+                    .effect_bytes
+                    .saturating_add(batch.bytes.len() as u64);
+                report.oldest_effect_sealed_ms = Some(
+                    report
+                        .oldest_effect_sealed_ms
+                        .map_or(batch.sealed_ms, |oldest| oldest.min(batch.sealed_ms)),
+                );
+            }
             for decoded in &records {
                 if decoded.seq <= cursor {
                     report.skipped += 1;
@@ -368,6 +433,9 @@ pub(crate) fn replay(
                             ),
                         }
                     })?;
+                    if let Some(document) = touched_document(&inner.record) {
+                        report.documents.insert(document);
+                    }
                     appliers.apply(seq, &inner.record)?;
                     continue;
                 }
@@ -376,6 +444,9 @@ pub(crate) fn replay(
                     // process went on from the head.
                     report.dropped_parts += 1;
                 }
+                if let Some(document) = touched_document(&decoded.record) {
+                    report.documents.insert(document);
+                }
                 appliers.apply(seq, &decoded.record)?;
                 report.records += 1;
             }
@@ -383,6 +454,16 @@ pub(crate) fn replay(
             report.batches += 1;
             report.applied_through = JournalSeq(cursor);
             progressed = true;
+            if let Some(delay) = test_batch_delay() {
+                std::thread::sleep(delay);
+            }
+            crate::cell_boot::replay_progress(crate::cell_boot::ReplayProgress {
+                batches: report.batches as u64,
+                records: report.records as u64,
+                bytes: report.effect_bytes,
+                applied_through: cursor,
+                head: page.head.0,
+            });
         }
         if !progressed || !page.more {
             break;

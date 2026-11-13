@@ -251,6 +251,21 @@ pub(crate) struct ResumePoint {
     pub(crate) floor: JournalSeq,
     /// The watermark of the checkpoint the profile was hydrated from.
     pub(crate) checkpoint: JournalSeq,
+    /// Bytes of the effect records replay found above that checkpoint, and the wall-clock
+    /// milliseconds their oldest batch was sealed at: no checkpoint covers them yet, so they
+    /// count toward the next periodic checkpoint's triggers.
+    pub(crate) uncovered_bytes: u64,
+    pub(crate) uncovered_since_ms: Option<u64>,
+}
+
+/// What the periodic checkpoint's triggers read ([`Journal::uncovered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Uncovered {
+    /// Bytes of effect records (checkpoint markers left out) above the newest committed
+    /// checkpoint.
+    pub(crate) bytes: u64,
+    /// How long ago the oldest of them was sequenced (sealed, for a replayed one).
+    pub(crate) oldest_age: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,6 +435,23 @@ impl Journal {
             // takes the next batch only above a floor at the checkpoint.
             state.truncate_to = Some(point.checkpoint.0);
         }
+        if point.uncovered_bytes > 0 && top > state.checkpointed {
+            // The replayed tail is on this disk and in the sink, and no checkpoint holds it.
+            let now = Instant::now();
+            let since = point
+                .uncovered_since_ms
+                .map(|sealed| {
+                    let age = Duration::from_millis(wall_ms().saturating_sub(sealed));
+                    now.checked_sub(age).unwrap_or(now)
+                })
+                .unwrap_or(now);
+            state.uncovered.push_back(shipper::UncoveredSpan {
+                last_seq: top,
+                bytes: point.uncovered_bytes,
+                since,
+            });
+            state.uncovered_break = true;
+        }
         self.shared.publish(&state);
         self.shared.wake.notify_one();
         Ok(())
@@ -525,6 +557,8 @@ impl Journal {
             return Err(JournalError::Failed(failure.clone()));
         }
         state.seal_open();
+        // What is sequenced from here on is above this cut: a new uncovered span.
+        state.uncovered_break = true;
         self.shared.wake.notify_one();
         let sealed = state.issued();
         Ok(JournalCut {
@@ -782,6 +816,30 @@ impl Journal {
     /// write's records were appended covers them.
     pub(crate) fn last_issued(&self) -> JournalSeq {
         JournalSeq(self.shared.lock().issued())
+    }
+
+    /// The journal no committed checkpoint covers yet: what the periodic checkpoint's
+    /// triggers read (storage design section 4.2: 16 MiB above the watermark, or the oldest
+    /// record above it 10 minutes old).
+    pub(crate) fn uncovered(&self) -> Uncovered {
+        let state = self.shared.lock();
+        let (bytes, since) = state.uncovered_totals();
+        Uncovered {
+            bytes,
+            oldest_age: since.map(|since| Instant::now().saturating_duration_since(since)),
+        }
+    }
+
+    /// The other half of the plane learnt that this process is fenced (the checkpoint pointer
+    /// refused its epoch, or moved under it): stop for good, as a refused append would, so the
+    /// process exits with its fence code. Nothing more can become durable.
+    pub(crate) fn fenced_elsewhere(&self, reason: String) {
+        let mut state = self.shared.lock();
+        if state.failure.is_none() {
+            state.fenced = true;
+        }
+        self.shared.fail(&mut state, reason);
+        self.shared.publish(&state);
     }
 
     /// The status as of now: `lagging` is computed from the clock at this call.
