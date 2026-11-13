@@ -253,11 +253,12 @@ hydrating hot files only (skip cold units in `write_tree`, mark them absent); ra
 fetch-on-miss; and, if manifests of the largest graphs grow too big, moving cold entries into per-prefix shards under
 `s/` (a format 2).
 
-## Not yet wired into gardend
+## In gardend
 
 gardend hydrates and replays through the joined plane at boot, which activates the write hooks for its profile, and
 registers its rooms with it after setup: from then on its writes are journaled and its replies wait for the journal
-(journal.md, "What the write path does"). The only checkpoints it takes with `GARDEN_STORAGE=object` are the ones an
-ingest barrier owes, which the hooks run (a bulk load, an imported profile's first write). Its periodic checkpoints and
-its stop sequence still follow `GARDEN_DURABLE_DIR`, which the object plane refuses, so they wait for the boot lane
-(storage design section 5 row 13), together with exit code 4 on a fence.
+(journal.md, "What the write path does"). Its checkpoints: periodic ones (16 MiB of journal above the newest
+checkpoint, or its oldest record 10 minutes old), the ones an ingest barrier owes (a bulk load, an imported profile's
+first write), and the final one of the stop sequence. The boot phases, readiness, the idle rule, the stop and the exit
+codes are in [durable-plane.md](durable-plane.md), "The cell's life on the object plane". `ObjectPlane::committed_pointer`
+gives `/health` the newest checkpoint the cell knows (the hydrated one, or its own last commit).

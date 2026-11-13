@@ -307,10 +307,18 @@ The hooks (`durable_plane::hooks`) reach the journaled plane activated for the p
 - **Live typing.** Frames ship within the group-commit window (250 ms, 2 ms once a broadcast waits on them). When the
   journal lags past its bound (1 s) or stops, every websocket loop on that profile closes its socket with **4503**
   ("storage is catching up; reconnect to resend"), new frames are refused before any effect, and the y-sync client
-  re-sends its state on reconnect. The y-sync protocol has no "saved" signal; the only thing a client observes of
-  another's frame is its broadcast, which now comes after the commit. What a client can still see early: a socket
-  that connects in the window between a frame's apply and its commit receives the room's state, frame included, in
-  its sync step.
+  re-sends its state on reconnect. The y-sync protocol has no "saved" signal; what a client observes of another's
+  frame is its broadcast, which comes after the commit, or a sync reply. **A sync reply too waits** for the journal
+  (`state_stored_before_sync` in the room loop): before a room's state is sent to a socket (its SyncStep2, a ledger's
+  diff), the loop takes the room's authority lock once (a write applies its change under the doc mutex and journals it
+  under that lock, so this waits out a write in between), then waits until every record issued so far has committed
+  (at most 4 s, inside the delivery's 5 s bound); otherwise the socket is closed with 4503 and its client reconnects.
+  A socket that connects in the middle of a commit is therefore never sent a frame a crash could still lose.
+- **Socket close codes.** 4408 `idle`: the socket carried no document edit for the idle period (do not reconnect until
+  the person is active again). 4503: this cell cannot store changes now, reconnect and re-send: the journal lags or
+  has stopped (the reason says which), the room's state could not be stored in time for a sync reply, or the cell is
+  stopping (`the cell is stopping; reconnect to resend`; the next connection reaches the graph's next cell). 4403,
+  4409, 4410, 4400 are the visitor and ledger codes, unchanged.
 
 ### Changes made to the seam
 
@@ -332,7 +340,9 @@ end (kill, fresh disk, hydrate, replay, compare with what was confirmed), is `ca
 The write paths through the journal on the real engine (an MCP write, typing over a real socket, ledger appends across
 a checkpoint, the file helpers, a failed room flush, and the hooks with no plane) are
 `cargo test --lib durable_plane::engine_tests::`; a real gardend killed with SIGKILL and a second one on an empty disk
-is `cargo test --test journal_process_kill`.
+is `cargo test --test journal_process_kill`. The cell's life (periodic checkpoints, the stop sequence, idle exit,
+readiness through a slow replay, a sync reply in the middle of a commit, reads during a checkpoint's upload) is
+`cargo test --lib durable_plane::engine_tests::boot_` and `cargo test --test cell_life`.
 
 Not yet covered end to end: `journal.store` (no write tap exists until the Oxigraph patch, so an ordinary store write is
 durable only through a checkpoint).

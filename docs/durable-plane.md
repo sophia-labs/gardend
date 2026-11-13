@@ -134,6 +134,11 @@ and names it.
 | `GARDEN_PLANE_HOLDER` | this cell's holder within the epoch. Required with a remote authority; default `pid-{pid}` |
 | `GARDEN_CELL_GRAPH_ID`, `GARDEN_CELL_OWNER`, `GARDEN_CELL_GRAPH_GENERATION` | the graph every manifest binds (owner default empty, generation default 0) |
 | `GARDEN_OBJECT_STATE_DIR` | the object plane's local state (profile-origin marker, skeleton); default `.{profile name}.object-plane` beside the profile |
+| `GARDEN_IDLE_TTL_SECONDS` | the idle period (unset: the cell never idles out); also how long a socket may carry no edit |
+| `GARDEN_CHECKPOINT_JOURNAL_BYTES`, `GARDEN_CHECKPOINT_MAX_AGE_SECONDS`, `GARDEN_CHECKPOINT_RETRY_SECONDS` | the periodic checkpoint's triggers (16 MiB, 600 s) and first retry delay (5 s) |
+| `GARDEN_STOP_DRAIN_SECONDS`, `GARDEN_STOP_SEAL_SECONDS`, `GARDEN_STOP_CHECKPOINT_SECONDS` | the stop sequence's bounds (60, 30, 480 s); the drain falls back to `GARDEN_QUIESCE_TIMEOUT_SECONDS` |
+| `GARDEN_BOOT_PROJECTION_WAIT_MS` | how long boot waits for the re-projection of replayed documents before it says ready (2000) |
+| `GARDEN_TEST_REPLAY_BATCH_DELAY_MS` | TEST ONLY: slows replay by that much per batch; no production configuration sets it |
 
 ## What gardend journals now, and what the next lanes can rely on
 
@@ -152,18 +157,13 @@ and names it.
   replay for every document record it replays, so it never claims RDF a replay lacks; the next projection of the
   document repairs the RDF and writes it again. What RDF replay recovers by projection, and what stays checkpoint-only:
   [journal.md](journal.md), "What replay rebuilds".
-- **Object boot and stop in gardend** (row 13). Boot through `PlaneSelection::hydrate_and_replay`, which activates the
-  hooks; register the rooms after setup (gardend already does). A boot that found no checkpoint and an empty journal
-  creates the graph the cell was started for (`GARDEN_CELL_GRAPH_ID`, title = id; `headless::create_pristine_cell_graph`).
-  When the journal stops for good, gardend refuses every write, keeps answering for `GARDEN_JOURNAL_STOP_GRACE_MS`
-  (default 5 s), stops admitting work, lets in-flight requests receive their errors (at most 5 s) and exits with code 4
-  (fenced) or 5 (any other terminal answer), with no final checkpoint (`PlaneSelection::journal_stopped`). A checkpoint a barrier owes is already run by the
-  hooks (`hooks::request_checkpoint`, on a thread of its own, through `checkpoint_forced_through`): a reply behind a
-  barrier, a bulk load, an imported profile's boot barrier on its first write. What the boot lane adds: the periodic
-  checkpoint (16 MiB of journal, the oldest uncovered batch 10 minutes old), the stop sequence
-  (`PlaneSelection::final_checkpoint` after the drain and the room flush), and exit 4 when `status().failure` is set
-  (a write's reply already fails then; nothing can become durable). `GARDEN_JOURNAL_ACK_TIMEOUT_MS` sets the reply
-  bound (default 10 s); the strict bound is the larger of it and 120 s.
+- **Object boot and stop in gardend** (row 13). Done: see "The cell's life on the object plane" below (boot phases
+  and readiness, periodic checkpoints, the idle rule, the stop sequence, exit codes). A checkpoint a barrier owes is
+  run by the hooks (`hooks::request_checkpoint`, on a thread of its own): a reply behind a barrier, a bulk load, an
+  imported profile's boot barrier on its first write. When the journal stops for good, gardend refuses every write,
+  keeps answering for `GARDEN_JOURNAL_STOP_GRACE_MS` (default 5 s), lets in-flight requests receive their errors (at
+  most 5 s) and exits 4 (fenced) or 5, with no final checkpoint. `GARDEN_JOURNAL_ACK_TIMEOUT_MS` sets the reply bound
+  (default 10 s); the strict bound is the larger of it and 120 s.
 - **The Durable Object that receives the journal.** It must implement `docs/journal.md`'s HTTP protocol over the same
   `(epoch, holder)` row the pointer commit checks: refuse a stale fence with `409 epoch`, accept a batch only at
   `max(head, floor) + 1`, answer a repeat as `duplicate` (or `covered` at or below the floor), and delete journal rows at
@@ -174,6 +174,122 @@ and names it.
 - **The patched store** (row 9). `Journal::append_store_batch` inside the store's write lock, `StoreApplier` for replay,
   and `DurablePlane::ingest_barrier(Some(store_path), Some(ingest_epoch))` after a bulk load (the hook resolves the
   store's path from the graph store cache).
+
+## The cell's life on the object plane
+
+With `GARDEN_STORAGE=object` gardend is a cell its graph's Durable Object starts on demand and stops when idle, on a
+disk that disappears when it stops. Source: `durable_plane::cell` (checkpoints, the stop), `cell_boot` (phases,
+readiness, the early listener), `examples/gardend.rs` (the order). Tests: `cargo test --lib durable_plane::engine_tests::boot_`
+and `cargo test --test cell_life` (a real gardend, the file sink and the directory object store).
+
+### Boot
+
+| Phase (`cell.phase` on `/health`) | What happens | Progress on `/health` |
+|---|---|---|
+| `starting` | the plane is chosen; the API's address (`GARDEN_LOOPBACK_HOST`, `GARDEN_LOOPBACK_PORT`) is bound at once and `/health` answers on it | |
+| `hydrate` | the newest checkpoint is fetched and verified onto the empty disk | `cell.boot.hydrate`: units and bytes, done of total |
+| `replay` | the journal above that checkpoint is applied | `cell.boot.replay`: batches, records, bytes, `appliedThrough`, `head` |
+| `setup` | the engine starts on the replayed profile: recovered operations drain, the API server takes the bound socket over, the scheduler starts; the documents the replay changed start re-projecting | |
+| `ready` | serving | `cell.projection`: replayed documents still re-projecting |
+
+**Process up is not ready.** From the moment the port is bound, `GET /health` answers `503 {"status": "starting",
+"ready": false, "cell": {...}}` and every other route `503 {"error": "cell_starting"}` with `Retry-After: 1`. The API
+server serves on the same socket (no connection is refused in between; what arrives waits in the backlog), and its
+`/health` stays `503 starting` until the cell is ready, then answers `200 {"status": "ok", "ready": true, ...}`.
+`ready` is true only once hydrate and replay are done and the engine serves. The log has the timings:
+`object boot: hydrate N ms, replay N ms`, then `object cell ready: hydrate N ms, replay N ms, setup N ms; ready N ms
+after boot began`; and `boot status on http://ADDR/health` names the port before any of it.
+
+**Re-projection after a replay.** Replay rebuilds a replayed document's record and removes its tail marker and
+projection stamp, so its RDF faces lag until it is projected again, which for a large document is slow (measured on a
+debug build: 32 s at 9.5 MiB, 139 s at 40 MiB). The cell re-projects those documents in the background from boot,
+one by one, and waits at most `GARDEN_BOOT_PROJECTION_WAIT_MS` (2000) before it says ready: a small replay is done by
+then, a large one goes on behind a ready cell. While a document is pending, a read whose fence needs it (that
+document, or a graph-wide read of its graph: SPARQL, listings) answers `projection_pending (retryable): ...` within
+two seconds instead of running the projection itself and hanging; never a stale answer. Gating readiness on the whole
+re-projection would keep every document and socket of the graph unavailable for minutes for the sake of one; a cell
+that slept through the stop sequence replays nothing (its final checkpoint covers the journal), so this is the path
+after a crash or a failed final checkpoint.
+
+### Periodic checkpoints
+
+A checkpoint runs on its own when the journal no committed checkpoint covers passes `GARDEN_CHECKPOINT_JOURNAL_BYTES`
+(16 MiB) or its oldest record is `GARDEN_CHECKPOINT_MAX_AGE_SECONDS` old (600). Checkpoint markers are not counted,
+so a quiet cell owes nothing for its own last commit; a boot counts the tail it replayed from the age its batches were
+sealed at. A strict operation (a bulk load, an import) still requests its own at once. A checkpoint holds a
+maintenance lease while it runs (a stop waits for it; it never moves the idle clock) and gives the store lifecycle gate
+back before it hashes or uploads a byte: reads, the read fence, SPARQL and writes proceed during its upload. A failed
+checkpoint is not fatal (the journal holds everything): it is retried after `GARDEN_CHECKPOINT_RETRY_SECONDS` (5),
+doubling to 5 minutes, and `/health` shows `cell.checkpoint.lastError`, `consecutiveFailures` and `nextRetryAtMs`. A
+checkpoint refused on the epoch stops the journal as fenced, so the cell exits 4.
+
+### Idle
+
+The idle rule (edge design section 5.2): with `GARDEN_IDLE_TTL_SECONDS` set, the cell stops that long after the later
+of the last external request and the last document edit on any socket. Only external activity moves the clock: an
+admitted request, a socket opening, a peer's document edit (a frame applied to a room, so a journaled edit). Journal
+shipping, checkpoints, replay, re-projection, the ledger fold and every other background job never do; they hold a
+lease that delays the stop while they run. A socket that carries no edit for the idle period is closed with **4408**
+and stops counting. When the rule fires the cell runs the stop sequence and exits 0. The supervisor can also decide on
+its own (`cell.idle` on `/health`) and send SIGTERM.
+
+### Stop
+
+On SIGTERM (Cloudflare allows 15 minutes, then SIGKILL), SIGINT, or the idle rule:
+
+| Step | Bound | |
+|---|---|---|
+| Admission closes | at once | a write is refused before any effect with `storage unavailable: the cell is stopping; retry shortly`; new requests get `503 cell_draining`; every socket on a journaled room is closed with **4503** (`the cell is stopping; reconnect to resend`) |
+| Drain | `GARDEN_STOP_DRAIN_SECONDS`, else `GARDEN_QUIESCE_TIMEOUT_SECONDS`, else 60 s | admitted requests finish (their writes are confirmed or refused); background work in flight ends |
+| Seal and ship | `GARDEN_STOP_SEAL_SECONDS` (30 s) | the dirty rooms are written, the open batch sealed, every batch committed in the sink: from here nothing acknowledged or applied is only on this machine |
+| Final checkpoint | `GARDEN_STOP_CHECKPOINT_SECONDS` (480 s) | shortens the next boot's replay; if it cannot be taken (the object store is unreachable, the bound passes) the stop goes on and the log says `the final checkpoint could not be taken ...; the journal holds every acknowledged write` |
+| Truncate | 10 s | the truncation the checkpoint owes, and its marker, reach the sink (the Durable Object's commit already dropped those rows) |
+| Exit | | 0 |
+
+The defaults add up to about 9.5 minutes. A second SIGTERM or SIGINT never interrupts a file or a request: it ends the
+drain wait and, once the journal is shipped, stops waiting for the final checkpoint; the process then exits as a kill
+at that step would, which loses nothing (storage design section 4.6). If the journal could not be shipped within its
+bound the final checkpoint is still tried, since it covers the tail. The log ends with `stop (REASON) done in N ms:
+drain N ms, seal N ms, final checkpoint N ms; exit C`.
+
+### Exit codes
+
+| Code | Meaning | What the supervisor does |
+|---|---|---|
+| 0 | slept normally (signal or idle): every acknowledged write is in the journal; the final checkpoint committed, or the log says why not | close the epoch; wake on the next request |
+| 2 | configuration or setup refused at boot (a missing or malformed variable, the port cannot be bound); nothing was served | do not retry blindly |
+| 3 | hydrate or replay failed at boot (a manifest or object fails verification, a gap in the journal); nothing was served | alarm |
+| 4 | fenced: the journal or the pointer refused this cell's epoch; nothing it did after the fence was confirmed | nothing (a successor holds the graph) |
+| 5 | the journal stopped for another reason no retry mends (a single record the sink refuses as too large, an answer only a bug explains); also the testimony writer could not start at boot | alarm; a successor replays the committed prefix |
+| 8 | stopped, but the journal's tail never reached the sink and no checkpoint covered it: nothing acknowledged is lost, unacknowledged typing of the last second may be | alarm (the sink was unreachable) |
+| 101, or a signal | a panic, or killed | as a crash: the next boot replays |
+
+(6 and 7 belong to the registry preflight and the snapshot plane's boot repair; 1 to the `update` commands.)
+
+### What the supervisor reads on `/health`
+
+Unauthenticated, never counted as activity. On the object plane every answer carries:
+
+- `status` (`starting`, `ok`, `draining`) and `ready` (true only with `200`);
+- `activity`: `lastExternalActivityAtMs`, `idleForMs`, `idleTtlSeconds`, `openWebsockets`, `socketsWithEditsInWindow`,
+  `inFlightRequests`, `backgroundJobs`, `backgroundLeases`, `idle` (the cell considers itself idle);
+- `cell.phase`, `cell.ready`, `cell.stopping`, `cell.stopReason`; `cell.boot` (`startedAtMs`, `readyAtMs`,
+  `hydrateMs`, `replayMs`, `setupMs`, `readyMs`, and the hydrate and replay progress); `cell.projection` (`total`,
+  `done`, `pending`);
+- `cell.journal`: `head` (the last sequence issued), `durable` (every record at or below it is in the sink or covered by
+  a checkpoint), `checkpointed`, `lagging`, `barrier`, `unshippedBytes`, `uncoveredBytes`, `oldestUncoveredAgeMs`,
+  `failure`, `fenced`, `lastError`;
+- `cell.checkpoint`: `inProgress` (with `inProgressReason`, `inProgressSinceMs`), the newest committed checkpoint
+  (`lastSeq`, `lastEpoch`, `lastWatermark`, `lastCommittedAtMs`, whoever committed it, the hydrated one included),
+  `committedByThisCell`, `lastOutcome`, `lastReason` (`journal-bytes`, `journal-age`, `barrier`, `stop`),
+  `lastError`, `lastErrorAtMs`, `consecutiveFailures`, `nextRetryAtMs`.
+
+What it can rely on: `ready: true` means the graph is hydrated and replayed and the API serves; a cell that answers
+`starting` is working (watch `cell.boot` move); once `draining` it admits nothing new and will exit within the stop
+bounds; exit 0 means every acknowledged write is durable (in the journal, the checkpoint, or both), whatever
+`lastOutcome` says; `durable == head` with no `inProgress` checkpoint and `idle: true` is a cell that can be stopped
+with nothing to ship. The desktop app, `gardend serve` and a cell on the snapshot plane bind nothing early and their
+`/health` is unchanged (plus the additive `activity` object).
 
 ## What a new plane must keep
 
