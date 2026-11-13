@@ -362,29 +362,45 @@ fn cell_life_sigterm_during_writes_sleeps_and_wakes_whole() {
     let api = ready(&root, &profile, &runtime);
     let mut confirmed = write_some(&runtime, &api, "before", 5, "written before the stop");
 
-    let writer_api = api.clone();
+    // Its own endpoint, so its own HTTP client: a pooled connection belongs to the runtime that
+    // opened it, and the main thread's runtime is not driven while it waits for this thread.
+    let writer_profile = profile.clone();
+    let writing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = writing.clone();
     let writer = std::thread::spawn(move || {
         let runtime = runtime_for_thread();
+        let writer_api = LoopbackEndpoint::from_profile(&writer_profile, Duration::from_secs(30))
+            .expect("the writer's endpoint");
         let mut confirmed = Vec::new();
-        let mut refused = 0usize;
+        let mut refusals = Vec::new();
         for index in 0..400 {
             let id = format!("during-{index}");
             match runtime.block_on(writer_api.try_put_document(GRAPH, &id, &id, "racing the stop"))
             {
-                Ok((StatusCode::OK, _)) => confirmed.push(id),
-                Ok(_) | Err(_) => {
-                    refused += 1;
-                    if refused > 3 {
+                Ok((StatusCode::OK, _)) => {
+                    confirmed.push(id);
+                    counted.store(confirmed.len(), std::sync::atomic::Ordering::SeqCst);
+                }
+                other => {
+                    refusals.push(format!("{id}: {other:?}"));
+                    if refusals.len() > 3 {
                         break;
                     }
                 }
             }
         }
-        confirmed
+        (confirmed, refusals)
     });
-    std::thread::sleep(Duration::from_millis(400));
+    // The signal arrives while the writer is going.
+    assert!(
+        process::wait_until(Duration::from_secs(60), || {
+            writing.load(std::sync::atomic::Ordering::SeqCst) >= 3
+        }),
+        "the writer never got going:\n{}",
+        logs(&root, "one")
+    );
     process::send_sigterm(&one.child);
-    let during = writer.join().unwrap();
+    let (during, refusals) = writer.join().unwrap();
     assert_eq!(
         exit_code(&mut one, Duration::from_secs(180)),
         Some(Some(0)),
@@ -397,7 +413,10 @@ fn cell_life_sigterm_during_writes_sleeps_and_wakes_whole() {
         log.contains("final checkpoint") && log.contains("committed"),
         "{log}"
     );
-    assert!(!during.is_empty(), "some writes raced the stop");
+    assert!(
+        during.len() >= 3,
+        "some writes raced the stop: {refusals:?}"
+    );
 
     let profile_two = disk(&root, "two");
     let mut two = spawn(&root, "two", &profile_two, &cloud, &[]);
