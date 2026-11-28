@@ -167,6 +167,24 @@ Individual effects that fail after source acceptance remain durable and
 repairable. They are not relabeled as semantic conflicts. The next replay,
 rebuild, or explicit repair can finish the effect and clear the stale error.
 
+A receipt whose effect failed carries, beside `effectError` (the message):
+
+- `effectErrorCode`: the error's code (`app_error_codes`), when it has one,
+  for example `stale_document_incarnation`;
+- `effectRetryable`: `true` while a later repair may still finish the effect;
+  `false` when it can never succeed as it stands. The engine does not run a
+  non-retryable effect again, and a client should stop re-sending the
+  operation and surface it (the outbox's terminal states), not retry it.
+
+The status stays `accepted` in both cases; a successful effect clears all
+three fields. Today the one non-retryable effect is a document create or
+recreate whose requested identity lost to another one that a source
+operation names (`effectErrorCode: "stale_document_incarnation"`). When no
+source operation names the other identity, a repair adopts the requested
+one instead (it was minted by a reader inside the create, a defect fixed in
+566da0e): the receipt becomes `applied` and its outcome records
+`adoptedIdentity.replaced` with the identity it replaced.
+
 ## Integration surfaces
 
 Garden publishes the protocol through:
@@ -188,6 +206,7 @@ exists outside the cell. See platform-next's
 | request lost before acceptance | client retries the same operation |
 | acknowledgement lost after acceptance | duplicate receipt, no duplicate effect |
 | projection effect fails | operation remains accepted and pending repair |
+| effect can never succeed | accepted, `effectRetryable: false`, not run again |
 | invalid member in batch | reject the whole batch before acceptance |
 | stale graph/document lifetime | reject without touching the replacement |
 | direct source change at same ledger revision | manifest and epoch change |

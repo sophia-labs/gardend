@@ -176,6 +176,27 @@ struct LedgerOperation {
     outcome: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effect_error: Option<String>,
+    /// The failed effect's error code (`app_error_codes`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect_error_code: Option<String>,
+    /// `false`: the effect can never succeed as it stands, and the engine no
+    /// longer runs it again. Absent when there is no effect error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect_retryable: Option<bool>,
+}
+
+impl LedgerOperation {
+    fn clear_effect_error(&mut self) {
+        self.effect_error = None;
+        self.effect_error_code = None;
+        self.effect_retryable = None;
+    }
+
+    fn set_effect_error(&mut self, error: &AppError, retryable: bool) {
+        self.effect_error = Some(error.to_string());
+        self.effect_error_code = error.code().map(str::to_string);
+        self.effect_retryable = Some(retryable);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -377,6 +398,10 @@ struct OperationReceipt {
     outcome: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     effect_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_retryable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2640,6 +2665,8 @@ fn import_external_memory_events(
                     "legacySeq": batch.seq,
                 }),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         imported += 1;
@@ -3481,6 +3508,8 @@ async fn repair_individual_effects(
         .filter(|(_, record)| {
             record.status == ReceiptStatus::Accepted
                 && record.operation.requires_individual_effect()
+                // An effect that can never succeed is not run again.
+                && record.effect_retryable != Some(false)
         })
         .map(|(id, record)| {
             (
@@ -3502,7 +3531,7 @@ async fn repair_individual_effects(
                     .get_mut(&operation_id)
                     .expect("accepted operation remains");
                 record.status = ReceiptStatus::Applied;
-                record.effect_error = None;
+                record.clear_effect_error();
                 if let Some(outcome) = record.outcome.as_object_mut() {
                     outcome.insert("effect".to_string(), effect);
                 }
@@ -3512,18 +3541,23 @@ async fn repair_individual_effects(
                 // A create or recreate stuck behind an identity a reader minted
                 // in its window (before 566da0e): adopt the client's, if no
                 // ledger operation names the minted one, and run it again.
-                let adopted = if error.code() == Some(app_error_codes::STALE_DOCUMENT_INCARNATION) {
+                let adoption = if error.code() == Some(app_error_codes::STALE_DOCUMENT_INCARNATION)
+                {
                     try_adopt_identity(app, graph_id, graph_dir, ledger, &operation_id, &operation)
                         .await?
                 } else {
-                    None
+                    Adoption::NotApplicable
                 };
-                let retried = match adopted {
-                    Some(foreign) => Some((
+                // The identity Mismatch with no adoption possible (a ledger
+                // operation names the other identity) never succeeds as it
+                // stands: terminal, and not run again.
+                let retryable = !matches!(adoption, Adoption::Never);
+                let retried = match adoption {
+                    Adoption::Adopted(foreign) => Some((
                         foreign,
                         apply_individual_effect(app, graph_id, graph_incarnation, &operation).await,
                     )),
-                    None => None,
+                    _ => None,
                 };
                 match retried {
                     Some((foreign, Ok(effect))) => {
@@ -3532,7 +3566,7 @@ async fn repair_individual_effects(
                             .get_mut(&operation_id)
                             .expect("accepted operation remains");
                         record.status = ReceiptStatus::Applied;
-                        record.effect_error = None;
+                        record.clear_effect_error();
                         if let Some(outcome) = record.outcome.as_object_mut() {
                             outcome.insert("effect".to_string(), effect);
                             outcome.insert(
@@ -3551,10 +3585,11 @@ async fn repair_individual_effects(
                             .operations
                             .get_mut(&operation_id)
                             .expect("accepted operation remains")
-                            .effect_error = Some(error.to_string());
+                            .set_effect_error(&error, retryable);
                         failed.push(json!({
                             "operationId": operation_id,
                             "error": error.to_string(),
+                            "retryable": retryable,
                         }));
                     }
                 }
@@ -3574,6 +3609,17 @@ async fn repair_individual_effects(
 /// source protocol); no room hosts the document (an open editor holds X).
 /// Then X is replaced by R, under the graph's hot-write lease, and X is
 /// returned. Anything else leaves the document as it is.
+/// What a stuck create's repair may do about an identity Mismatch.
+enum Adoption {
+    /// The other identity was replaced by the client's (returned).
+    Adopted(String),
+    /// Not now (the document is open in a room, or not a create's Mismatch);
+    /// a later repair may.
+    NotApplicable,
+    /// Never: a ledger operation names the other identity.
+    Never,
+}
+
 async fn try_adopt_identity(
     app: &AppHandle,
     graph_id: &str,
@@ -3581,7 +3627,7 @@ async fn try_adopt_identity(
     ledger: &SourceLedger,
     operation_id: &str,
     operation: &SourceOperation,
-) -> AppResult<Option<String>> {
+) -> AppResult<Adoption> {
     let SourceOperation::DocumentLifecycle {
         action: DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate,
         document_id,
@@ -3589,7 +3635,7 @@ async fn try_adopt_identity(
         ..
     } = operation
     else {
-        return Ok(None);
+        return Ok(Adoption::NotApplicable);
     };
     let coordinator = app.state::<GraphPersistenceCoordinator>();
     let _lease = coordinator
@@ -3600,10 +3646,13 @@ async fn try_adopt_identity(
         crate::document_incarnation_store::read_document_incarnation_id(graph_dir, document_id)
             .map_err(AppError::storage)?
     else {
-        return Ok(None);
+        return Ok(Adoption::NotApplicable);
     };
-    if foreign == *requested || ledger_names_incarnation(ledger, operation_id, &foreign) {
-        return Ok(None);
+    if foreign == *requested {
+        return Ok(Adoption::NotApplicable);
+    }
+    if ledger_names_incarnation(ledger, operation_id, &foreign) {
+        return Ok(Adoption::Never);
     }
     let registry = app.state::<RoomRegistry>();
     if registry
@@ -3614,7 +3663,7 @@ async fn try_adopt_identity(
         log::info!(
             "source repair: {document_id} is open in a room; adopting its client's identity waits"
         );
-        return Ok(None);
+        return Ok(Adoption::NotApplicable);
     }
     crate::document_incarnation_store::adopt_document_incarnation(
         graph_dir,
@@ -3626,7 +3675,7 @@ async fn try_adopt_identity(
     log::warn!(
         "source repair: {document_id} adopted its client's identity {requested} in place of {foreign}, which a reader minted"
     );
-    Ok(Some(foreign))
+    Ok(Adoption::Adopted(foreign))
 }
 
 /// Whether any ledger operation but `except` names `incarnation`.
@@ -3664,6 +3713,8 @@ fn receipt_from(
         duplicate,
         outcome: operation.outcome.clone(),
         effect_error: operation.effect_error.clone(),
+        effect_error_code: operation.effect_error_code.clone(),
+        effect_retryable: operation.effect_retryable,
     }
 }
 
@@ -3744,6 +3795,8 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
                 operation: operation.clone(),
                 outcome: json!({ "outcome": "accepted" }),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         let outcome = stable_outcome(operation, &staged)?;
@@ -3789,7 +3842,7 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
             for record in ledger.operations.values_mut() {
                 if !record.operation.requires_individual_effect() {
                     record.status = ReceiptStatus::Applied;
-                    record.effect_error = None;
+                    record.clear_effect_error();
                 }
             }
         }
@@ -3798,7 +3851,7 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
                 if !record.operation.requires_individual_effect()
                     && record.status == ReceiptStatus::Accepted
                 {
-                    record.effect_error = Some(error.to_string());
+                    record.set_effect_error(error, true);
                 }
             }
         }
@@ -4717,7 +4770,7 @@ fn load_file_views(
         .map(|(operation_id, mut operation)| {
             // Stored here, a preference has no projection still to run.
             operation.status = ReceiptStatus::Applied;
-            operation.effect_error = None;
+            operation.clear_effect_error();
             (operation_id, operation)
         })
         .collect::<BTreeMap<_, _>>();
@@ -4799,6 +4852,8 @@ fn push_file_views_operations(
                 operation: operation.clone(),
                 outcome: json!({ "outcome": "accepted" }),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         let outcome = stable_outcome(operation, &object_scoped_ledger(&ledger, &key))?;
@@ -5279,7 +5334,7 @@ pub(crate) async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> 
                 for operation in ledger.operations.values_mut() {
                     if !operation.operation.requires_individual_effect() {
                         operation.status = ReceiptStatus::Applied;
-                        operation.effect_error = None;
+                        operation.clear_effect_error();
                     }
                 }
                 write_ledger(&graph_dir, &ledger)?;
@@ -5750,7 +5805,7 @@ pub(crate) async fn mcp_local_source_rebuild(
     for operation in ledger.operations.values_mut() {
         if !operation.operation.requires_individual_effect() {
             operation.status = ReceiptStatus::Applied;
-            operation.effect_error = None;
+            operation.clear_effect_error();
         }
     }
     write_ledger(&graph_dir, &ledger)?;
@@ -6020,6 +6075,8 @@ mod tests {
                     operation,
                     outcome: json!({}),
                     effect_error: None,
+                    effect_error_code: None,
+                    effect_retryable: None,
                 },
             );
         }
@@ -6801,6 +6858,8 @@ mod tests {
                 operation: resolve,
                 outcome: json!({}),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         let fold = fold_current_objects(&ledger).unwrap();
