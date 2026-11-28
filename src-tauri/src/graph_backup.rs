@@ -260,6 +260,23 @@ fn relative_from_absolute(value: &str) -> String {
     }
 }
 
+/// A private, readable copy of a graph folder that is not this engine's (a
+/// backup, an archive): its files without lock files or the store's info
+/// logs, its records' and store's machine paths made graph-relative. The
+/// source folder is only read. Answers how many files were copied.
+pub(crate) fn private_copy_of_graph_folder(from: &Path, to: &Path) -> Result<u64, String> {
+    let mut count = CopyCount::default();
+    copy_tree(from, to, &mut count)?;
+    normalise_copy_paths(to)?;
+    let store_dir = to.join("store.oxigraph");
+    if store_dir.is_dir() {
+        let store = oxigraph::store::Store::open(&store_dir)
+            .map_err(|error| format!("open the folder's store: {error}"))?;
+        normalise_copy_store_paths(&store)?;
+    }
+    Ok(count.files)
+}
+
 /// The default place: `<profile>/backups/<graph_id>/<UTC time>/<graph_id>`.
 fn default_target(app: &AppHandle, graph_id: &str) -> Result<PathBuf, String> {
     let profile = crate::paths::profile_dir(app)?;

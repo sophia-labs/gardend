@@ -149,27 +149,13 @@ async fn duplicate_graph_inner(
     let target_graph_dir = graphs_dir(&app)?.join(&new_graph_id);
     let target_profile_dir = profile_dir(&app)?;
 
-    let now = timestamp();
-    let target_graph = GraphRecord {
-        graph_id: new_graph_id.clone(),
-        title: title.clone(),
-        description: source_graph.description.clone(),
-        status: GRAPH_STATUS_ACTIVE.to_string(),
-        origin: source_graph.origin.clone(),
-        provider_id: source_graph.provider_id.clone(),
-        local_path: display_path(&target_graph_dir),
-        created_at: if options.preserve_created_at {
-            source_graph.created_at.clone()
-        } else {
-            now.clone()
-        },
-        incarnation_id: Some(Uuid::new_v4().to_string()),
-        updated_at: now,
-        capabilities: source_graph.capabilities.clone(),
-        created_by_operation_id: None,
-        validation_policy: source_graph.validation_policy.clone(),
-        content_revision: source_graph.content_revision.clone(),
-    };
+    let target_graph = duplicate_target_record(
+        &source_graph,
+        &new_graph_id,
+        &title,
+        &target_graph_dir,
+        options,
+    );
 
     // Recursive copies and Oxigraph dump/load are synchronous. Keep both
     // ordered lifecycle leases alive while moving that body to Tokio's
@@ -189,6 +175,7 @@ async fn duplicate_graph_inner(
             &blocking_target_graph_dir,
             &target_profile_dir,
             &blocking_target_graph,
+            SourceRdf::Live,
             #[cfg(test)]
             test_control,
         )
@@ -196,8 +183,57 @@ async fn duplicate_graph_inner(
     .await
     .map_err(|error| format!("duplicate graph blocking task failed: {error}"))??;
     let (copy_counts, rdf_quad_count) = duplicate_result;
+    Ok(duplicate_answer(
+        &source_graph_id,
+        &new_graph_id,
+        &title,
+        &copy_counts,
+        rdf_quad_count,
+        target_graph,
+    ))
+}
 
-    Ok(serde_json::json!({
+/// The new graph's record: the source's, under the new id and title, with a
+/// new incarnation, stamped now (or keeping the source's `createdAt`).
+fn duplicate_target_record(
+    source_graph: &GraphRecord,
+    new_graph_id: &str,
+    title: &str,
+    target_graph_dir: &Path,
+    options: DuplicateOptions,
+) -> GraphRecord {
+    let now = timestamp();
+    GraphRecord {
+        graph_id: new_graph_id.to_string(),
+        title: title.to_string(),
+        description: source_graph.description.clone(),
+        status: GRAPH_STATUS_ACTIVE.to_string(),
+        origin: source_graph.origin.clone(),
+        provider_id: source_graph.provider_id.clone(),
+        local_path: display_path(target_graph_dir),
+        created_at: if options.preserve_created_at {
+            source_graph.created_at.clone()
+        } else {
+            now.clone()
+        },
+        incarnation_id: Some(Uuid::new_v4().to_string()),
+        updated_at: now,
+        capabilities: source_graph.capabilities.clone(),
+        created_by_operation_id: None,
+        validation_policy: source_graph.validation_policy.clone(),
+        content_revision: source_graph.content_revision.clone(),
+    }
+}
+
+fn duplicate_answer(
+    source_graph_id: &str,
+    new_graph_id: &str,
+    title: &str,
+    copy_counts: &crate::graph_duplicate_storage::DuplicateGraphCopyCounts,
+    rdf_quad_count: usize,
+    target_graph: GraphRecord,
+) -> serde_json::Value {
+    serde_json::json!({
         "success": true,
         "type": "duplicate_graph",
         "source_graph_id": source_graph_id.clone(),
@@ -219,7 +255,183 @@ async fn duplicate_graph_inner(
         "rdf_quad_count": rdf_quad_count,
         "rdfQuadCount": rdf_quad_count,
         "graph": hosted_graph_entry_from_record(target_graph, true),
-    }))
+    })
+}
+
+/// Where a duplicate's `:user:rdf` comes from: the live source graph, through
+/// the engine, or the store of a private copy of a folder, opened directly.
+enum SourceRdf<'a> {
+    Live,
+    Folder(&'a Path),
+}
+
+/// Why a duplicate from a folder was refused, or failed: a stable `reason`
+/// (for a caller to branch on) and a message for a person.
+#[derive(Debug)]
+pub(crate) struct FolderDuplicateError {
+    pub(crate) reason: &'static str,
+    pub(crate) message: String,
+}
+
+impl FolderDuplicateError {
+    fn new(reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            reason,
+            message: message.into(),
+        }
+    }
+}
+
+/// The checks a folder passes before anything is copied: an absolute path to
+/// a folder holding a graph record and a store, outside this home's
+/// `graphs/`, and a new id not taken here. Answers the folder's graph record.
+fn check_duplicate_folder(
+    graphs_root: &Path,
+    folder: &Path,
+    new_graph_id: &str,
+) -> Result<GraphRecord, FolderDuplicateError> {
+    validate_local_id(new_graph_id, "newGraphId")
+        .map_err(|error| FolderDuplicateError::new("invalid_graph_id", error))?;
+    if !folder.is_absolute() {
+        return Err(FolderDuplicateError::new(
+            "folder_not_absolute",
+            "folder must be an absolute path",
+        ));
+    }
+    if !folder.is_dir() {
+        return Err(FolderDuplicateError::new(
+            "folder_missing",
+            "folder is not a folder this engine can read",
+        ));
+    }
+    let record_path = folder.join("graph.json");
+    if !record_path.is_file() {
+        return Err(FolderDuplicateError::new(
+            "no_graph_record",
+            "folder has no graph.json: it is not a graph folder",
+        ));
+    }
+    if !folder.join("store.oxigraph").is_dir() {
+        return Err(FolderDuplicateError::new(
+            "no_store",
+            "folder has no store (store.oxigraph): it is not a whole graph folder",
+        ));
+    }
+    let in_home = match (folder.canonicalize(), graphs_root.canonicalize()) {
+        (Ok(folder), Ok(root)) => folder.starts_with(root),
+        _ => folder.starts_with(graphs_root),
+    };
+    if in_home {
+        return Err(FolderDuplicateError::new(
+            "folder_in_home",
+            "folder is inside this home's graphs/: duplicate_graph copies a graph of this home",
+        ));
+    }
+    let record = crate::storage::read_json::<GraphRecord>(&record_path).map_err(|_| {
+        FolderDuplicateError::new(
+            "no_graph_record",
+            "folder's graph.json is not a graph record",
+        )
+    })?;
+    validate_local_id(&record.graph_id, "graphId").map_err(|_| {
+        FolderDuplicateError::new(
+            "no_graph_record",
+            "folder's graph.json names no valid graph id",
+        )
+    })?;
+    if graphs_root.join(new_graph_id).exists() {
+        return Err(FolderDuplicateError::new(
+            "graph_exists",
+            format!("a graph {new_graph_id} already exists here: choose a new id"),
+        ));
+    }
+    Ok(record)
+}
+
+/// A new graph in this home from a graph folder that is not one of its graphs
+/// (a backup, an archive), so a backup can be restored beside the live graph
+/// it came from. The folder is only read: a private copy of it (without lock
+/// files, its machine paths made graph-relative) is the duplicate's source,
+/// and is removed after. Carries every document, the restore points (under
+/// the new id) and, when asked, the creation time; the answer names no path
+/// of the folder.
+pub(crate) async fn duplicate_graph_from_folder(
+    app: AppHandle,
+    folder: std::path::PathBuf,
+    new_graph_id: String,
+    new_title: Option<String>,
+    options: DuplicateOptions,
+) -> Result<serde_json::Value, FolderDuplicateError> {
+    let failed = |message: String| FolderDuplicateError::new("failed", message);
+    let graphs_root = graphs_dir(&app).map_err(failed)?;
+    let source_graph_id = check_duplicate_folder(&graphs_root, &folder, &new_graph_id)?.graph_id;
+    let coordinator = app
+        .try_state::<crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator>()
+        .ok_or_else(|| failed("graph persistence coordinator is unavailable".to_string()))?;
+    let _lease = coordinator
+        .acquire_lifecycle_exclusive(&new_graph_id)
+        .await
+        .map_err(failed)?;
+    // Again under the new id's lease: nothing took the id meanwhile.
+    check_duplicate_folder(&graphs_root, &folder, &new_graph_id)?;
+
+    let target_profile_dir = profile_dir(&app).map_err(failed)?;
+    let target_graph_dir = graphs_root.join(&new_graph_id);
+    let scratch = target_profile_dir
+        .join(".folder-duplicates")
+        .join(Uuid::new_v4().simple().to_string());
+    let blocking_app = app.clone();
+    let blocking_new_graph_id = new_graph_id.clone();
+    let blocking_scratch = scratch.clone();
+    let result = crate::app_runtime::async_runtime::spawn_blocking(move || {
+        let result = (|| {
+            let copy = blocking_scratch.join(&source_graph_id);
+            crate::graph_backup::private_copy_of_graph_folder(&folder, &copy)?;
+            let mut source_graph =
+                crate::storage::read_json::<GraphRecord>(&copy.join("graph.json"))
+                    .map_err(crate::app_error::AppError::message)?;
+            source_graph.local_path = ".".to_string();
+            let title = duplicate_graph_title(&source_graph.title, new_title.as_deref())?;
+            let target_graph = duplicate_target_record(
+                &source_graph,
+                &blocking_new_graph_id,
+                &title,
+                &target_graph_dir,
+                options,
+            );
+            let (copy_counts, rdf_quad_count) = duplicate_graph_blocking(
+                &blocking_app,
+                &source_graph_id,
+                &blocking_new_graph_id,
+                &copy,
+                &target_graph_dir,
+                &target_profile_dir,
+                &target_graph,
+                SourceRdf::Folder(&copy),
+                #[cfg(test)]
+                None,
+            )?;
+            Ok::<_, String>(duplicate_answer(
+                &source_graph_id,
+                &blocking_new_graph_id,
+                &title,
+                &copy_counts,
+                rdf_quad_count,
+                target_graph,
+            ))
+        })();
+        let _ = std::fs::remove_dir_all(&blocking_scratch);
+        if let Some(parent) = blocking_scratch.parent() {
+            // Removed only when no other duplicate is using it.
+            let _ = std::fs::remove_dir(parent);
+        }
+        result
+    })
+    .await
+    .map_err(|error| failed(format!("duplicate from folder task failed: {error}")))?;
+    let mut answer = result.map_err(failed)?;
+    answer["type"] = serde_json::json!("duplicate_graph_from_folder");
+    Ok(answer)
 }
 
 fn duplicate_graph_blocking(
@@ -230,6 +442,7 @@ fn duplicate_graph_blocking(
     target_graph_dir: &Path,
     target_profile_dir: &Path,
     target_graph: &GraphRecord,
+    source_rdf: SourceRdf<'_>,
     #[cfg(test)] test_control: Option<Arc<DuplicateTestControl>>,
 ) -> Result<
     (
@@ -289,6 +502,7 @@ fn duplicate_graph_blocking(
             new_graph_id,
             publication.stage_dir(),
             target_graph,
+            source_rdf,
         )?;
         duplicate_stage_checkpoint(
             #[cfg(test)]
@@ -441,19 +655,36 @@ fn rematerialize_duplicate_graph_store(
     new_graph_id: &str,
     target_graph_dir: &Path,
     target_graph: &GraphRecord,
+    source_rdf: SourceRdf<'_>,
 ) -> Result<usize, String> {
-    let source_dump = dump_rdf(
-        app.clone(),
-        RdfDumpInput {
-            graph_id: source_graph_id.to_string(),
-            format: "n-triples".to_string(),
-            source_graph_iri: Some(user_rdf_graph_iri(source_graph_id)),
-        },
-    )?;
+    let source_dump = match source_rdf {
+        SourceRdf::Live => {
+            dump_rdf(
+                app.clone(),
+                RdfDumpInput {
+                    graph_id: source_graph_id.to_string(),
+                    format: "n-triples".to_string(),
+                    source_graph_iri: Some(user_rdf_graph_iri(source_graph_id)),
+                },
+            )?
+            .data
+        }
+        SourceRdf::Folder(folder) => {
+            let source_store = Store::open(folder.join("store.oxigraph"))
+                .map_err(|error| format!("open the folder's store: {error}"))?;
+            let source_graph_iri = user_rdf_graph_iri(source_graph_id);
+            crate::rdf_query_service::dump_rdf_from_store(
+                &source_store,
+                "n-triples",
+                Some(&source_graph_iri),
+                Some(&source_graph_iri),
+            )?
+            .data
+        }
+    };
     let store = open_graph_store(target_graph_dir)?;
-    if !source_dump.data.trim().is_empty() {
-        let rewritten =
-            rewrite_duplicate_user_rdf(&source_dump.data, source_graph_id, new_graph_id);
+    if !source_dump.trim().is_empty() {
+        let rewritten = rewrite_duplicate_user_rdf(&source_dump, source_graph_id, new_graph_id);
         load_rdf_into_store(
             &store,
             &rewritten,
@@ -536,6 +767,57 @@ fn duplicate_graph_title(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_duplicate_refuses_what_is_not_a_backup_beside_this_home() {
+        let root_dir =
+            std::env::temp_dir().join(format!("garden-folder-duplicate-{}", Uuid::new_v4()));
+        struct Removed(std::path::PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Removed(root_dir);
+        let root = root.0.as_path();
+        let graphs = root.join("home").join("graphs");
+        std::fs::create_dir_all(graphs.join("taken")).expect("taken graph");
+        let reason = |folder: &Path, id: &str| {
+            check_duplicate_folder(&graphs, folder, id)
+                .err()
+                .map(|refusal| refusal.reason)
+        };
+        let folder = root.join("backup").join("g");
+        assert_eq!(
+            reason(Path::new("backup/g"), "new"),
+            Some("folder_not_absolute")
+        );
+        assert_eq!(reason(&folder, "new"), Some("folder_missing"));
+        std::fs::create_dir_all(&folder).expect("folder");
+        assert_eq!(reason(&folder, "new"), Some("no_graph_record"));
+        std::fs::write(folder.join("graph.json"), "{}").expect("record");
+        assert_eq!(reason(&folder, "new"), Some("no_store"));
+        std::fs::create_dir_all(folder.join("store.oxigraph")).expect("store");
+        assert_eq!(reason(&folder, "new"), Some("no_graph_record"));
+        let record = serde_json::json!({
+            "graphId": "g", "title": "G", "description": "", "status": "active",
+            "origin": "local", "providerId": "local", "localPath": ".",
+            "createdAt": "1", "updatedAt": "2", "capabilities": [],
+        });
+        std::fs::write(folder.join("graph.json"), record.to_string()).expect("record");
+        assert_eq!(reason(&folder, "taken"), Some("graph_exists"));
+        assert_eq!(reason(&folder, "../x"), Some("invalid_graph_id"));
+        assert_eq!(
+            check_duplicate_folder(&graphs, &folder, "new")
+                .expect("a backup folder beside the home")
+                .graph_id,
+            "g"
+        );
+        let inside = graphs.join("taken");
+        std::fs::write(inside.join("graph.json"), record.to_string()).expect("record");
+        std::fs::create_dir_all(inside.join("store.oxigraph")).expect("store");
+        assert_eq!(reason(&inside, "new"), Some("folder_in_home"));
+    }
 
     #[test]
     fn duplicate_graph_title_uses_request_or_copy_prefix() {

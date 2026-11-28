@@ -21,7 +21,7 @@ use crate::{
         authorized_loopback_caller, loopback_error, LoopbackCaller, LoopbackPrincipal,
     },
     loopback_state::LoopbackState,
-    mcp_rpc_protocol::{mcp_error, mcp_success, McpRpcRequest},
+    mcp_rpc_protocol::{mcp_error, mcp_error_with_data, mcp_success, McpRpcRequest},
 };
 use axum::{
     extract::{Extension, MatchedPath, Request, State},
@@ -537,6 +537,21 @@ fn control_tools() -> Value {
             },
         },
         {
+            "name": "duplicate_graph_from_folder",
+            "description": "Owner only: a new graph in this home from a graph folder that is not one of its graphs (a backup_graph copy, an archive), so a backup can be restored beside the live graph it came from. The folder is only read. Carries every document and the restore points (restorable in the new graph); preserveCreatedAt keeps the folder's creation time. Refuses a relative path, a folder without graph.json or without its store, a folder under this home's graphs/, and an id that exists here.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder": { "type": "string", "description": "An absolute path to a graph folder (holding graph.json and store.oxigraph)." },
+                    "newGraphId": { "type": "string" },
+                    "title": { "type": "string", "description": "Default: \"Copy of\" the folder's title." },
+                    "preserveCreatedAt": { "type": "boolean" },
+                },
+                "required": ["folder", "newGraphId"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "graph_info",
             "description": "One graph: owner, this credential's role, state and bound address.",
             "inputSchema": {
@@ -644,6 +659,47 @@ async fn control_mcp(
                     },
                 }
             }
+            Some("duplicate_graph_from_folder")
+                if !matches!(caller.principal, LoopbackPrincipal::Owner) =>
+            {
+                mcp_error_with_data(
+                    id,
+                    -32003,
+                    "duplicate_graph_from_folder is the owner's (the profile key)",
+                    Some(json!({ "reason": "not_owner" })),
+                )
+            }
+            Some("duplicate_graph_from_folder") => {
+                let text = |key: &str| {
+                    arguments
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                };
+                let options = crate::graph_duplicate_service::DuplicateOptions {
+                    preserve_created_at: arguments
+                        .get("preserveCreatedAt")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                };
+                match crate::graph_duplicate_service::duplicate_graph_from_folder(
+                    state.app.clone(),
+                    std::path::PathBuf::from(text("folder").unwrap_or_default()),
+                    text("newGraphId").unwrap_or_default(),
+                    text("title"),
+                    options,
+                )
+                .await
+                {
+                    Ok(result) => mcp_success(id, tool_result(result)),
+                    Err(error) => mcp_error_with_data(
+                        id,
+                        if error.reason == "failed" { -32000 } else { -32602 },
+                        format!("duplicate_graph_from_folder: {}", error.message),
+                        Some(json!({ "reason": error.reason })),
+                    ),
+                }
+            }
             Some("create_graph") if !caller.holds("graphs.write") => {
                 mcp_error(id, -32003, "create_graph needs the graphs.write scope")
             }
@@ -672,7 +728,7 @@ async fn control_mcp(
                 id,
                 -32601,
                 format!(
-                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info and backup_graph",
+                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info, backup_graph and duplicate_graph_from_folder",
                     other.unwrap_or("(none)")
                 ),
             ),
