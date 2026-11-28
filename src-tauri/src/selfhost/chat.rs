@@ -226,6 +226,10 @@ pub(crate) fn set_enabled(
     // owner gave it (and no more).
     let granted = crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?;
     let path = write_service_autostart(profile_dir, service_id, enabled)?;
+    if enabled {
+        // Enabling is the owner's answer to a service that stopped for them.
+        crate::local_service_host::clear_service_needs_owner(profile_dir, service_id);
+    }
     let mut out = format!(
         "{service_id} is {} for this profile: gardend {} it when it starts ({}).\n",
         if enabled { "enabled" } else { "disabled" },
@@ -251,6 +255,83 @@ pub(crate) fn set_enabled(
         }
     }
     out.push_str(&apply_enabled_now(profile_dir, service_id, enabled));
+    Ok(out)
+}
+
+/// `gardend service status <id>`: what the supervisor says of one service,
+/// from the gardend serving this profile (its status route), else from the
+/// profile's files. A service that stopped for the owner says why.
+pub(crate) fn service_status(profile_dir: &Path, service_id: &str) -> Result<String, String> {
+    if !is_service_id(service_id) {
+        return Err(format!(
+            "{service_id:?} is not a service id (lowercase letters, digits and dashes)"
+        ));
+    }
+    require_profile(profile_dir)?;
+    let Some(running) = serving_now(profile_dir) else {
+        let mut out = format!("{service_id}: no gardend serves this profile now.\n");
+        if let Some(reason) =
+            crate::local_service_host::read_service_needs_owner(profile_dir, service_id)
+        {
+            out.push_str(&format!(
+                "  needs the owner: {reason}\n  `gardend service enable {service_id}` starts it again.\n"
+            ));
+        }
+        if let Ok(Some(enabled)) =
+            crate::local_service_host::read_service_autostart(profile_dir, service_id)
+        {
+            out.push_str(&format!(
+                "  {} at boot for this profile.\n",
+                if enabled { "enabled" } else { "disabled" }
+            ));
+        }
+        return Ok(out);
+    };
+    let base = format!("http://127.0.0.1:{}", running.port);
+    let token = running.token.clone();
+    let path = format!("/api/services/{service_id}/status");
+    let body = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(async move {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|error| error.to_string())?
+                .get(format!("{base}{path}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|error| error.to_string())?
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|error| error.to_string())
+        })?;
+    let text = |key: &str| body.get(key).and_then(serde_json::Value::as_str);
+    let state = text("state").unwrap_or("unknown");
+    let mut out = format!(
+        "{service_id}: {state}{} (gardend pid {})\n",
+        body.get("pid")
+            .and_then(serde_json::Value::as_u64)
+            .map(|pid| format!(", pid {pid}"))
+            .unwrap_or_default(),
+        running.pid
+    );
+    if state == "needs_owner" {
+        out.push_str(&format!(
+            "  needs the owner: {}\n  `gardend service enable {service_id}` starts it again.\n",
+            text("reason").unwrap_or("(no reason given)")
+        ));
+    } else if let Some(reason) = text("reason").or_else(|| text("lastError")) {
+        out.push_str(&format!("  {reason}\n"));
+    }
+    if let Some(enabled) = body.get("enabled").and_then(serde_json::Value::as_bool) {
+        out.push_str(&format!(
+            "  {} at boot for this profile.\n",
+            if enabled { "enabled" } else { "disabled" }
+        ));
+    }
     Ok(out)
 }
 

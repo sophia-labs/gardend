@@ -50,6 +50,11 @@ pub enum Command {
     ServiceInstall(ServiceArgs),
     ServiceUninstall,
     ServiceStatus,
+    /// `gardend service status <id>`: one supervised service.
+    ServiceStatusOf {
+        service: String,
+        profile_dir: Option<String>,
+    },
     /// `gardend chat key set`: the model key from standard input.
     ChatKeySet {
         profile_dir: Option<String>,
@@ -274,6 +279,7 @@ const SERVICE_HELP: &str = "\
 gardend service install [--profile <dir>] [--port <n>] [--print]
 gardend service uninstall
 gardend service status
+gardend service status <id> [--profile <dir>]
 gardend service env set <NAME> [--service <id>] [--profile <dir>]
 gardend service env unset <NAME> [--service <id>] [--profile <dir>]
 gardend service env list [--service <id>] [--profile <dir>]
@@ -326,6 +332,12 @@ you consent here; the manifest alone never gives it:
 
 enable without --grant, and disable, withdraw that consent
 (<profile>/services/<id>.grant.json).
+
+status <id>: what the supervisor says of one service. A service that needs
+the owner exits with code 78 after writing one line `needs-owner: <reason>`
+(stdout or stderr); gardend does not restart it, nor start it at boot, and
+status shows the reason (<profile>/services/<id>.needs-owner) until enable,
+or a start, starts it again.
 ";
 
 const CHAT_HELP: &str = "\
@@ -852,6 +864,21 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
                 profile_dir: profile_dir_flag(&parsed, SERVICE_HELP)?,
             }))
         }
+        "status" if rest.first().is_some_and(|word| !word.starts_with('-')) => {
+            let parsed = split(rest, &["--profile", "--profile-dir"], &[], SERVICE_HELP)?;
+            if parsed.help {
+                return help;
+            }
+            let [service] = parsed.positionals.as_slice() else {
+                return Err(format!(
+                    "service status takes at most one service id\n\n{SERVICE_HELP}"
+                ));
+            };
+            Ok(Some(Command::ServiceStatusOf {
+                service: service.clone(),
+                profile_dir: profile_dir_flag(&parsed, SERVICE_HELP)?,
+            }))
+        }
         "uninstall" | "status" => {
             let parsed = split(rest, &[], &[], SERVICE_HELP)?;
             if parsed.help {
@@ -1112,6 +1139,12 @@ pub fn run(command: Command) -> i32 {
         Command::ServiceStatus => {
             service::status(env).map(|(text, running)| (text, if running { 0 } else { 3 }))
         }
+        Command::ServiceStatusOf {
+            service,
+            profile_dir,
+        } => resolve_profile_dir(profile_dir.as_deref(), os, env)
+            .and_then(|dir| chat::service_status(&dir, &service))
+            .map(|text| (text, 0)),
         Command::ChatKeySet { profile_dir } => resolve_profile_dir(profile_dir.as_deref(), os, env)
             .and_then(|dir| {
                 chat::read_value_from_stdin(

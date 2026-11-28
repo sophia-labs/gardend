@@ -276,6 +276,58 @@ struct ServiceRuntime {
     /// `service.json` is not met), in words for the person: set instead of
     /// starting it, cleared by the next start that gets through.
     unavailable: Option<String>,
+    /// The service exited saying it needs the owner (exit code
+    /// [`NEEDS_OWNER_EXIT_CODE`]): its one-line reason. It is not restarted,
+    /// and not started at boot, until the owner starts or enables it again.
+    needs_owner: Option<String>,
+}
+
+/// The exit code with which a supervised service says "I need the owner, do
+/// not restart me" (`EX_CONFIG` of sysexits: a configuration the service
+/// cannot fix itself). Its reason is the last line it wrote, to stdout or
+/// stderr, that starts with [`NEEDS_OWNER_PREFIX`].
+pub(crate) const NEEDS_OWNER_EXIT_CODE: i32 = 78;
+pub(crate) const NEEDS_OWNER_PREFIX: &str = "needs-owner:";
+
+/// `<profile>/services/<id>.needs-owner`: the reason a service stopped for
+/// the owner, kept across gardend restarts; removed by a start or an enable.
+pub(crate) fn service_needs_owner_file(profile_dir: &Path, service_id: &str) -> PathBuf {
+    profile_dir
+        .join("services")
+        .join(format!("{service_id}.needs-owner"))
+}
+
+pub(crate) fn read_service_needs_owner(profile_dir: &Path, service_id: &str) -> Option<String> {
+    std::fs::read_to_string(service_needs_owner_file(profile_dir, service_id))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn clear_service_needs_owner(profile_dir: &Path, service_id: &str) {
+    let _ = std::fs::remove_file(service_needs_owner_file(profile_dir, service_id));
+}
+
+/// The reason a service gave for needing the owner: the last
+/// `needs-owner:` line it wrote, its text after the prefix, trimmed and
+/// bounded; else a reason that says where to look.
+fn needs_owner_reason<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> String {
+    const MAX_CHARS: usize = 300;
+    lines
+        .rev()
+        .find_map(|line| line.trim().strip_prefix(NEEDS_OWNER_PREFIX))
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| {
+            if reason.chars().count() > MAX_CHARS {
+                format!("{}…", reason.chars().take(MAX_CHARS).collect::<String>())
+            } else {
+                reason.to_string()
+            }
+        })
+        .unwrap_or_else(|| {
+            format!("it exited with {NEEDS_OWNER_EXIT_CODE} (needs the owner) without saying why; see its log")
+        })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -317,6 +369,9 @@ pub(crate) enum LocalServiceState {
     /// Not started: the computer lacks what its `service.json` requires
     /// (`requires.node`). Starting it again checks again.
     Unavailable,
+    /// It stopped saying it needs the owner (exit code 78, with a reason).
+    /// Not restarted until the owner starts or enables it again.
+    NeedsOwner,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -916,6 +971,12 @@ impl LocalServiceHost {
         let mut services = self.services.lock().expect("local service registry lock");
         let runtime = services.entry(service_id.to_string()).or_default();
         self.reap(service_id, runtime, &timing);
+        if runtime.child.is_none() && runtime.needs_owner.is_none() {
+            // Said before this gardend started.
+            runtime.needs_owner = profile_dir(app)
+                .ok()
+                .and_then(|profile| read_service_needs_owner(&profile, service_id));
+        }
         let mut status = runtime.status(service_id, configured || runtime.manifest.is_some());
         status.enabled = enabled;
         status
@@ -968,6 +1029,9 @@ impl LocalServiceHost {
         let mut services = self.services.lock().expect("local service registry lock");
         let runtime = services.entry(service_id.to_string()).or_default();
         if runtime.child.is_none() {
+            // A start is the owner's answer to a service that needed them.
+            runtime.needs_owner = None;
+            clear_service_needs_owner(&profile, service_id);
             runtime.app = Some(app.clone());
             runtime.wanted = true;
             runtime.restarts = 0;
@@ -1164,6 +1228,43 @@ impl LocalServiceHost {
         self.forget_process(service_id, runtime);
         let ran_for = runtime.launched.take().map(|at| at.elapsed());
         match status {
+            Ok(status) if status.code() == Some(NEEDS_OWNER_EXIT_CODE) => {
+                // The child is gone; its last lines may still be in the pipe
+                // on their way to the log readers.
+                let reason = {
+                    let deadline = Instant::now() + Duration::from_millis(500);
+                    loop {
+                        let found = {
+                            let logs = runtime.logs.lock().expect("local service log lock");
+                            logs.iter()
+                                .any(|line| line.line.trim().starts_with(NEEDS_OWNER_PREFIX))
+                        };
+                        if found || Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    let logs = runtime.logs.lock().expect("local service log lock");
+                    needs_owner_reason(logs.iter().map(|line| line.line.as_str()))
+                };
+                runtime.wanted = false;
+                runtime.restarts = 0;
+                runtime.restart_at = None;
+                runtime.last_error = None;
+                if let Some(profile) = runtime.app.as_ref().and_then(|app| profile_dir(app).ok()) {
+                    let path = service_needs_owner_file(&profile, service_id);
+                    if let Err(error) = crate::storage_file_ops::write_secret_bytes(
+                        &path,
+                        format!("{reason}\n").as_bytes(),
+                    ) {
+                        log::warn!(
+                            "local service {service_id}: record that it needs the owner: {error}"
+                        );
+                    }
+                }
+                log::warn!("local service {service_id}: stopped, needs the owner: {reason}");
+                runtime.needs_owner = Some(reason);
+            }
             Ok(status) if status.success() => {
                 // A clean exit (someone stopped it on purpose) is not a crash.
                 runtime.wanted = false;
@@ -1455,6 +1556,15 @@ pub(crate) fn autostart_local_services(
                 continue;
             }
         };
+        if let Some(reason) = profile
+            .as_deref()
+            .and_then(|profile| read_service_needs_owner(profile, &service_id))
+        {
+            lines.push(format!(
+                "{service_id}: not started: it needs the owner: {reason} (`gardend service enable {service_id}` starts it again)"
+            ));
+            continue;
+        }
         if !service_autostarts(&service_id, manifest.autostart, profile.as_deref()) {
             lines.push(format!(
                 "{service_id}: configured, not started (off at boot; `gardend service enable {service_id}` turns it on, POST /api/services/{service_id}/start starts it now)"
@@ -1644,6 +1754,8 @@ impl ServiceRuntime {
             LocalServiceState::Running
         } else if self.wanted && self.restart_at.is_some() {
             LocalServiceState::Restarting
+        } else if self.needs_owner.is_some() {
+            LocalServiceState::NeedsOwner
         } else if !configured {
             LocalServiceState::Unconfigured
         } else if self.unavailable.is_some() {
@@ -1670,9 +1782,11 @@ impl ServiceRuntime {
             restarts: self.restarts,
             health: None,
             last_error: self.last_error.clone(),
-            reason: (state == LocalServiceState::Unavailable)
-                .then(|| self.unavailable.clone())
-                .flatten(),
+            reason: match state {
+                LocalServiceState::Unavailable => self.unavailable.clone(),
+                LocalServiceState::NeedsOwner => self.needs_owner.clone(),
+                _ => None,
+            },
             enabled: None,
         }
     }
@@ -3031,6 +3145,33 @@ mod tests {
         assert_eq!(
             service_env_file(Path::new("/p"), CHOREOGRAPH_SERVICE_ID),
             PathBuf::from("/p/services/choreograph.env")
+        );
+    }
+
+    #[test]
+    fn a_service_that_needs_the_owner_says_why_in_its_last_needs_owner_line() {
+        let lines = [
+            "starting",
+            "needs-owner: an older reason",
+            "  needs-owner:   set MATRIX_SERVER_NAME with gardend service env set  ",
+            "bye",
+        ];
+        assert_eq!(
+            needs_owner_reason(lines.iter().copied()),
+            "set MATRIX_SERVER_NAME with gardend service env set"
+        );
+        assert!(
+            needs_owner_reason(["just a log line"].iter().copied()).contains("without saying why")
+        );
+        assert!(
+            needs_owner_reason(["needs-owner:   "].iter().copied()).contains("without saying why")
+        );
+        let long = format!("needs-owner: {}", "x".repeat(400));
+        assert_eq!(
+            needs_owner_reason([long.as_str()].iter().copied())
+                .chars()
+                .count(),
+            301
         );
     }
 
