@@ -36,6 +36,9 @@ pub(crate) struct LoopbackClientTokenSummary {
     pub(crate) expires_at: String,
     pub(crate) revoked_at: Option<String>,
     pub(crate) active: bool,
+    /// The graphs this token may reach; absent: every graph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) graphs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +55,10 @@ pub(crate) struct LoopbackClientTokenRecord {
     pub(crate) expires_at: String,
     #[serde(default)]
     pub(crate) revoked_at: Option<String>,
+    /// The graphs this token may reach; absent (every token minted before
+    /// graph lists existed): every graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) graphs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

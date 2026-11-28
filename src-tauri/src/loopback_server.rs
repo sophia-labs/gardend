@@ -169,6 +169,9 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
 struct ManifestRecord<'a> {
     #[serde(flatten)]
     manifest: &'a LoopbackManifest,
+    /// Random per engine start: a client tells a restarted engine from the
+    /// one it attached to, even on the same pid and port.
+    instance_id: &'static str,
     engine_version: &'static str,
     /// `GARDEN_GIT_COMMIT` at build time, when the build sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,6 +183,7 @@ impl<'a> ManifestRecord<'a> {
     fn of(manifest: &'a LoopbackManifest) -> Self {
         Self {
             manifest,
+            instance_id: instance_id(),
             engine_version: env!("CARGO_PKG_VERSION"),
             engine_commit: option_env!("GARDEN_GIT_COMMIT")
                 .map(str::trim)
@@ -187,6 +191,12 @@ impl<'a> ManifestRecord<'a> {
             storage_format: crate::storage_format::STORAGE_FORMAT,
         }
     }
+}
+
+/// This engine start's id (`instanceId` in `loopback.json`).
+pub(crate) fn instance_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| Uuid::new_v4().to_string())
 }
 
 /// A clean stop: remove `<profile>/loopback.json` if it still names this

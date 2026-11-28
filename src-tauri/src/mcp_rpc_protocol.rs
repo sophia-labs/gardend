@@ -26,6 +26,11 @@ impl McpRpcResponse {
     pub(crate) fn is_error(&self) -> bool {
         self.error.is_some()
     }
+
+    /// The result, to narrow it (a limited token's `list_graphs`).
+    pub(crate) fn result_mut(&mut self) -> Option<&mut serde_json::Value> {
+        self.result.as_mut()
+    }
 }
 
 #[derive(Debug, Serialize)]

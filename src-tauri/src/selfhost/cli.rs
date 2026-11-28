@@ -107,7 +107,7 @@ gardend: the Sophia engine. Run your own Sophia with it.
   gardend url [--profile <dir>] [--port <n>]
       Print that link again (it carries the profile's key).
   gardend token create --label <name> [--grant read-only|authoring|member|rdf-admin|session-all]
-                       [--expires-days <n>] [--profile <dir>] [--json]
+                       [--graph <id>]... [--expires <duration>] [--profile <dir>] [--json]
   gardend token list [--profile <dir>] [--json]
   gardend token revoke <id> [--profile <dir>]
       Scoped, expiring tokens for other people, devices and agents
@@ -237,7 +237,8 @@ one serves the profile, else the port it would use and the profile's key.
 ";
 
 const TOKEN_HELP: &str = "\
-gardend token create --label <name> [--grant <grant>] [--expires-days <n>]
+gardend token create --label <name> [--grant <grant>] [--graph <id>]...
+                     [--expires <90s|10m|12h|30d> | --expires-days <n>]
                      [--profile <dir>] [--json]
 gardend token list [--profile <dir>] [--json]
 gardend token revoke <id> [--profile <dir>]
@@ -255,7 +256,11 @@ works too); `--profile <grant>` still names a grant, deprecated. Grants (--grant
   session-all  every scope, like the master key
 On /mcp every grant may call the tools whose own scopes it holds, and
 tools/list shows a read-only, authoring or rdf-admin token only those.
---expires-days: 1 to 365 (default 30). `revoke` takes the id or the first
+--graph (repeatable, or a comma list) limits the token to those graphs: any
+other is 403, and list_graphs and /me/capabilities show only them. Without it
+the token reaches every graph its grant does. --expires takes a duration,
+--expires-days days: 1 second to 365 days (default 30 days); an expired token
+is 401 with \"expired\" in the body. `revoke` takes the id or the first
 characters `list` shows. A running gardend needs no restart: it reads the
 token store on every request.
 ";
@@ -552,6 +557,34 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
     match action {
         "-h" | "--help" | "help" => help,
         "create" => {
+            // `--graph` repeats (or takes a comma list): taken out before the
+            // single-valued flags are split.
+            let mut graphs = Vec::new();
+            let mut others = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                let value = match word.split_once('=') {
+                    Some(("--graph", value)) => Some(value.to_string()),
+                    _ if word == "--graph" => Some(
+                        words
+                            .next()
+                            .cloned()
+                            .ok_or_else(|| format!("--graph needs a value\n\n{TOKEN_HELP}"))?,
+                    ),
+                    _ => None,
+                };
+                match value {
+                    Some(value) => graphs.extend(
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|graph| !graph.is_empty())
+                            .map(str::to_string),
+                    ),
+                    None => others.push(word.clone()),
+                }
+            }
+            let rest = others.as_slice();
             let parsed = split(
                 rest,
                 &[
@@ -559,6 +592,7 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
                     "--profile",
                     "--grant",
                     "--expires-days",
+                    "--expires",
                     "--profile-dir",
                 ],
                 &["--json"],
@@ -598,10 +632,22 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
                     })
                 })
                 .transpose()?;
+            let expires_seconds = parsed
+                .value("--expires")
+                .map(|value| super::tokens::parse_duration_seconds(&value))
+                .transpose()
+                .map_err(|error| format!("{error}\n\n{TOKEN_HELP}"))?;
+            if expires_seconds.is_some() && expires_days.is_some() {
+                return Err(format!(
+                    "give --expires or --expires-days, not both\n\n{TOKEN_HELP}"
+                ));
+            }
             Ok(Some(Command::TokenCreate(TokenCreateArgs {
                 label,
                 grant,
                 expires_days,
+                expires_seconds,
+                graphs,
                 profile_dir,
                 json: parsed.switches.contains("--json"),
             })))
@@ -1212,6 +1258,8 @@ mod tests {
                 label: "lucy-phone".to_string(),
                 grant: "authoring".to_string(),
                 expires_days: Some(365),
+                expires_seconds: None,
+                graphs: Vec::new(),
                 profile_dir: Some("/data/sophia".to_string()),
                 json: true,
             }))

@@ -17,7 +17,9 @@
 //! before; under a prefix it is a profile-wide route and refused.
 
 use crate::{
-    loopback_http::{authorized_loopback_caller, loopback_error, LoopbackPrincipal},
+    loopback_http::{
+        authorized_loopback_caller, loopback_error, LoopbackCaller, LoopbackPrincipal,
+    },
     loopback_state::LoopbackState,
     mcp_rpc_protocol::{mcp_error, mcp_success, McpRpcRequest},
 };
@@ -54,6 +56,11 @@ pub(super) fn door_router() -> Router<Arc<LoopbackState>> {
         .route("/activate", post(activate))
         .route("/control/mcp", post(control_mcp))
         .route("/me/capabilities", get(me_capabilities))
+        .route("/me/api-keys", get(list_api_keys).post(mint_api_key))
+        .route(
+            "/me/api-keys/{key_id}",
+            axum::routing::delete(revoke_api_key),
+        )
 }
 
 fn not_found() -> Response {
@@ -100,7 +107,10 @@ fn split_prefix(path: &str) -> Option<(String, String, String)> {
 /// The request's credential as a loopback route would see it: the header
 /// bearer, else a WebSocket's `bearer.<token>` subprotocol moved into an
 /// `Authorization` header (the socket routes accept it there too).
-fn authenticate(headers: &HeaderMap, state: &LoopbackState) -> Result<(), Response> {
+pub(crate) fn authenticate(
+    headers: &HeaderMap,
+    state: &LoopbackState,
+) -> Result<LoopbackCaller, Response> {
     if crate::loopback_http::bearer_token(headers).is_none() {
         let offered = headers
             .get("sec-websocket-protocol")
@@ -115,11 +125,22 @@ fn authenticate(headers: &HeaderMap, state: &LoopbackState) -> Result<(), Respon
             let mut with_bearer = headers.clone();
             if let Ok(value) = axum::http::HeaderValue::from_str(&format!("Bearer {token}")) {
                 with_bearer.insert(axum::http::header::AUTHORIZATION, value);
-                return authorized_loopback_caller(&with_bearer, state, &[]).map(|_| ());
+                return authorized_loopback_caller(&with_bearer, state, &[]);
             }
         }
     }
-    authorized_loopback_caller(headers, state, &[]).map(|_| ())
+    authorized_loopback_caller(headers, state, &[])
+}
+
+/// The 403 for a token limited to some graphs that names another.
+pub(crate) fn beyond_token_graphs(graphs: &[String], what: &str) -> Response {
+    loopback_error(
+        StatusCode::FORBIDDEN,
+        &format!(
+            "this token is limited to the graphs {}; {what}",
+            graphs.join(", ")
+        ),
+    )
 }
 
 /// Outside the router (it must run before route matching): authenticate,
@@ -133,14 +154,20 @@ pub(crate) async fn door_prefix(
     if !enabled || !request.uri().path().starts_with("/o/") {
         return next.run(request).await;
     }
-    if let Err(response) = authenticate(request.headers(), &state) {
-        return response;
-    }
+    let caller = match authenticate(request.headers(), &state) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
     let Some((owner, graph, rest)) = split_prefix(request.uri().path()) else {
         return not_found();
     };
     if owner != LOCAL_OWNER {
         return not_found();
+    }
+    if let Some(graphs) = caller.graphs.as_deref() {
+        if !caller.reaches_graph(&graph) {
+            return beyond_token_graphs(graphs, &format!("it may not reach \"{graph}\""));
+        }
     }
     match local_graph_ids(&state) {
         Ok(graphs) if graphs.iter().any(|(id, _)| *id == graph) => {}
@@ -159,24 +186,68 @@ pub(crate) async fn door_prefix(
     next.run(request).await
 }
 
-/// Inside the router (after matching): a prefixed REST request reaches only
-/// its graph (`CellGraphBoundary::authorize_door_rest`).
+/// Inside the router (after matching), on a local gardend: a prefixed REST
+/// request reaches only its graph (`CellGraphBoundary::authorize_door_rest`),
+/// and a token limited to some graphs (`gardend token create --graph`)
+/// reaches only those, on a prefixed or a bare route alike.
 pub(crate) async fn door_bound_rest(
     State(state): State<Arc<LoopbackState>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(DoorGraph(graph)) = request.extensions().get::<DoorGraph>().cloned() else {
-        return next.run(request).await;
-    };
     let Some(matched) = request.extensions().get::<MatchedPath>().cloned() else {
         return next.run(request).await;
     };
-    if matched.as_str() == "/activate" {
-        return next.run(request).await;
+    let matched = matched.as_str();
+    if let Some(DoorGraph(graph)) = request.extensions().get::<DoorGraph>().cloned() {
+        if let Err(response) = door_rest(&state, &graph, &request, matched) {
+            return response;
+        }
     }
-    if matched.as_str() == "/control/mcp" || matched.as_str() == "/me/capabilities" {
-        return not_found();
+    // Only a credential that resolves can carry a graph list; anything else
+    // is the handler's to refuse, as before.
+    let limited = authenticate(request.headers(), &state)
+        .ok()
+        .and_then(|caller| caller.graphs);
+    if let Some(graphs) = limited {
+        if let Err(response) = token_graphs_rest(&state, &graphs, &request, matched) {
+            return response;
+        }
+    }
+    next.run(request).await
+}
+
+/// The routes that answer for a caller's own reach rather than one graph:
+/// MCP and the control plane bind or filter by the token's graphs themselves.
+const SELF_LIMITING_ROUTES: [&str; 5] = [
+    "/mcp",
+    "/control/mcp",
+    "/me/capabilities",
+    "/me/api-keys",
+    "/me/api-keys/{key_id}",
+];
+
+fn is_service_route(matched: &str) -> bool {
+    matches!(
+        matched,
+        "/services/{service_id}" | "/services/{service_id}/{*path}"
+    )
+}
+
+fn door_rest(
+    state: &LoopbackState,
+    graph: &str,
+    request: &Request,
+    matched: &str,
+) -> Result<(), Response> {
+    if matched == "/activate" {
+        return Ok(());
+    }
+    if matches!(
+        matched,
+        "/control/mcp" | "/me/capabilities" | "/me/api-keys" | "/me/api-keys/{key_id}"
+    ) {
+        return Err(not_found());
     }
     // A local service under a bound address: profile-wide in a cell (and
     // still refused there), but on a local gardend the proxy binds a
@@ -184,35 +255,75 @@ pub(crate) async fn door_bound_rest(
     // (`loopback_service_routes::graph_scoped_path`), so the door lets it
     // through when that graph is the address's, with the bare route's own
     // scopes checked by its handler.
-    if matches!(
-        matched.as_str(),
-        "/services/{service_id}" | "/services/{service_id}/{*path}"
-    ) {
+    if is_service_route(matched) {
         return match service_path_graph(request.uri().path()) {
-            Some(inner) if inner == graph => next.run(request).await,
-            Some(_) => loopback_error(
+            Some(inner) if inner == graph => Ok(()),
+            Some(_) => Err(loopback_error(
                 StatusCode::FORBIDDEN,
                 &format!(
                     "this address is bound to the graph \"{graph}\"; the service path names another graph"
                 ),
-            ),
-            None => loopback_error(
+            )),
+            None => Err(loopback_error(
                 StatusCode::FORBIDDEN,
                 &format!(
                     "under an address bound to the graph \"{graph}\" the service path must name it: /services/{{service}}/g/{graph}/..."
                 ),
-            ),
+            )),
         };
     }
-    match state.cell_graph.authorize_door_rest(
-        &graph,
-        request.method(),
-        matched.as_str(),
-        request.uri().path(),
-    ) {
-        Ok(()) => next.run(request).await,
-        Err(error) => error.http_response(),
+    state
+        .cell_graph
+        .authorize_door_rest(graph, request.method(), matched, request.uri().path())
+        .map_err(|error| error.http_response())
+}
+
+/// A limited token on any route: the graph the route names must be one of
+/// its graphs, through the same policy the door uses for one graph.
+fn token_graphs_rest(
+    state: &LoopbackState,
+    graphs: &[String],
+    request: &Request,
+    matched: &str,
+) -> Result<(), Response> {
+    if SELF_LIMITING_ROUTES.contains(&matched) || matched == "/activate" || matched == "/health" {
+        return Ok(());
     }
+    let path = request.uri().path();
+    if is_service_route(matched) {
+        return match service_path_graph(path) {
+            Some(graph) if graphs.contains(&graph) => Ok(()),
+            Some(graph) => Err(beyond_token_graphs(
+                graphs,
+                &format!("it may not reach \"{graph}\""),
+            )),
+            None => Err(beyond_token_graphs(
+                graphs,
+                "a service path must name one of them: /services/{service}/g/{graph}/...",
+            )),
+        };
+    }
+    let named = crate::cell_graph_boundary::path_parameter(matched, path, "{graph_id}");
+    if let Some(graph) = named {
+        if !graphs.iter().any(|allowed| allowed == graph) {
+            return Err(beyond_token_graphs(
+                graphs,
+                &format!("it may not reach \"{graph}\""),
+            ));
+        }
+    }
+    let bound = named
+        .map(str::to_string)
+        .unwrap_or_else(|| graphs[0].clone());
+    state
+        .cell_graph
+        .authorize_door_rest(&bound, request.method(), matched, path)
+        .map_err(|_| {
+            beyond_token_graphs(
+                graphs,
+                &format!("{} {matched} reaches beyond them", request.method()),
+            )
+        })
 }
 
 /// The graph a service path names: `/services/{id}/g/{graph}[/...]`.
@@ -267,8 +378,76 @@ async fn activate(
     }
 }
 
-/// The hosted control plane's `list_graphs`, for this profile: one row per
-/// graph, all owned by [`LOCAL_OWNER`], all active.
+/// A local caller's role on a graph, in the hosted words.
+fn caller_role(caller: &LoopbackCaller) -> &'static str {
+    if matches!(caller.principal, LoopbackPrincipal::Owner) || caller.holds("graphs.write") {
+        "owner"
+    } else if caller.holds("documents.write.crdt") {
+        "editor"
+    } else {
+        "viewer"
+    }
+}
+
+/// One control-plane row: the hosted `list_graphs` shape, plus the graph's
+/// bound address on this engine.
+fn control_row(caller: &LoopbackCaller, graph_id: &str, title: &str) -> Value {
+    json!({
+        "owner": LOCAL_OWNER,
+        "ownerPrincipal": LOCAL_OWNER,
+        "graphId": graph_id,
+        "title": title,
+        "role": caller_role(caller),
+        "lifecycleState": "active",
+        "address": format!("/o/{LOCAL_OWNER}/g/{graph_id}"),
+    })
+}
+
+fn tool_result(value: Value) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": value.to_string() }],
+        "structuredContent": value,
+        "isError": false,
+    })
+}
+
+fn control_tools() -> Value {
+    json!({ "tools": [
+        {
+            "name": "list_graphs",
+            "description": "List the graphs on this Sophia that this credential reaches (all owned by user:owner, all active).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+        },
+        {
+            "name": "create_graph",
+            "description": "Create a graph on this Sophia (needs graphs.write). Answers its row, with its bound address.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "graphId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                },
+                "required": ["title"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "graph_info",
+            "description": "One graph: owner, this credential's role, state and bound address.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "graphId": { "type": "string" } },
+                "required": ["graphId"],
+                "additionalProperties": false,
+            },
+        },
+    ] })
+}
+
+/// The hosted control plane, for this profile: `list_graphs`, `create_graph`
+/// and `graph_info`, in the hosted shapes (`structuredContent` rows with
+/// `owner`, `graphId`, `lifecycleState`, and the bound `address`). No delete.
 async fn control_mcp(
     State(state): State<Arc<LoopbackState>>,
     headers: HeaderMap,
@@ -284,6 +463,11 @@ async fn control_mcp(
         return loopback_error(StatusCode::FORBIDDEN, "the control plane is the owner's");
     }
     let id = request.id.clone();
+    let arguments = request
+        .params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let response = match request.method.as_str() {
         "initialize" => mcp_success(
             id,
@@ -293,50 +477,70 @@ async fn control_mcp(
                 "serverInfo": { "name": "sophia-local-control", "version": env!("CARGO_PKG_VERSION") },
             }),
         ),
-        "tools/list" => mcp_success(
-            id,
-            json!({ "tools": [{
-                "name": "list_graphs",
-                "description": "List the graphs on this Sophia (all owned by user:owner, all active).",
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            }] }),
-        ),
+        "tools/list" => mcp_success(id, control_tools()),
         "tools/call" => match request.params.get("name").and_then(Value::as_str) {
-            Some("list_graphs") if !caller.holds("graphs.read") => {
-                mcp_error(id, -32003, "list_graphs needs the graphs.read scope")
+            Some("list_graphs" | "graph_info") if !caller.holds("graphs.read") => {
+                mcp_error(id, -32003, "this needs the graphs.read scope")
             }
             Some("list_graphs") => match local_graph_ids(&state) {
                 Ok(graphs) => {
                     let rows: Vec<Value> = graphs
                         .into_iter()
-                        .map(|(graph_id, title)| {
-                            json!({
-                                "owner": LOCAL_OWNER,
-                                "ownerPrincipal": LOCAL_OWNER,
-                                "graphId": graph_id,
-                                "title": title,
-                                "role": "owner",
-                                "lifecycleState": "active",
-                            })
-                        })
+                        .filter(|(graph_id, _)| caller.reaches_graph(graph_id))
+                        .map(|(graph_id, title)| control_row(&caller, &graph_id, &title))
                         .collect();
-                    let rows = Value::Array(rows);
-                    mcp_success(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": rows.to_string() }],
-                            "structuredContent": rows,
-                            "isError": false,
-                        }),
-                    )
+                    mcp_success(id, tool_result(Value::Array(rows)))
                 }
                 Err(error) => mcp_error(id, -32000, error),
             },
+            Some("graph_info") => {
+                let graph_id = arguments
+                    .get("graphId")
+                    .or_else(|| arguments.get("graph_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match local_graph_ids(&state) {
+                    Ok(graphs) => match graphs
+                        .iter()
+                        .find(|(id, _)| id == graph_id && caller.reaches_graph(id))
+                    {
+                        Some((graph_id, title)) => {
+                            mcp_success(id, tool_result(control_row(&caller, graph_id, title)))
+                        }
+                        None => mcp_error(id, -32004, format!("no graph {graph_id:?} here")),
+                    },
+                    Err(error) => mcp_error(id, -32000, error),
+                }
+            }
+            Some("create_graph") if !caller.holds("graphs.write") => {
+                mcp_error(id, -32003, "create_graph needs the graphs.write scope")
+            }
+            Some("create_graph") if caller.graphs.is_some() => mcp_error(
+                id,
+                -32003,
+                "a token limited to some graphs cannot create graphs",
+            ),
+            Some("create_graph") => {
+                match serde_json::from_value::<crate::graph_service::CreateGraphInput>(arguments) {
+                    Err(error) => mcp_error(id, -32602, format!("create_graph arguments: {error}")),
+                    Ok(input) => {
+                        match crate::graph_service::create_graph_service_async(&state.app, input)
+                            .await
+                        {
+                            Ok(graph) => mcp_success(
+                                id,
+                                tool_result(control_row(&caller, &graph.graph_id, &graph.title)),
+                            ),
+                            Err(error) => mcp_error(id, -32000, error.message()),
+                        }
+                    }
+                }
+            }
             other => mcp_error(
                 id,
                 -32601,
                 format!(
-                    "unknown control tool {}: a local Sophia has list_graphs only",
+                    "unknown control tool {}: a local Sophia has list_graphs, create_graph and graph_info",
                     other.unwrap_or("(none)")
                 ),
             ),
@@ -347,15 +551,25 @@ async fn control_mcp(
 }
 
 async fn me_capabilities(State(state): State<Arc<LoopbackState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = authorized_loopback_caller(&headers, &state, &[]) {
-        return response;
-    }
+    let caller = match authorized_loopback_caller(&headers, &state, &[]) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let graphs: Vec<String> = local_graph_ids(&state)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(graph_id, _)| graph_id)
+        .filter(|graph_id| caller.reaches_graph(graph_id))
+        .collect();
     (
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
         Json(json!({
             "schema": "sophia.me.capabilities.v1",
             "subject": LOCAL_OWNER,
             "capabilities": { "phanesControl": false },
+            "role": caller_role(&caller),
+            "graphs": graphs,
+            "graphsLimited": caller.graphs.is_some(),
             "engine": {
                 "kind": "local",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -367,6 +581,168 @@ async fn me_capabilities(State(state): State<Arc<LoopbackState>>, headers: Heade
         })),
     )
         .into_response()
+}
+
+/// `/me/api-keys`: the profile's client tokens (the store `gardend token`
+/// uses), for the owner key or a token holding the token scopes.
+fn api_keys_caller(
+    headers: &HeaderMap,
+    state: &LoopbackState,
+    scope: &str,
+) -> Result<LoopbackCaller, Response> {
+    let caller = authorized_loopback_caller(headers, state, &[])?;
+    if matches!(caller.principal, LoopbackPrincipal::Owner)
+        || (matches!(caller.principal, LoopbackPrincipal::ClientToken { .. })
+            && caller.holds("loopback.tokens.write")
+            && caller.holds(scope))
+    {
+        Ok(caller)
+    } else {
+        Err(loopback_error(
+            StatusCode::FORBIDDEN,
+            &format!(
+                "api keys are the owner's: this needs the owner key, or a token holding loopback.tokens.write and {scope}"
+            ),
+        ))
+    }
+}
+
+fn token_store_dir(state: &LoopbackState) -> Result<std::path::PathBuf, Response> {
+    crate::profile_paths::profile_dir(&state.app)
+        .map_err(|error| loopback_error(StatusCode::INTERNAL_SERVER_ERROR, &error))
+}
+
+fn api_key_row(summary: &crate::loopback_client_token_types::LoopbackClientTokenSummary) -> Value {
+    json!({
+        "id": summary.token_id,
+        "label": summary.label,
+        "grant": summary.grant_profile_id,
+        "graphs": summary.graphs,
+        "expiresAt": summary.expires_at,
+        "createdAt": summary.created_at,
+        "revokedAt": summary.revoked_at,
+        "active": summary.active,
+    })
+}
+
+async fn list_api_keys(State(state): State<Arc<LoopbackState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = api_keys_caller(&headers, &state, "loopback.tokens.read") {
+        return response;
+    }
+    let dir = match token_store_dir(&state) {
+        Ok(dir) => dir,
+        Err(response) => return response,
+    };
+    match crate::loopback_client_token_service::list_client_tokens_in(&dir) {
+        Ok(tokens) => Json(json!({ "keys": tokens.iter().map(api_key_row).collect::<Vec<_>>() }))
+            .into_response(),
+        Err(error) => loopback_error(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MintApiKey {
+    label: Option<String>,
+    grant: Option<String>,
+    graphs: Option<Vec<String>>,
+    /// A duration: `90s`, `10m`, `12h`, `30d`.
+    expires: Option<String>,
+}
+
+async fn mint_api_key(
+    State(state): State<Arc<LoopbackState>>,
+    headers: HeaderMap,
+    Json(body): Json<MintApiKey>,
+) -> Response {
+    let caller = match api_keys_caller(&headers, &state, "loopback.tokens.write") {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let grant = body.grant.unwrap_or_else(|| "read-only".to_string());
+    // A key never reaches further than the credential that mints it.
+    let scopes = crate::loopback_token_grants::grant_profile_scopes(&grant);
+    if scopes.is_empty() {
+        return loopback_error(StatusCode::BAD_REQUEST, &format!("unknown grant {grant:?}"));
+    }
+    if let Some(missing) = scopes.iter().find(|scope| !caller.holds(scope)) {
+        return loopback_error(
+            StatusCode::FORBIDDEN,
+            &format!("the grant {grant} holds {missing}, which this credential does not"),
+        );
+    }
+    let graphs = match (&caller.graphs, body.graphs) {
+        (None, graphs) => graphs,
+        (Some(own), None) => Some(own.clone()),
+        (Some(own), Some(asked)) => {
+            if let Some(beyond) = asked.iter().find(|graph| !own.contains(graph)) {
+                return beyond_token_graphs(
+                    own,
+                    &format!("a key for \"{beyond}\" would reach beyond them"),
+                );
+            }
+            Some(asked)
+        }
+    };
+    let expires_in_seconds = match body
+        .expires
+        .as_deref()
+        .map(crate::selfhost::parse_duration_seconds)
+        .transpose()
+    {
+        Ok(seconds) => seconds,
+        Err(error) => return loopback_error(StatusCode::BAD_REQUEST, &error),
+    };
+    let dir = match token_store_dir(&state) {
+        Ok(dir) => dir,
+        Err(response) => return response,
+    };
+    match crate::loopback_client_token_service::create_limited_client_token_in(
+        &dir,
+        crate::loopback_client_token_types::CreateLoopbackClientTokenInput {
+            label: body.label,
+            grant_profile_id: Some(grant),
+            scopes: None,
+            expires_in_days: None,
+        },
+        crate::loopback_client_token_service::TokenLimits {
+            graphs,
+            expires_in_seconds,
+        },
+        "me-api-keys",
+    ) {
+        Ok(created) => {
+            let mut row = api_key_row(&created.record);
+            row["secret"] = json!(created.token);
+            (StatusCode::CREATED, Json(row)).into_response()
+        }
+        Err(error) => loopback_error(StatusCode::BAD_REQUEST, &error),
+    }
+}
+
+async fn revoke_api_key(
+    State(state): State<Arc<LoopbackState>>,
+    headers: HeaderMap,
+    axum::extract::Path(key_id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(response) = api_keys_caller(&headers, &state, "loopback.tokens.delete") {
+        return response;
+    }
+    let dir = match token_store_dir(&state) {
+        Ok(dir) => dir,
+        Err(response) => return response,
+    };
+    match crate::loopback_client_token_service::revoke_client_token_in(
+        &dir,
+        crate::loopback_client_token_types::RevokeLoopbackClientTokenInput { token_id: key_id },
+        "me-api-keys",
+    ) {
+        Ok(summary) => Json(api_key_row(&summary)).into_response(),
+        Err(error) if error.contains("not found") => {
+            loopback_error(StatusCode::NOT_FOUND, "no such api key")
+        }
+        Err(error) => loopback_error(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    }
 }
 
 #[cfg(test)]

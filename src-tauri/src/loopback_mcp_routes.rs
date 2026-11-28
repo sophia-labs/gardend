@@ -66,6 +66,9 @@ struct McpCaller {
     /// (`delegated_scopes`): the entry scopes open the door, each tool still
     /// checks its own, and `tools/list` shows only the tools it can call.
     narrow: bool,
+    /// The graphs a limited client token reaches (`gardend token create
+    /// --graph`); `None`: every graph.
+    graphs: Option<Vec<String>>,
 }
 
 /// The scopes that open `/mcp` (`loopback_service_routes::delegated_scopes`).
@@ -127,6 +130,7 @@ fn mcp_caller(
                 public: public_delegation,
                 public_delegation,
                 narrow: false,
+                graphs: None,
             });
         }
     }
@@ -150,6 +154,7 @@ fn mcp_caller(
     }
     Ok(McpCaller {
         narrow,
+        graphs: caller.graphs.clone(),
         actor: (!state.cell_graph.is_enabled()).then(|| RequestActor {
             user_id: caller.principal.user_id(),
             via: None,
@@ -210,6 +215,57 @@ pub(super) async fn loopback_mcp(
             }
         }
     }
+    // A token limited to some graphs: every call binds to one of them (the
+    // address's, the one it names, or its only one); `list_graphs` answers
+    // only them.
+    let mut narrow_list_graphs = None;
+    if let (Some(graphs), "tools/call") = (caller.graphs.clone(), request.method.as_str()) {
+        let tool = request
+            .params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if tool == "list_graphs" {
+            narrow_list_graphs = Some(graphs);
+        } else {
+            let named = door
+                .as_ref()
+                .map(|Extension(crate::loopback_door::DoorGraph(graph))| graph.clone())
+                .or_else(|| named_graph(&request.params));
+            let bound = match named {
+                Some(graph) => graph,
+                None if graphs.len() == 1 => graphs[0].clone(),
+                None => {
+                    return Json(mcp_error(
+                        request.id,
+                        -32004,
+                        format!(
+                            "this token is limited to the graphs {}; name one with graphId",
+                            graphs.join(", ")
+                        ),
+                    ))
+                    .into_response()
+                }
+            };
+            if !graphs.contains(&bound) {
+                return Json(mcp_error(
+                    request.id,
+                    -32004,
+                    format!(
+                        "this token is limited to the graphs {}; it may not reach \"{bound}\"",
+                        graphs.join(", ")
+                    ),
+                ))
+                .into_response();
+            }
+            if let Err(error) =
+                bind_call_for(&state, &bound, &mut request.params, BindSubject::Token)
+            {
+                return Json(mcp_error(request.id, error.0, error.1)).into_response();
+            }
+        }
+    }
     let role = lease
         .map(|Extension(lease)| lease.role)
         .unwrap_or(crate::cell_graph_boundary::CellRole::Owner);
@@ -256,6 +312,10 @@ pub(super) async fn loopback_mcp(
         }
         _ => handled.await,
     };
+    let mut response = response;
+    if let (Some(graphs), Some(result)) = (narrow_list_graphs, response.result_mut()) {
+        keep_listed_graphs(result, &graphs);
+    }
     if let Some((tool, delegation, actor)) = audit {
         audit_delegated_write(&state, &tool, &delegation, &actor, &response);
     }
@@ -473,6 +533,49 @@ async fn handle_mcp_request(
             -32601,
             format!("unknown MCP method {}", request.method),
         ),
+    }
+}
+
+/// The graph a `tools/call` names (`graphId` or `graph_id`).
+fn named_graph(params: &Value) -> Option<String> {
+    let arguments = params.get("arguments")?;
+    ["graphId", "graph_id"]
+        .iter()
+        .find_map(|key| arguments.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|graph| !graph.is_empty())
+        .map(str::to_string)
+}
+
+/// Narrow a `list_graphs` result to `graphs`, in its structured content and
+/// its text.
+fn keep_listed_graphs(result: &mut Value, graphs: &[String]) {
+    let keep = |listing: &mut Value| {
+        if let Some(rows) = listing.get_mut("graphs").and_then(Value::as_array_mut) {
+            rows.retain(|row| {
+                row.get("graph_id")
+                    .or_else(|| row.get("graphId"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| graphs.iter().any(|graph| graph == id))
+            });
+            let count = rows.len();
+            listing["count"] = serde_json::json!(count);
+        }
+    };
+    if let Some(structured) = result.get_mut("structuredContent") {
+        keep(structured);
+    }
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        for item in items {
+            let parsed = item
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if let Some(mut listing) = parsed {
+                keep(&mut listing);
+                item["text"] = serde_json::json!(listing.to_string());
+            }
+        }
     }
 }
 
