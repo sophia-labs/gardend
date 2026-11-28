@@ -662,17 +662,36 @@ async fn invoke_operation_upstream(
         }
     };
     if response.pointer("/receipt/status").and_then(Value::as_str) == Some("failed") {
-        return operation_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            response
+        // The receipt says only that a node failed; the run's own result
+        // (`result`: the workflow's output, or the last step's) and `note`
+        // say why. Passed on, bounded, as `error.cause`.
+        let mut body = json!({ "error": {
+            "code": response
                 .pointer("/receipt/error/code")
                 .and_then(Value::as_str)
                 .unwrap_or("execution_error"),
-            response
+            "message": response
                 .pointer("/receipt/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("workflow execution failed"),
-        );
+        } });
+        if let Some(cause) = failure_cause(&response) {
+            body["error"]["cause"] = cause;
+        }
+        if let Some(run_id) = response.get("runId").and_then(Value::as_str) {
+            body["error"]["runId"] = json!(run_id);
+        }
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap_or_else(|_| {
+                operation_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "execution_error",
+                    "workflow execution failed",
+                )
+            });
     }
     let Some(result) = response.get("result") else {
         return operation_error(
@@ -710,6 +729,49 @@ async fn invoke_operation_upstream(
             "build operation response",
         )
     })
+}
+
+/// What a failed run says about why, bounded: its `result` and `note`, and
+/// each step's state. A string longer than the bound is cut, marked.
+fn failure_cause(response: &Value) -> Option<Value> {
+    const MAX_CHARS: usize = 2000;
+    fn bounded(value: &Value) -> Value {
+        match value {
+            Value::String(text) if text.chars().count() > MAX_CHARS => Value::String(format!(
+                "{}… (cut)",
+                text.chars().take(MAX_CHARS).collect::<String>()
+            )),
+            Value::String(_) | Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+            other => {
+                let text = other.to_string();
+                if text.chars().count() > MAX_CHARS {
+                    Value::String(format!(
+                        "{}… (cut)",
+                        text.chars().take(MAX_CHARS).collect::<String>()
+                    ))
+                } else {
+                    other.clone()
+                }
+            }
+        }
+    }
+    let mut cause = serde_json::Map::new();
+    for key in ["result", "note"] {
+        if let Some(value) = response.get(key).filter(|value| !value.is_null()) {
+            cause.insert(key.to_string(), bounded(value));
+        }
+    }
+    if let Some(agents) = response.get("agents").and_then(Value::as_array) {
+        let steps: Vec<Value> = agents
+            .iter()
+            .take(20)
+            .map(|agent| json!({ "label": agent.get("label"), "state": agent.get("state") }))
+            .collect();
+        if !steps.is_empty() {
+            cause.insert("steps".to_string(), Value::Array(steps));
+        }
+    }
+    (!cause.is_empty()).then_some(Value::Object(cause))
 }
 
 fn operation_error(status: StatusCode, code: &str, message: &str) -> Response {
