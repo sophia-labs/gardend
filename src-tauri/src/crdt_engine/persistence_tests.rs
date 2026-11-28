@@ -4685,3 +4685,65 @@ fn delete_blocks_honours_expected_revision() {
         });
     });
 }
+
+#[test]
+fn insert_onto_an_id_the_document_holds_says_so_or_refuses() {
+    with_profile("garden-insert-existing-id", || {
+        crate::app_runtime::async_runtime::block_on(async {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let graph_id = "insert-existing";
+            let document_id = "insert-existing-doc";
+            create_test_graph(&app, graph_id);
+            document_write(
+                &app,
+                &xml_write(
+                    graph_id,
+                    document_id,
+                    "seed",
+                    "<paragraph data-block-id=\"block-have\">held text</paragraph>",
+                    Some("xml"),
+                ),
+            )
+            .await
+            .expect("seed");
+            let insert = |id: &str, text: &str| CrdtOperation {
+                operation_id: id.to_string(),
+                kind: "block.insert".to_string(),
+                graph_id: graph_id.to_string(),
+                document_id: Some(document_id.to_string()),
+                payload: json!({
+                    "content": format!("<paragraph data-block-id=\"block-have\">{text}</paragraph>"),
+                    "format": "xml"
+                }),
+                enqueue_timestamp: "1".to_string(),
+                trace_context: Default::default(),
+            };
+            // The same block again under another operation id: already applied, with a receipt.
+            let same = super::block_ops::apply_with_lease(&app, &insert("same", "held text"), None)
+                .await
+                .expect("same text counts as applied");
+            assert_eq!(same["blocks_inserted"], json!(0));
+            assert!(
+                same["warnings"].to_string().contains("block-have"),
+                "{same}"
+            );
+            // Other text under that id: refused, naming the id; nothing changes.
+            let other =
+                super::block_ops::apply_with_lease(&app, &insert("other", "new text"), None)
+                    .await
+                    .expect_err("other text under a held id is refused");
+            assert!(other.message().contains("block-have"), "{other}");
+            let stored = crate::document_service::read_document(
+                app.clone(),
+                graph_id.to_string(),
+                document_id.to_string(),
+            )
+            .expect("read document");
+            let stored = serde_json::to_string(&stored).unwrap();
+            assert!(
+                stored.contains("held text") && !stored.contains("new text"),
+                "{stored}"
+            );
+        });
+    });
+}

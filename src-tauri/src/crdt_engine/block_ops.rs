@@ -823,6 +823,24 @@ pub(crate) fn xml_text_content<T: ReadTxn>(txn: &T, text: &XmlTextRef) -> String
 /// N blocks costs one fragment walk, not N. Extraction is bounded at the
 /// source: text leaves are read chunk by chunk and reading stops once the head
 /// is full, so a single giant paragraph leaf is never rendered whole.
+/// A TipTap JSON block's text, in document order (what
+/// [`BoundedElementChars`] reads from the stored element).
+fn json_block_text(node: &Value) -> String {
+    fn walk(node: &Value, out: &mut String) {
+        if let Some(text) = node.get("text").and_then(Value::as_str) {
+            out.push_str(text);
+        }
+        if let Some(children) = node.get("content").and_then(Value::as_array) {
+            for child in children {
+                walk(child, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(node, &mut out);
+    out
+}
+
 pub(crate) fn block_preview_from_element<T: ReadTxn>(
     txn: &T,
     element: &XmlElementRef,
@@ -1590,20 +1608,38 @@ async fn block_insert(
             let insert_at = resolve_insert_index(located, position_before, index_hint, block_count);
 
             // Structural pre-check: a payload block whose data-block-id is
-            // already in the fragment counts as already applied (guards
-            // "different operationId, same payload blockId").
+            // already in the fragment, with the same text, counts as already
+            // applied (guards "different operationId, same payload blockId"),
+            // and says so in a receipt. The same id holding other text is
+            // refused, naming the id: inserting it under a fresh id would
+            // duplicate the text on every such retry, and dropping it would
+            // lose the caller's text without a word.
+            let mut warnings = contract_warnings.clone();
             let mut existing_block_ids: Vec<String> = Vec::new();
             let mut new_blocks: Vec<Value> = Vec::new();
             // Some(id) = existing decision, None = new block (payload order).
             let mut decisions: Vec<Option<String>> = Vec::new();
             for block in &blocks {
                 match read_block_id_from_json(block) {
-                    Some(candidate)
-                        if find_block_in_fragment(txn, &fragment, &candidate).is_some() =>
-                    {
-                        decisions.push(Some(candidate.clone()));
-                        existing_block_ids.push(candidate);
-                    }
+                    Some(candidate) => match find_block_in_fragment(txn, &fragment, &candidate) {
+                        Some((element, _)) => {
+                            let held: String = BoundedElementChars::new(txn, &element).collect();
+                            if held != json_block_text(block) {
+                                return Err(format!(
+                                    "block.insert: block id {candidate} is already in this document with other text; nothing was inserted. Insert the block without an id (or with a new one), or change that block with update_blocks"
+                                ));
+                            }
+                            warnings.push(format!(
+                                "block-contract existing id: block {candidate} is already in this document with this text; it counts as inserted already and was not added again"
+                            ));
+                            decisions.push(Some(candidate.clone()));
+                            existing_block_ids.push(candidate);
+                        }
+                        None => {
+                            decisions.push(None);
+                            new_blocks.push(block.clone());
+                        }
+                    },
                     _ => {
                         decisions.push(None);
                         new_blocks.push(block.clone());
@@ -1638,7 +1674,7 @@ async fn block_insert(
                 "blocks_existing": existing_block_ids.len(),
                 "existing_block_ids": existing_block_ids,
                 "block_count": fragment.len(txn),
-                "warnings": contract_warnings,
+                "warnings": warnings,
             });
             write_ledger_entry(
                 txn,
