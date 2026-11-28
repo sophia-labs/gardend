@@ -503,7 +503,7 @@ fn tool_result(value: Value) -> Value {
 }
 
 fn control_tools() -> Value {
-    json!({ "tools": [
+    let mut tools = json!({ "tools": [
         {
             "name": "list_graphs",
             "description": "List the graphs on this Sophia that this credential reaches (all owned by user:owner, all active).",
@@ -561,7 +561,11 @@ fn control_tools() -> Value {
                 "additionalProperties": false,
             },
         },
-    ] })
+    ] });
+    if let Some(Value::Array(list)) = tools.get_mut("tools") {
+        list.extend(crate::loopback_service_settings::tool_schemas());
+    }
+    tools
 }
 
 /// The hosted control plane, for this profile: `list_graphs`, `create_graph`
@@ -700,6 +704,28 @@ async fn control_mcp(
                     ),
                 }
             }
+            Some(name)
+                if crate::loopback_service_settings::TOOL_NAMES.contains(&name)
+                    && !matches!(caller.principal, LoopbackPrincipal::Owner) =>
+            {
+                mcp_error_with_data(
+                    id,
+                    -32003,
+                    format!("{name} is the owner's (the profile key)"),
+                    Some(json!({ "reason": "not_owner" })),
+                )
+            }
+            Some(name) if crate::loopback_service_settings::TOOL_NAMES.contains(&name) => {
+                match crate::loopback_service_settings::call(&state, name, &arguments) {
+                    Ok(result) => mcp_success(id, tool_result(result)),
+                    Err(error) => mcp_error_with_data(
+                        id,
+                        error.code,
+                        format!("{name}: {}", error.message),
+                        Some(json!({ "reason": error.reason })),
+                    ),
+                }
+            }
             Some("create_graph") if !caller.holds("graphs.write") => {
                 mcp_error(id, -32003, "create_graph needs the graphs.write scope")
             }
@@ -728,7 +754,7 @@ async fn control_mcp(
                 id,
                 -32601,
                 format!(
-                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info, backup_graph and duplicate_graph_from_folder",
+                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info, backup_graph, duplicate_graph_from_folder and the service_* settings tools",
                     other.unwrap_or("(none)")
                 ),
             ),

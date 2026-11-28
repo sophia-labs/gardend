@@ -933,6 +933,16 @@ impl LocalServiceHost {
         }
     }
 
+    /// The grant a service's manifest requests (`requestsGrant`), if any.
+    pub(crate) fn requested_grant(
+        &self,
+        app: &AppHandle,
+        service_id: &str,
+    ) -> Result<Option<String>, String> {
+        self.resolve_manifest(app, service_id)
+            .map(|manifest| manifest.requests_grant)
+    }
+
     pub(crate) fn configured(&self, service_id: &str, app: &AppHandle) -> bool {
         self.resolve_manifest(app, service_id).is_ok()
     }

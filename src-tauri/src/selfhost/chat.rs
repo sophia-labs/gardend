@@ -40,7 +40,7 @@ impl Scope {
         }
     }
 
-    fn path(&self, profile_dir: &Path) -> PathBuf {
+    pub(crate) fn path(&self, profile_dir: &Path) -> PathBuf {
         match self {
             Self::Shared => shared_service_env_file(profile_dir),
             Self::Service(id) => service_env_file(profile_dir, id),
@@ -88,7 +88,7 @@ pub(crate) fn read_value(mut input: impl BufRead) -> Result<String, String> {
     }
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     if !is_env_name(name) {
         return Err(format!(
             "{name:?} is not a variable name (letters, digits and _, not starting with a digit)"
@@ -102,12 +102,14 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn set_value(
+/// `env set`'s write, shared by the CLI and the control plane: the value
+/// saved for `name` in the scope's settings file. Answers the file.
+pub(crate) fn write_env_value(
     profile_dir: &Path,
     scope: &Scope,
     name: &str,
     value: &str,
-) -> Result<String, String> {
+) -> Result<PathBuf, String> {
     check_name(name)?;
     let value = value.trim();
     if value.is_empty() {
@@ -124,6 +126,16 @@ pub(crate) fn set_value(
     entries.retain(|(entry, _)| entry != name);
     entries.push((name.to_string(), value.to_string()));
     write_service_env_file(&path, &scope.reaches(), &entries)?;
+    Ok(path)
+}
+
+pub(crate) fn set_value(
+    profile_dir: &Path,
+    scope: &Scope,
+    name: &str,
+    value: &str,
+) -> Result<String, String> {
+    let path = write_env_value(profile_dir, scope, name, value)?;
     let mut out = format!(
         "Saved {name} for {} in {} (owner-only).\n",
         scope.reaches(),
@@ -133,7 +145,13 @@ pub(crate) fn set_value(
     Ok(out)
 }
 
-pub(crate) fn unset_value(profile_dir: &Path, scope: &Scope, name: &str) -> Result<String, String> {
+/// `env unset`'s write, shared by the CLI and the control plane: `name`
+/// removed from the scope's settings file. Answers whether it was there.
+pub(crate) fn remove_env_value(
+    profile_dir: &Path,
+    scope: &Scope,
+    name: &str,
+) -> Result<bool, String> {
     check_name(name)?;
     require_profile(profile_dir)?;
     let path = scope.path(profile_dir);
@@ -141,9 +159,25 @@ pub(crate) fn unset_value(profile_dir: &Path, scope: &Scope, name: &str) -> Resu
     let before = entries.len();
     entries.retain(|(entry, _)| entry != name);
     if entries.len() == before {
-        return Ok(format!("{name} was not set in {}.\n", path.display()));
+        return Ok(false);
     }
     write_service_env_file(&path, &scope.reaches(), &entries)?;
+    Ok(true)
+}
+
+/// The names (never the values) set in one scope's settings file.
+pub(crate) fn env_names(profile_dir: &Path, scope: &Scope) -> Result<Vec<String>, String> {
+    Ok(read_service_env_file(&scope.path(profile_dir))?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
+pub(crate) fn unset_value(profile_dir: &Path, scope: &Scope, name: &str) -> Result<String, String> {
+    let path = scope.path(profile_dir);
+    if !remove_env_value(profile_dir, scope, name)? {
+        return Ok(format!("{name} was not set in {}.\n", path.display()));
+    }
     let mut out = format!("Removed {name} from {}.\n", path.display());
     out.push_str(&restart_running_services(profile_dir, scope));
     Ok(out)
@@ -210,6 +244,59 @@ pub(crate) fn clear_key(profile_dir: &Path) -> Result<String, String> {
 /// when it boots, for this profile (`<profile>/services/<id>.autostart`, over
 /// the service's `autostart`). When a gardend serves the profile, the service
 /// starts or stops now, through its API.
+/// What `enable|disable` wrote.
+pub(crate) struct EnabledWrite {
+    pub(crate) autostart_path: PathBuf,
+    /// A consent was recorded or an earlier one withdrawn: a running service
+    /// restarts so its token matches.
+    pub(crate) grant_changed: bool,
+}
+
+/// `enable|disable`'s writes, shared by the CLI and the control plane: the
+/// consent first (recorded with `grant`, else withdrawn), so a service
+/// started after already holds what the owner gave it and no more; then the
+/// profile's autostart choice; and an enable clears a service's
+/// needs-the-owner mark.
+pub(crate) fn write_enabled(
+    profile_dir: &Path,
+    service_id: &str,
+    enabled: bool,
+    grant: Option<&crate::local_service_host::ServiceGrant>,
+) -> Result<EnabledWrite, String> {
+    if !is_service_id(service_id) {
+        return Err(format!(
+            "{service_id:?} is not a service id (lowercase letters, digits and dashes)"
+        ));
+    }
+    require_profile(profile_dir)?;
+    let granted = crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?;
+    let autostart_path = write_service_autostart(profile_dir, service_id, enabled)?;
+    if enabled {
+        // Enabling is the owner's answer to a service that stopped for them.
+        crate::local_service_host::clear_service_needs_owner(profile_dir, service_id);
+    }
+    Ok(EnabledWrite {
+        autostart_path,
+        grant_changed: grant.is_some() || granted.is_some(),
+    })
+}
+
+/// The consent alone, shared by the control plane: recorded with `grant`,
+/// else withdrawn. Answers whether anything changed.
+pub(crate) fn write_consent(
+    profile_dir: &Path,
+    service_id: &str,
+    grant: Option<&crate::local_service_host::ServiceGrant>,
+) -> Result<bool, String> {
+    if !is_service_id(service_id) {
+        return Err(format!(
+            "{service_id:?} is not a service id (lowercase letters, digits and dashes)"
+        ));
+    }
+    require_profile(profile_dir)?;
+    Ok(crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?.is_some())
+}
+
 pub(crate) fn set_enabled(
     profile_dir: &Path,
     service_id: &str,
@@ -221,15 +308,11 @@ pub(crate) fn set_enabled(
             "{service_id:?} is not a service id (lowercase letters, digits and dashes)"
         ));
     }
-    require_profile(profile_dir)?;
-    // Consent first, so a service started below already holds what the
-    // owner gave it (and no more).
-    let granted = crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?;
-    let path = write_service_autostart(profile_dir, service_id, enabled)?;
-    if enabled {
-        // Enabling is the owner's answer to a service that stopped for them.
-        crate::local_service_host::clear_service_needs_owner(profile_dir, service_id);
-    }
+    let EnabledWrite {
+        autostart_path: path,
+        grant_changed,
+    } = write_enabled(profile_dir, service_id, enabled, grant)?;
+    let granted = grant_changed.then_some(());
     let mut out = format!(
         "{service_id} is {} for this profile: gardend {} it when it starts ({}).\n",
         if enabled { "enabled" } else { "disabled" },

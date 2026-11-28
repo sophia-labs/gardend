@@ -7,7 +7,7 @@
 //! `GARDEN_LOOPBACK_TOKEN`, the client-token store) plus the default UI
 //! location (`ui/` next to the binary, served when `GARDEN_UI_DIR` is unset).
 
-mod chat;
+pub(crate) mod chat;
 mod cli;
 mod index;
 mod load;
