@@ -3076,6 +3076,34 @@ async fn apply_ydoc_update(
     Ok(json!({ "changed": changed }))
 }
 
+/// A create's document is live: validation refused the create if it was, so
+/// this create's own earlier attempt wrote it.
+fn created_already(graph_dir: &Path, document_id: &str) -> AppResult<bool> {
+    Ok(crate::document_paths::document_dir(graph_dir, document_id)
+        .map_err(AppError::validation)?
+        .join("document.json")
+        .is_file())
+}
+
+/// A recreate's document is live and no longer the incarnation it replaces.
+fn recreated_already(
+    graph_dir: &Path,
+    document_id: &str,
+    expected: Option<&str>,
+) -> AppResult<bool> {
+    let live = crate::document_paths::document_dir(graph_dir, document_id)
+        .map_err(AppError::validation)?
+        .join("document.json")
+        .is_file();
+    if !live {
+        return Ok(false);
+    }
+    let published =
+        crate::document_incarnation_store::read_document_incarnation_id(graph_dir, document_id)
+            .map_err(AppError::storage)?;
+    Ok(published.as_deref() != expected)
+}
+
 async fn apply_lifecycle_operation(
     app: &AppHandle,
     graph_id: &str,
@@ -3089,6 +3117,7 @@ async fn apply_lifecycle_operation(
         title,
         new_document_incarnation,
         initial_update_base64,
+        expected_document_incarnation,
         ..
     } = operation
     else {
@@ -3148,13 +3177,10 @@ async fn apply_lifecycle_operation(
         // (its effect is being repaired). Never write the empty document over
         // it again: that wiped every edit made since, on every re-send.
         DocumentLifecycleAction::Create
-            if crate::document_paths::document_dir(
+            if created_already(
                 &existing_graph_dir(app, graph_id).map_err(AppError::storage)?,
                 document_id,
-            )
-            .map_err(AppError::validation)?
-            .join("document.json")
-            .is_file() =>
+            )? =>
         {
             json!({ "skipped": "the document is already written; only its identity is published" })
         }
@@ -3174,6 +3200,19 @@ async fn apply_lifecycle_operation(
         )
         .await
         .map_err(AppError::internal)?,
+        // A recreate replaces the incarnation it names (`expected`). A live
+        // document under any other identity, or under none yet, is this
+        // recreate's own earlier write (its effect is being repaired): never
+        // delete and rewrite it again.
+        DocumentLifecycleAction::Recreate
+            if recreated_already(
+                &existing_graph_dir(app, graph_id).map_err(AppError::storage)?,
+                document_id,
+                expected_document_incarnation.as_deref(),
+            )? =>
+        {
+            json!({ "skipped": "the document is already recreated; only its identity is published" })
+        }
         DocumentLifecycleAction::Recreate => {
             let graph_dir = existing_graph_dir(app, graph_id).map_err(AppError::storage)?;
             if !crate::document_tombstone_store::document_is_tombstoned(&graph_dir, document_id)
@@ -7291,5 +7330,71 @@ mod tests {
             "no object <urn:x> in <urn:sink>".to_string(),
         ));
         assert_eq!(absent.code(), Some(app_error_codes::OBJECT_NOT_FOUND));
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_repair_tests {
+    use super::{created_already, recreated_already};
+    use std::fs;
+
+    fn graph(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "sophia-lifecycle-repair-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn live(graph_dir: &std::path::Path, document_id: &str, incarnation: Option<&str>) {
+        let dir = crate::document_paths::document_dir(graph_dir, document_id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("document.json"), b"{}").unwrap();
+        if let Some(incarnation) = incarnation {
+            fs::write(
+                dir.join(crate::document_incarnation_store::DOCUMENT_INCARNATION_FILE),
+                incarnation,
+            )
+            .unwrap();
+        }
+    }
+
+    /// The repair of a create whose effect failed after its write finds the
+    /// document it wrote and must not write the empty document over it.
+    #[test]
+    fn a_create_repair_finds_its_own_document() {
+        let graph_dir = graph("create");
+        assert!(
+            !created_already(&graph_dir, "d").unwrap(),
+            "first attempt writes"
+        );
+        live(&graph_dir, "d", None);
+        assert!(
+            created_already(&graph_dir, "d").unwrap(),
+            "a repair skips the write"
+        );
+        fs::remove_dir_all(graph_dir).unwrap();
+    }
+
+    /// A recreate replaces the incarnation it names; once the live document is
+    /// any other (or none yet), the repair must not delete and rewrite it.
+    #[test]
+    fn a_recreate_repair_finds_its_own_document() {
+        let graph_dir = graph("recreate");
+        let old = uuid::Uuid::new_v4().to_string();
+        let foreign = uuid::Uuid::new_v4().to_string();
+        // Tombstoned (no live document): the first attempt.
+        assert!(!recreated_already(&graph_dir, "d", Some(&old)).unwrap());
+        // Live under the incarnation it replaces: the first attempt (replace).
+        live(&graph_dir, "d", Some(&old));
+        assert!(!recreated_already(&graph_dir, "d", Some(&old)).unwrap());
+        // Live under another identity: its own earlier write.
+        live(&graph_dir, "d", Some(&foreign));
+        assert!(recreated_already(&graph_dir, "d", Some(&old)).unwrap());
+        // Live with no identity yet (written, not published): the same.
+        live(&graph_dir, "e", None);
+        assert!(recreated_already(&graph_dir, "e", Some(&old)).unwrap());
+        fs::remove_dir_all(graph_dir).unwrap();
     }
 }
