@@ -282,6 +282,27 @@ impl FolderDuplicateError {
     }
 }
 
+/// A message with its machine paths taken out: the folder's (`<folder>`),
+/// this home's (`<home>`, its private copies included), and any other
+/// absolute path (`<path>`).
+fn without_paths(message: &str, folder: &str, home: Option<&Path>) -> String {
+    let mut text = message.replace(folder, "<folder>");
+    if let Some(home) = home {
+        text = text.replace(&home.display().to_string(), "<home>");
+    }
+    let absolute =
+        regex::Regex::new(r#"(<folder>|<home>)?(?:file://)?/[^\s:"'(),]+"#).expect("path pattern");
+    absolute
+        .replace_all(&text, |caps: &regex::Captures| {
+            if caps.get(1).is_some() {
+                caps[0].to_string()
+            } else {
+                "<path>".to_string()
+            }
+        })
+        .into_owned()
+}
+
 /// The checks a folder passes before anything is copied: an absolute path to
 /// a folder holding a graph record and a store, outside this home's
 /// `graphs/`, and a new id not taken here. Answers the folder's graph record.
@@ -362,7 +383,16 @@ pub(crate) async fn duplicate_graph_from_folder(
     new_title: Option<String>,
     options: DuplicateOptions,
 ) -> Result<serde_json::Value, FolderDuplicateError> {
-    let failed = |message: String| FolderDuplicateError::new("failed", message);
+    let home = profile_dir(&app).ok();
+    let folder_text = folder.display().to_string();
+    // A failure says what went wrong, never where: no path of the folder, of
+    // its private copy, or of this home.
+    let failed = |message: String| {
+        FolderDuplicateError::new(
+            "failed",
+            without_paths(&message, &folder_text, home.as_deref()),
+        )
+    };
     let graphs_root = graphs_dir(&app).map_err(failed)?;
     let source_graph_id = check_duplicate_folder(&graphs_root, &folder, &new_graph_id)?.graph_id;
     let coordinator = app
@@ -430,6 +460,7 @@ pub(crate) async fn duplicate_graph_from_folder(
     .await
     .map_err(|error| failed(format!("duplicate from folder task failed: {error}")))?;
     let mut answer = result.map_err(failed)?;
+    drop(failed);
     answer["type"] = serde_json::json!("duplicate_graph_from_folder");
     Ok(answer)
 }
@@ -657,6 +688,14 @@ fn rematerialize_duplicate_graph_store(
     target_graph: &GraphRecord,
     source_rdf: SourceRdf<'_>,
 ) -> Result<usize, String> {
+    let source_store = match source_rdf {
+        SourceRdf::Live => crate::graph_paths::existing_graph_dir(&app, source_graph_id)
+            .and_then(|dir| open_graph_store(&dir))?,
+        SourceRdf::Folder(folder) => std::sync::Arc::new(
+            Store::open(folder.join("store.oxigraph"))
+                .map_err(|error| format!("open the folder's store: {error}"))?,
+        ),
+    };
     let source_dump = match source_rdf {
         SourceRdf::Live => {
             dump_rdf(
@@ -669,9 +708,7 @@ fn rematerialize_duplicate_graph_store(
             )?
             .data
         }
-        SourceRdf::Folder(folder) => {
-            let source_store = Store::open(folder.join("store.oxigraph"))
-                .map_err(|error| format!("open the folder's store: {error}"))?;
+        SourceRdf::Folder(_) => {
             let source_graph_iri = user_rdf_graph_iri(source_graph_id);
             crate::rdf_query_service::dump_rdf_from_store(
                 &source_store,
@@ -694,6 +731,8 @@ fn rematerialize_duplicate_graph_store(
         )?;
     }
 
+    carry_store_projections(&source_store, &store, source_graph_id, new_graph_id)?;
+    drop(source_store);
     delete_graph_rdf_subject(&store, source_graph_id)?;
     crate::rdf_record_materializer::reconcile_graph_record(&store, target_graph)?;
     if let Some(snapshot) = read_workspace_record(target_graph_dir, new_graph_id)?.snapshot {
@@ -705,6 +744,74 @@ fn rematerialize_duplicate_graph_store(
     store
         .len()
         .map_err(|error| format!("count duplicate graph quads: {error}"))
+}
+
+/// The projections the store holds and no file rebuilds (published
+/// Operations in `:projection:api`, memory, salience, song, agent sessions,
+/// ...): every named graph under the source graph's IRI but `:user:rdf`
+/// (carried above) and the ones rebuilt from the copied files
+/// (`:projection:graph`, `:projection:workspace`, `:projection:document:*`,
+/// `:projection:seed`), with every IRI of the source graph moved to the new
+/// one. Answers how many quads were carried.
+fn carry_store_projections(
+    source: &Store,
+    target: &Store,
+    source_graph_id: &str,
+    new_graph_id: &str,
+) -> Result<usize, String> {
+    use oxigraph::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term};
+    let from = graph_subject(source_graph_id);
+    let to = graph_subject(new_graph_id);
+    let moved = |iri: &str| -> Option<String> {
+        let rest = iri.strip_prefix(&from)?;
+        (rest.is_empty() || rest.starts_with(':') || rest.starts_with('#'))
+            .then(|| format!("{to}{rest}"))
+    };
+    let rebuilt = |rest: &str| {
+        matches!(
+            rest,
+            ":user:rdf" | ":projection:graph" | ":projection:workspace" | ":projection:seed"
+        ) || rest.starts_with(":projection:document:")
+    };
+    let node = |n: &NamedNode| -> NamedNode {
+        moved(n.as_str())
+            .and_then(|iri| NamedNode::new(iri).ok())
+            .unwrap_or_else(|| n.clone())
+    };
+    let mut carried = Vec::new();
+    for quad in source.iter() {
+        let quad = quad.map_err(|error| format!("read the source store: {error}"))?;
+        let GraphName::NamedNode(graph) = &quad.graph_name else {
+            continue;
+        };
+        let Some(rest) = graph.as_str().strip_prefix(&from) else {
+            continue;
+        };
+        if !rest.starts_with(":projection:") || rebuilt(rest) {
+            continue;
+        }
+        let subject = match &quad.subject {
+            NamedOrBlankNode::NamedNode(n) => NamedOrBlankNode::NamedNode(node(n)),
+            other => other.clone(),
+        };
+        let object = match &quad.object {
+            Term::NamedNode(n) => Term::NamedNode(node(n)),
+            other => other.clone(),
+        };
+        carried.push(Quad::new(
+            subject,
+            quad.predicate.clone(),
+            object,
+            GraphName::NamedNode(node(graph)),
+        ));
+    }
+    let count = carried.len();
+    for quad in carried {
+        target
+            .insert(&quad)
+            .map_err(|error| format!("carry the source's projections: {error}"))?;
+    }
+    Ok(count)
 }
 
 fn rewrite_duplicate_user_rdf(
@@ -767,6 +874,24 @@ fn duplicate_graph_title(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_duplicate_failure_names_no_path() {
+        let message = "copy /backups/notes/2026/notes/documents/a/document.json: No such file; \
+                       open /home/x/profile/.folder-duplicates/ab12/notes/store.oxigraph: busy; \
+                       read /srv/other/file.txt";
+        let text = without_paths(
+            message,
+            "/backups/notes/2026/notes",
+            Some(Path::new("/home/x/profile")),
+        );
+        assert_eq!(
+            text,
+            "copy <folder>/documents/a/document.json: No such file; \
+                       open <home>/.folder-duplicates/ab12/notes/store.oxigraph: busy; \
+                       read <path>"
+        );
+    }
 
     #[test]
     fn a_folder_duplicate_refuses_what_is_not_a_backup_beside_this_home() {
