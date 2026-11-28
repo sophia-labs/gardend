@@ -455,6 +455,30 @@ fn caller_role(caller: &LoopbackCaller) -> &'static str {
     }
 }
 
+/// What a caller holds, beside its role (which says only what it may do to
+/// documents): the grant profile its scopes are exactly (`grapevine`:
+/// RDF updates and Operations, no document writes; `member`; ...), `owner`
+/// for the profile's own key, else `custom`.
+fn caller_grant(caller: &LoopbackCaller) -> String {
+    if matches!(caller.principal, LoopbackPrincipal::Owner) {
+        return "owner".to_string();
+    }
+    let held: std::collections::BTreeSet<&str> = caller.scopes.iter().map(String::as_str).collect();
+    crate::loopback_token_grants::session_all_token_grant()
+        .grant_profiles
+        .into_iter()
+        .find(|profile| {
+            profile
+                .scopes
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                == held
+        })
+        .map(|profile| profile.id.to_string())
+        .unwrap_or_else(|| "custom".to_string())
+}
+
 /// One control-plane row: the hosted `list_graphs` shape, plus the graph's
 /// bound address on this engine.
 fn control_row(caller: &LoopbackCaller, graph_id: &str, title: &str) -> Value {
@@ -464,6 +488,7 @@ fn control_row(caller: &LoopbackCaller, graph_id: &str, title: &str) -> Value {
         "graphId": graph_id,
         "title": title,
         "role": caller_role(caller),
+        "grant": caller_grant(caller),
         "lifecycleState": "active",
         "address": format!("/o/{LOCAL_OWNER}/g/{graph_id}"),
     })
@@ -639,6 +664,7 @@ async fn me_capabilities(State(state): State<Arc<LoopbackState>>, headers: Heade
             "subject": LOCAL_OWNER,
             "capabilities": { "phanesControl": false },
             "role": caller_role(&caller),
+            "grant": caller_grant(&caller),
             "graphs": graphs,
             "graphsLimited": caller.graphs.is_some(),
             "engine": {

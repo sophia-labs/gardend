@@ -608,10 +608,10 @@ async fn invoke_operation_upstream(
         .header("Accept", "application/json")
         .header("X-Internal-Service", target.internal_secret)
         .header("X-User-ID", caller.principal.user_id())
-        .header(CALLER_ROLE_HEADER, graph_role(caller))
+        .header(CALLER_ROLE_HEADER, operation_role(caller))
         .header(GRAPH_ID_HEADER, graph_id)
         .header(GRAPH_OWNER_HEADER, GRAPH_OWNER)
-        .header(GRAPH_ROLE_HEADER, graph_role(caller))
+        .header(GRAPH_ROLE_HEADER, operation_role(caller))
         .json(envelope);
     if let Some(prefer) = headers.get("prefer") {
         request = request.header("prefer", prefer);
@@ -1042,6 +1042,22 @@ async fn proxy_service_path(
 /// (`x-sophia-graph-role`): an admin (the master key, `session-all`, a listed
 /// Access admin) is the owner; anyone who may write documents (a member) an
 /// editor; anyone else a viewer.
+/// The role Compute is told for a published Operation's invocation. As
+/// [`graph_role`], except that a caller holding `operations.invoke` (and no
+/// document writes) is admitted as an `editor`, never more: Compute uses the
+/// role only to admit a run (a viewer may start the workspace chat and
+/// nothing else), while what a run may do on the graph is the binding's
+/// (`minimumRole`, capabilities), and a binding is published only by the
+/// owner (`services.manage`, `emporium::ingest_routes`). So this lets such a
+/// caller start what the owner published, as published, and nothing it could
+/// not otherwise reach: it opens no other Compute route (no `services.proxy`).
+fn operation_role(caller: &LoopbackCaller) -> &'static str {
+    match graph_role(caller) {
+        "viewer" if caller.holds(OPERATIONS_INVOKE_SCOPE) => "editor",
+        role => role,
+    }
+}
+
 fn graph_role(caller: &LoopbackCaller) -> &'static str {
     if caller.holds(SERVICES_MANAGE_SCOPE) {
         "owner"
