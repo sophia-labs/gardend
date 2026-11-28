@@ -89,6 +89,37 @@ fn percent_decode(segment: &str) -> Option<String> {
 }
 
 /// `/o/{owner}/g/{graph}/{rest}` → (owner, graph, `/{rest}`).
+/// The bare route a bound address stands for when the bare one names its
+/// graph in the path rather than taking it from the prefix: a graph
+/// operation, `/operations/{id}/invoke` under `/o/{owner}/g/{graph}`, is the
+/// bare `/g/{graph}/operations/{id}/invoke`. (A hosted gateway forwards the
+/// prefix's rest to the cell as is, and a cell serves no such route: this is
+/// a local gardend's.)
+fn graph_route_under_door(path: &str, rest: String) -> String {
+    let is_invoke = rest
+        .strip_prefix("/operations/")
+        .and_then(|tail| tail.strip_suffix("/invoke"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'));
+    if !is_invoke {
+        return rest;
+    }
+    // The graph segment as it arrived (still encoded), so the bare route
+    // decodes it exactly as the prefix did.
+    let raw_graph = path
+        .strip_prefix("/o/")
+        .and_then(|tail| tail.split_once('/'))
+        .and_then(|(_, tail)| tail.strip_prefix("g/"))
+        .and_then(|tail| tail.split('/').next())
+        .unwrap_or_default();
+    format!("/g/{raw_graph}{rest}")
+}
+
+/// The one bare route that names its graph in its path but has no REST
+/// policy class (a cell does not serve it): a local graph operation. Under
+/// the door, and for a token limited to some graphs, it reaches only the
+/// graph its path names; its handler checks its own scopes.
+const GRAPH_OPERATION_ROUTE: &str = "/g/{graph_id}/operations/{operation_id}/invoke";
+
 fn split_prefix(path: &str) -> Option<(String, String, String)> {
     let rest = path.strip_prefix("/o/")?;
     let (owner, rest) = rest.split_once('/')?;
@@ -161,6 +192,7 @@ pub(crate) async fn door_prefix(
     let Some((owner, graph, rest)) = split_prefix(request.uri().path()) else {
         return not_found();
     };
+    let rest = graph_route_under_door(request.uri().path(), rest);
     if owner != LOCAL_OWNER {
         return not_found();
     }
@@ -272,6 +304,28 @@ fn door_rest(
             )),
         };
     }
+    if matched == GRAPH_OPERATION_ROUTE {
+        let named =
+            crate::cell_graph_boundary::path_parameter(matched, request.uri().path(), "{graph_id}");
+        return match named {
+            Some(named) if percent_decode(named).as_deref() == Some(graph) => Ok(()),
+            _ => Err(loopback_error(
+                StatusCode::FORBIDDEN,
+                &format!(
+                    "this address is bound to the graph \"{graph}\"; the operation names another graph"
+                ),
+            )),
+        };
+    }
+    // A route whose graph is in its body (SPARQL, RDF load/dump, search):
+    // `CellGraphJson` binds the body to this graph and refuses one naming
+    // another; the bare route's scopes are checked by its handler.
+    if state
+        .cell_graph
+        .is_body_graph_route(request.method(), matched)
+    {
+        return Ok(());
+    }
     state
         .cell_graph
         .authorize_door_rest(graph, request.method(), matched, request.uri().path())
@@ -303,6 +357,15 @@ fn token_graphs_rest(
             )),
         };
     }
+    // Under an address the door already held the graph to the token's
+    // graphs, and `CellGraphJson` binds a body route's graph to it.
+    if request.extensions().get::<DoorGraph>().is_some()
+        && state
+            .cell_graph
+            .is_body_graph_route(request.method(), matched)
+    {
+        return Ok(());
+    }
     let named = crate::cell_graph_boundary::path_parameter(matched, path, "{graph_id}");
     if let Some(graph) = named {
         if !graphs.iter().any(|allowed| allowed == graph) {
@@ -310,6 +373,9 @@ fn token_graphs_rest(
                 graphs,
                 &format!("it may not reach \"{graph}\""),
             ));
+        }
+        if matched == GRAPH_OPERATION_ROUTE {
+            return Ok(());
         }
     }
     let bound = named
@@ -825,5 +891,43 @@ mod tests {
         ));
         assert!(!check(Method::GET, "/graphs", "/graphs"), "profile-wide");
         assert!(!check(Method::GET, "/no/such/route", "/no/such/route"));
+        // Body routes are bound by `CellGraphJson`, not refused, under the door;
+        // the CRDT operation route keeps its refusal.
+        for route in ["/api/sparql/query", "/api/sparql/update", "/api/rdf/dump"] {
+            assert!(local.is_body_graph_route(&Method::POST, route), "{route}");
+        }
+        assert!(!local.is_body_graph_route(&Method::POST, "/api/crdt/operations"));
+        assert!(!local.is_body_graph_route(&Method::POST, "/mcp"));
+    }
+
+    #[test]
+    fn a_graph_operation_under_an_address_is_the_bare_route_for_its_graph() {
+        use super::graph_route_under_door;
+        let rest = |path: &str| {
+            let (_, _, rest) = split_prefix(path).unwrap();
+            graph_route_under_door(path, rest)
+        };
+        assert_eq!(
+            rest("/o/user:owner/g/grapevine/operations/grapevine.respond/invoke"),
+            "/g/grapevine/operations/grapevine.respond/invoke"
+        );
+        assert_eq!(
+            rest("/o/user%3Aowner/g/my%2Dgraph/operations/op/invoke"),
+            "/g/my%2Dgraph/operations/op/invoke"
+        );
+        // Anything else is left as it was.
+        assert_eq!(rest("/o/user:owner/g/notes/mcp"), "/mcp");
+        assert_eq!(
+            rest("/o/user:owner/g/notes/operations//invoke"),
+            "/operations//invoke"
+        );
+        assert_eq!(
+            rest("/o/user:owner/g/notes/operations/a/b/invoke"),
+            "/operations/a/b/invoke"
+        );
+        assert_eq!(
+            rest("/o/user:owner/g/notes/g/notes/operations/op/invoke"),
+            "/g/notes/operations/op/invoke"
+        );
     }
 }

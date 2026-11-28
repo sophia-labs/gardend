@@ -928,6 +928,16 @@ impl CellGraphBoundary {
     /// profile-wide route is refused: in a cell their graph is checked by the
     /// handlers against the owner graph, which a local gardend does not have,
     /// so under the door nothing would check it.
+    /// Whether a route takes its graph from the request body, through
+    /// [`CellGraphJson`] (every `restBodyGraph` route does), which binds the
+    /// body to an address's graph under the local door.
+    pub(crate) fn is_body_graph_route(&self, method: &Method, matched_path: &str) -> bool {
+        matches!(
+            self.rest_policy(method, matched_path),
+            Ok(RestPolicy::BodyGraph)
+        )
+    }
+
     pub(crate) fn authorize_door_rest(
         &self,
         graph_id: &str,
@@ -1002,7 +1012,33 @@ where
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
         let loopback_state = Arc::<LoopbackState>::from_ref(state);
+        // A local gardend's address bound to one graph (`/o/{owner}/g/{graph}`,
+        // `loopback_door`): the bound graph stands in for the body's, as a
+        // cell's owner graph does, and a body naming another is refused.
         if !loopback_state.cell_graph.is_enabled() {
+            if let Some(crate::loopback_door::DoorGraph(graph)) = request
+                .extensions()
+                .get::<crate::loopback_door::DoorGraph>()
+                .cloned()
+            {
+                let Json(mut value) = Json::<serde_json::Value>::from_request(request, state)
+                    .await
+                    .map_err(|rejection| rejection.into_response())?;
+                scope_graph_arguments(&graph, &mut value).map_err(|error| match error {
+                    CellGraphBoundaryError::GraphMismatch => loopback_error(
+                        StatusCode::FORBIDDEN,
+                        &format!(
+                            "this address is bound to the graph \"{graph}\"; the body names another graph"
+                        ),
+                    ),
+                    other => other.http_response(),
+                })?;
+                return serde_json::from_value(value)
+                    .map(CellGraphJson)
+                    .map_err(|error| {
+                        loopback_error(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string())
+                    });
+            }
             return Json::<T>::from_request(request, state)
                 .await
                 .map(|Json(value)| CellGraphJson(value))
