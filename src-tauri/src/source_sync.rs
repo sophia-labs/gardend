@@ -729,12 +729,21 @@ fn rdf_dataset_identity(store: &oxigraph::store::Store) -> AppResult<Value> {
 fn source_rdf_dump(
     store: &oxigraph::store::Store,
 ) -> AppResult<crate::rdf_query_service::RdfDumpResult> {
+    source_rdf_dump_within(store, crate::source_pull_budget::MAX_SOURCE_PULL_BYTES)
+}
+
+/// The RDF dump of a pull, bounded by what the walk left of the budget: the
+/// store's own files are not walked (`source_pull_budget::RDF_STORE_DIR`).
+fn source_rdf_dump_within(
+    store: &oxigraph::store::Store,
+    limit: u64,
+) -> AppResult<crate::rdf_query_service::RdfDumpResult> {
     crate::rdf_query_service::dump_rdf_from_store_limited(
         store,
         "nquads",
         None,
         None,
-        Some(crate::source_pull_budget::MAX_SOURCE_PULL_BYTES as usize),
+        Some(usize::try_from(limit).unwrap_or(usize::MAX)),
     )
     .map_err(|error| {
         if error.contains("source_bundle_too_large") {
@@ -5161,7 +5170,8 @@ pub(crate) async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> 
 
     // Native writers may have advanced files between the preparation lease
     // and this one. Recheck under the hot-write lease before collecting bodies.
-    crate::source_pull_budget::check_graph(&graph_dir)?;
+    let walked = crate::source_pull_budget::check_graph(&graph_dir)?;
+    let rdf_budget = crate::source_pull_budget::remaining_after(walked)?;
     let workspace =
         read_workspace_record(&graph_dir, &input.graph_id).map_err(AppError::storage)?;
     let workspace_bytes = BASE64_STANDARD
@@ -5419,7 +5429,7 @@ pub(crate) async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> 
     }
 
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
-    let projection = source_rdf_dump(&store)?;
+    let projection = source_rdf_dump_within(&store, rdf_budget)?;
     let projection_data = canonicalize_nquads(&projection.data);
     let projection_digest = sha256_bytes(projection_data.as_bytes());
     let current_value_stores = capture_value_store_files_inner(&graph_dir, true)?;
