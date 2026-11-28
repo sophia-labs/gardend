@@ -104,6 +104,16 @@ pub(crate) async fn ingest_handler(
         return loopback_error(StatusCode::BAD_REQUEST, &message);
     }
 
+    // Publishing an Operation (anything into `:projection:api`, the graph the
+    // operation invoke route executes from) is an admin's act on a local
+    // gardend, as running one is: `services.manage`. A cell's gateway
+    // decides that for hosted graphs.
+    if !request.dry_run && !state.cell_graph.is_enabled() && publishes_operations(&request) {
+        if let Err(response) = require_loopback_scope(&headers, &state, "services.manage") {
+            return response;
+        }
+    }
+
     // dry_run=true → the read-only spine: survey + workspace snapshot reads, then
     // the PURE planner. Return the full plan (graph/workflow/mode/shortId/
     // workflowDocId/steps/summary/warnings). No writes.
@@ -162,6 +172,20 @@ pub(crate) async fn ingest_handler(
         Ok(response) => response,
         Err(error) => loopback_app_error(error),
     }
+}
+
+/// Whether an ingest writes the API projection (`projection:api`).
+fn publishes_operations(request: &IngestRequest) -> bool {
+    let crate::emporium::schemas::IngestPayload::Generic { records } = &request.payload else {
+        return false;
+    };
+    let Some(contract) = crate::emporium::contract::get_vocabulary(&request.vocab) else {
+        return false;
+    };
+    let kinds: Vec<&str> = records.iter().map(|r| r.kind.as_str()).collect();
+    contract
+        .generic_projection_target(&kinds)
+        .is_ok_and(|target| target == "projection:api")
 }
 
 /// Map a survey error to a clean HTTP response. `existing_graph_dir` failure on
