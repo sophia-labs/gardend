@@ -524,8 +524,13 @@ async fn control_mcp(
         Err(response) => return response,
     };
     // The control plane lists the whole profile: never for a public visitor
-    // or a local service (whose tokens are bound to one graph).
-    if caller.is_public() || matches!(caller.principal, LoopbackPrincipal::LocalService { .. }) {
+    // or a local service, unless the service's token is limited to named
+    // graphs (a consented grant), when it sees only those, as any
+    // graph-limited token does.
+    if caller.is_public()
+        || (matches!(caller.principal, LoopbackPrincipal::LocalService { .. })
+            && caller.graphs.is_none())
+    {
         return loopback_error(StatusCode::FORBIDDEN, "the control plane is the owner's");
     }
     let id = request.id.clone();

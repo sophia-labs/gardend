@@ -156,6 +156,92 @@ pub(crate) struct Delegation {
 pub(crate) struct ServiceTokenOwner {
     pub(crate) service_id: String,
     pub(crate) agent_memory: bool,
+    /// The named grant the owner consented to for this service
+    /// (`gardend service enable <id> --grant <g> --graph <id>`), in place of
+    /// the member grant; none without that consent.
+    pub(crate) grant: Option<ServiceGrant>,
+}
+
+/// A named narrow grant a service's own token carries instead of the member
+/// grant, limited to the graphs the owner named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServiceGrant {
+    pub(crate) grant: String,
+    pub(crate) graphs: Vec<String>,
+}
+
+impl ServiceGrant {
+    pub(crate) fn scopes(&self) -> Vec<String> {
+        crate::loopback_token_grants::grant_profile_scopes(&self.grant)
+    }
+}
+
+/// `<profile>/services/<id>.grant.json`: the owner's consent to give the
+/// service a named grant on named graphs. Written only by
+/// `gardend service enable <id> --grant ...`; a manifest may request a grant
+/// (`requestsGrant`), never take one.
+pub(crate) fn service_grant_file(profile_dir: &Path, service_id: &str) -> PathBuf {
+    profile_dir
+        .join("services")
+        .join(format!("{service_id}.grant.json"))
+}
+
+pub(crate) fn read_service_grant(
+    profile_dir: &Path,
+    service_id: &str,
+) -> Result<Option<ServiceGrant>, String> {
+    let path = service_grant_file(profile_dir, service_id);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| format!("read {}: {error}", display_path(&path))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read {}: {error}", display_path(&path))),
+    }
+}
+
+/// Record (or, with `None`, withdraw) the owner's consent.
+pub(crate) fn write_service_grant(
+    profile_dir: &Path,
+    service_id: &str,
+    grant: Option<&ServiceGrant>,
+) -> Result<Option<PathBuf>, String> {
+    let path = service_grant_file(profile_dir, service_id);
+    match grant {
+        Some(grant) => {
+            if !crate::loopback_token_grants::grant_requires_graph_list(&grant.grant) {
+                return Err(format!(
+                    "a service may be given only a graph-limited grant (grapevine), not {:?}",
+                    grant.grant
+                ));
+            }
+            if grant.graphs.is_empty() {
+                return Err(format!(
+                    "the {} grant is given only for named graphs: add --graph <id>",
+                    grant.grant
+                ));
+            }
+            crate::storage::write_secret_json(&path, grant)
+                .map_err(|error| format!("write {}: {error}", display_path(&path)))?;
+            Ok(Some(path))
+        }
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(Some(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("remove {}: {error}", display_path(&path))),
+        },
+    }
+}
+
+/// The grant a service's token carries: the one its manifest requests, when
+/// the owner consented to exactly that grant; otherwise none (the member
+/// grant, as before).
+fn consented_grant(requested: Option<&str>, consent: Option<ServiceGrant>) -> Option<ServiceGrant> {
+    match (requested, consent) {
+        (Some(requested), Some(consent)) if consent.grant == requested => Some(consent),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -285,6 +371,9 @@ struct ResolvedServiceManifest {
     /// `mcp`: the MCP endpoint whose tools gardend lists and forwards on its
     /// own `/mcp` (`service_mcp`).
     mcp: Option<ServiceMcp>,
+    /// `requestsGrant`: a named narrow grant the service asks for; it holds
+    /// it only once the owner consents (`service_grant_file`).
+    requests_grant: Option<String>,
 }
 
 /// What a service lends gardend's own `/mcp` (`"mcp"` in its `service.json`):
@@ -449,6 +538,10 @@ struct ServiceManifestFile {
     /// Lend the service's MCP tools to gardend's `/mcp` (`ServiceMcp`).
     #[serde(default)]
     mcp: Option<ServiceMcpFile>,
+    /// A named grant the service asks for (`grapevine`); held only with the
+    /// owner's consent.
+    #[serde(default)]
+    requests_grant: Option<String>,
 }
 
 /// `requires` in a `service.json`: what must be on the computer before
@@ -750,6 +843,7 @@ impl LocalServiceHost {
         previous: Option<&str>,
         next: Option<&str>,
         agent_memory: bool,
+        grant: Option<ServiceGrant>,
     ) {
         let mut tokens = self
             .service_tokens
@@ -764,6 +858,7 @@ impl LocalServiceHost {
                 ServiceTokenOwner {
                     service_id: service_id.to_string(),
                     agent_memory,
+                    grant,
                 },
             );
         }
@@ -903,6 +998,16 @@ impl LocalServiceHost {
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple()
         );
+        let grant = consented_grant(
+            manifest.requests_grant.as_deref(),
+            read_service_grant(&profile, service_id)?,
+        );
+        if manifest.requests_grant.is_some() && grant.is_none() {
+            log::info!(
+                "local service {service_id}: requests the {} grant; without the owner's consent (gardend service enable {service_id} --grant ... --graph ...) its token holds the member grant",
+                manifest.requests_grant.as_deref().unwrap_or_default()
+            );
+        }
 
         let mut command = Command::new(&manifest.command);
         command.args(&manifest.args);
@@ -940,6 +1045,12 @@ impl LocalServiceHost {
             .env("GARDEN_LOOPBACK_API_URL", &api_url)
             .env("GARDEN_SERVICE_ID", service_id)
             .env("GARDEN_PROFILE_ID", PROFILE_ID);
+        if let Some(grant) = &grant {
+            // What its token holds, so the service binds its graph.
+            command
+                .env("SOPHIA_SERVICE_GRANT", &grant.grant)
+                .env("SOPHIA_SERVICE_GRAPHS", grant.graphs.join(","));
+        }
         place_child_in_new_process_group(&mut command);
 
         let mut child = command.spawn().map_err(|error| {
@@ -979,6 +1090,7 @@ impl LocalServiceHost {
             runtime.mcp_token.as_deref(),
             Some(&mcp_token),
             manifest.agent_memory,
+            grant,
         );
         runtime.port = Some(port);
         runtime.internal_secret = Some(internal_secret);
@@ -1059,7 +1171,7 @@ impl LocalServiceHost {
 
     /// Clear what identified a child that is gone.
     fn forget_process(&self, service_id: &str, runtime: &mut ServiceRuntime) {
-        self.set_service_token(service_id, runtime.mcp_token.as_deref(), None, false);
+        self.set_service_token(service_id, runtime.mcp_token.as_deref(), None, false, None);
         self.forget_delegations(service_id);
         runtime.mcp_token = None;
         runtime.port = None;
@@ -1812,6 +1924,7 @@ fn resolve_service_manifest(
                 accepts_model_key: false,
                 agent_memory: false,
                 mcp: None,
+                requests_grant: None,
             });
         }
     }
@@ -1897,6 +2010,10 @@ fn read_service_manifest(
         accepts_model_key: parsed.accepts_model_key,
         agent_memory: parsed.agent_memory,
         mcp: parsed.mcp.map(|mcp| mcp.resolve(path)).transpose()?,
+        requests_grant: parsed
+            .requests_grant
+            .map(|grant| grant.trim().to_string())
+            .filter(|grant| !grant.is_empty()),
     })
 }
 
@@ -2109,6 +2226,79 @@ fn push_log_line(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_service_holds_a_named_grant_only_with_the_owners_consent() {
+        let consent = ServiceGrant {
+            grant: "grapevine".into(),
+            graphs: vec!["notes".into()],
+        };
+        assert_eq!(
+            consented_grant(Some("grapevine"), Some(consent.clone())),
+            Some(consent.clone())
+        );
+        assert_eq!(
+            consented_grant(Some("grapevine"), None),
+            None,
+            "requested, not consented"
+        );
+        assert_eq!(
+            consented_grant(None, Some(consent.clone())),
+            None,
+            "consented, not requested"
+        );
+        assert_eq!(
+            consented_grant(Some("session-all"), Some(consent.clone())),
+            None,
+            "consent names another grant"
+        );
+        let dir = std::env::temp_dir().join(format!("garden-service-grant-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("services")).unwrap();
+        assert!(write_service_grant(
+            &dir,
+            "grapevine",
+            Some(&ServiceGrant {
+                grant: "member".into(),
+                graphs: vec!["notes".into()]
+            })
+        )
+        .is_err());
+        assert!(write_service_grant(
+            &dir,
+            "grapevine",
+            Some(&ServiceGrant {
+                grant: "grapevine".into(),
+                graphs: vec![]
+            })
+        )
+        .is_err());
+        write_service_grant(&dir, "grapevine", Some(&consent)).unwrap();
+        assert_eq!(
+            read_service_grant(&dir, "grapevine").unwrap(),
+            Some(consent.clone())
+        );
+        let scopes = consent.scopes();
+        for scope in [
+            "mcp.tools.read",
+            "graphs.read",
+            "rdf.query",
+            "rdf.update",
+            "operations.invoke",
+        ] {
+            assert!(scopes.iter().any(|held| held == scope), "{scope}");
+        }
+        for scope in [
+            "services.manage",
+            "services.proxy",
+            "mcp.tools.call",
+            "documents.write.crdt",
+        ] {
+            assert!(!scopes.iter().any(|held| held == scope), "{scope}");
+        }
+        write_service_grant(&dir, "grapevine", None).unwrap();
+        assert_eq!(read_service_grant(&dir, "grapevine").unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn delegation(role: &str, graph_id: &str) -> Delegation {
@@ -2136,7 +2326,7 @@ mod tests {
             None,
             "no running process, nothing to hand a token to"
         );
-        host.set_service_token("vehicle", None, Some("sophia-svc-process"), false);
+        host.set_service_token("vehicle", None, Some("sophia-svc-process"), false, None);
         let t0 = Instant::now();
         let minute = Duration::from_secs(60);
         let first = host.delegate_at(owner.clone(), t0).unwrap();
@@ -2237,8 +2427,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
 
         let host = LocalServiceHost::default();
-        host.set_service_token("vehicle", None, Some("sophia-svc-plain"), false);
-        host.set_service_token("choreograph", None, Some("sophia-svc-compute"), true);
+        host.set_service_token("vehicle", None, Some("sophia-svc-plain"), false, None);
+        host.set_service_token("choreograph", None, Some("sophia-svc-compute"), true, None);
         assert_eq!(
             host.service_token("sophia-svc-plain")
                 .map(|owner| owner.agent_memory),
@@ -2248,7 +2438,8 @@ mod tests {
             host.service_token("sophia-svc-compute"),
             Some(ServiceTokenOwner {
                 service_id: "choreograph".into(),
-                agent_memory: true
+                agent_memory: true,
+                grant: None,
             })
         );
         let plain = crate::loopback_agent_memory::service_token_scopes(false);

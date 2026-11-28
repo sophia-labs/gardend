@@ -62,6 +62,12 @@ pub(crate) const LOOPBACK_SYSTEM_SCOPES: &[LoopbackScopeDetail] = &[
         "Proxy requests to local hosted services.",
     ),
     scope(
+        "operations.invoke",
+        "operations",
+        "write",
+        "Run a graph's Operations (/g/{graph}/operations/{id}/invoke) without starting or stopping services.",
+    ),
+    scope(
         "profile.read",
         "profile",
         "read",

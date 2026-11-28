@@ -77,6 +77,9 @@ pub enum Command {
     ServiceEnable {
         service: String,
         enabled: bool,
+        /// `--grant <g> --graph <id>...`: the owner's consent to the named
+        /// narrow grant a service's manifest requests (enable only).
+        grant: Option<crate::local_service_host::ServiceGrant>,
         profile_dir: Option<String>,
     },
     /// W6: the visitors' folder of a public Sophia.
@@ -106,7 +109,7 @@ gardend: the Sophia engine. Run your own Sophia with it.
       engine sophia-mcp starts), configured by GARDEN_* environment variables.
   gardend url [--profile <dir>] [--port <n>]
       Print that link again (it carries the profile's key).
-  gardend token create --label <name> [--grant read-only|authoring|member|rdf-admin|session-all]
+  gardend token create --label <name> [--grant read-only|authoring|member|rdf-admin|grapevine|session-all]
                        [--graph <id>]... [--expires <duration>] [--profile <dir>] [--json]
   gardend token list [--profile <dir>] [--json]
   gardend token revoke <id> [--profile <dir>]
@@ -253,6 +256,8 @@ works too); `--profile <grant>` still names a grant, deprecated. Grants (--grant
                creation, imports or restores, RDF loads or updates. For agents:
                the grant Cloudflare Access members get
   rdf-admin    query, load, update and dump RDF
+  grapevine    a chat bridge on named graphs (needs --graph): list and open
+               them, query and update their RDF, run their Operations
   session-all  every scope, like the master key
 On /mcp every grant may call the tools whose own scopes it holds, and
 tools/list shows a read-only, authoring or rdf-admin token only those.
@@ -272,7 +277,7 @@ gardend service status
 gardend service env set <NAME> [--service <id>] [--profile <dir>]
 gardend service env unset <NAME> [--service <id>] [--profile <dir>]
 gardend service env list [--service <id>] [--profile <dir>]
-gardend service enable <id> [--profile <dir>]
+gardend service enable <id> [--grant <grant> --graph <id>...] [--profile <dir>]
 gardend service disable <id> [--profile <dir>]
 
 install writes and starts a user service running
@@ -311,6 +316,16 @@ When a gardend serves the profile, enable starts the service now and disable
 stops it. GARDEN_<ID>_AUTOSTART=0 in gardend's environment keeps a service
 off whatever the profile says. A workflow run through gardend's MCP
 (`workflow_run_start`) still starts Sophia Compute when it is needed.
+
+--grant: a service's own token holds the member grant. A service whose
+service.json requests a narrow named grant (`\"requestsGrant\": \"grapevine\"`)
+holds it, in place of member and limited to the graphs you name, only once
+you consent here; the manifest alone never gives it:
+
+  gardend service enable grapevine --grant grapevine --graph notes
+
+enable without --grant, and disable, withdraw that consent
+(<profile>/services/<id>.grant.json).
 ";
 
 const CHAT_HELP: &str = "\
@@ -761,7 +776,39 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
             }
         }
         "enable" | "disable" => {
-            let parsed = split(rest, &["--profile", "--profile-dir"], &[], SERVICE_HELP)?;
+            // `--graph` repeats (or takes a comma list), as for tokens.
+            let mut graphs = Vec::new();
+            let mut others = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                let value = match word.split_once('=') {
+                    Some(("--graph", value)) => Some(value.to_string()),
+                    _ if word == "--graph" => Some(
+                        words
+                            .next()
+                            .cloned()
+                            .ok_or_else(|| format!("--graph needs a value\n\n{SERVICE_HELP}"))?,
+                    ),
+                    _ => None,
+                };
+                match value {
+                    Some(value) => graphs.extend(
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|graph| !graph.is_empty())
+                            .map(str::to_string),
+                    ),
+                    None => others.push(word.clone()),
+                }
+            }
+            let rest = others.as_slice();
+            let parsed = split(
+                rest,
+                &["--profile", "--profile-dir", "--grant"],
+                &[],
+                SERVICE_HELP,
+            )?;
             if parsed.help {
                 return help;
             }
@@ -770,9 +817,38 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
                     "service {action} takes one service id (choreograph, vehicle, ...)\n\n{SERVICE_HELP}"
                 ));
             };
+            let grant = match parsed.value("--grant") {
+                None if graphs.is_empty() => None,
+                None => {
+                    return Err(format!(
+                        "--graph names the graphs of a grant: give --grant <grant> too\n\n{SERVICE_HELP}"
+                    ))
+                }
+                Some(_) if action == "disable" => {
+                    return Err(format!(
+                        "disable withdraws a service's grant; it takes no --grant\n\n{SERVICE_HELP}"
+                    ))
+                }
+                Some(grant) => {
+                    if !crate::loopback_token_grants::grant_requires_graph_list(&grant) {
+                        return Err(format!(
+                            "a service may be given only a graph-limited grant (grapevine), not {grant:?}\n\n{SERVICE_HELP}"
+                        ));
+                    }
+                    if graphs.is_empty() {
+                        return Err(format!(
+                            "the {grant} grant is given only for named graphs: add --graph <id>\n\n{SERVICE_HELP}"
+                        ));
+                    }
+                    graphs.sort();
+                    graphs.dedup();
+                    Some(crate::local_service_host::ServiceGrant { grant, graphs })
+                }
+            };
             Ok(Some(Command::ServiceEnable {
                 service: service.clone(),
                 enabled: action == "enable",
+                grant,
                 profile_dir: profile_dir_flag(&parsed, SERVICE_HELP)?,
             }))
         }
@@ -1077,9 +1153,10 @@ pub fn run(command: Command) -> i32 {
         Command::ServiceEnable {
             service,
             enabled,
+            grant,
             profile_dir,
         } => resolve_profile_dir(profile_dir.as_deref(), os, env)
-            .and_then(|dir| chat::set_enabled(&dir, &service, enabled))
+            .and_then(|dir| chat::set_enabled(&dir, &service, enabled, grant.as_ref()))
             .map(|text| (text, 0)),
         Command::Visitors {
             action,
@@ -1492,6 +1569,7 @@ mod tests {
             Some(Command::ServiceEnable {
                 service: "choreograph".to_string(),
                 enabled: true,
+                grant: None,
                 profile_dir: None,
             })
         );
@@ -1500,9 +1578,47 @@ mod tests {
             Some(Command::ServiceEnable {
                 service: "vehicle".to_string(),
                 enabled: false,
+                grant: None,
                 profile_dir: Some("/p".to_string()),
             })
         );
+        assert_eq!(
+            parse(&argv(&[
+                "service",
+                "enable",
+                "grapevine",
+                "--grant",
+                "grapevine",
+                "--graph",
+                "b,a"
+            ]))
+            .unwrap(),
+            Some(Command::ServiceEnable {
+                service: "grapevine".to_string(),
+                enabled: true,
+                grant: Some(crate::local_service_host::ServiceGrant {
+                    grant: "grapevine".to_string(),
+                    graphs: vec!["a".to_string(), "b".to_string()],
+                }),
+                profile_dir: None,
+            })
+        );
+        assert!(parse(&argv(&["service", "enable", "g", "--grant", "grapevine"])).is_err());
+        assert!(parse(&argv(&[
+            "service", "enable", "g", "--grant", "member", "--graph", "a"
+        ]))
+        .is_err());
+        assert!(parse(&argv(&["service", "enable", "g", "--graph", "a"])).is_err());
+        assert!(parse(&argv(&[
+            "service",
+            "disable",
+            "g",
+            "--grant",
+            "grapevine",
+            "--graph",
+            "a"
+        ]))
+        .is_err());
         assert!(parse(&argv(&["service", "enable"])).is_err());
         assert!(parse(&argv(&["service", "enable", "a", "b"])).is_err());
         assert!(help_text(Some("service")).contains("gardend service enable choreograph"));

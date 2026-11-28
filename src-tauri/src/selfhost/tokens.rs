@@ -24,6 +24,7 @@ pub(crate) const GRANT_PROFILES: &[&str] = &[
     "authoring",
     "member",
     "rdf-admin",
+    "grapevine",
     "session-all",
 ];
 
@@ -367,7 +368,13 @@ mod tests {
     fn every_documented_grant_profile_mints() {
         let profile = tempdir("tokens-grants");
         for grant in GRANT_PROFILES {
-            let (secret, _) = secret_of(&create(&profile, &args(grant, grant, true)).unwrap());
+            let mut grant_args = args(grant, grant, true);
+            if crate::loopback_token_grants::grant_requires_graph_list(grant) {
+                let refused = create(&profile, &grant_args).unwrap_err();
+                assert!(refused.contains("only for named graphs"), "{refused}");
+                grant_args.graphs = vec!["notes".to_string()];
+            }
+            let (secret, _) = secret_of(&create(&profile, &grant_args).unwrap());
             assert!(resolve_loopback_client_token_in(&profile, &secret)
                 .unwrap()
                 .is_some());

@@ -214,6 +214,7 @@ pub(crate) fn set_enabled(
     profile_dir: &Path,
     service_id: &str,
     enabled: bool,
+    grant: Option<&crate::local_service_host::ServiceGrant>,
 ) -> Result<String, String> {
     if !is_service_id(service_id) {
         return Err(format!(
@@ -221,6 +222,9 @@ pub(crate) fn set_enabled(
         ));
     }
     require_profile(profile_dir)?;
+    // Consent first, so a service started below already holds what the
+    // owner gave it (and no more).
+    let granted = crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?;
     let path = write_service_autostart(profile_dir, service_id, enabled)?;
     let mut out = format!(
         "{service_id} is {} for this profile: gardend {} it when it starts ({}).\n",
@@ -228,8 +232,33 @@ pub(crate) fn set_enabled(
         if enabled { "starts" } else { "does not start" },
         path.display()
     );
+    match (grant, granted.as_ref()) {
+        (Some(grant), _) => out.push_str(&format!(
+            "Its own token holds the {} grant, limited to {}, if its service.json requests that grant; otherwise the member grant.\n",
+            grant.grant,
+            grant.graphs.join(", ")
+        )),
+        (None, Some(_)) => out.push_str(
+            "Its earlier grant is withdrawn: its own token holds the member grant.\n",
+        ),
+        (None, None) => {}
+    }
+    // A running service holds the token it started with: when its consent
+    // changed, it restarts so the token it holds is what the owner said.
+    if enabled && (grant.is_some() || granted.is_some()) {
+        if let Some(stopped) = stop_if_serving(profile_dir, service_id) {
+            out.push_str(&stopped);
+        }
+    }
     out.push_str(&apply_enabled_now(profile_dir, service_id, enabled));
     Ok(out)
+}
+
+/// Stop `service_id` under the gardend serving this profile, if one does
+/// (before a restart); nothing to say when none does.
+fn stop_if_serving(profile_dir: &Path, service_id: &str) -> Option<String> {
+    serving_now(profile_dir)?;
+    Some(apply_enabled_now(profile_dir, service_id, false))
 }
 
 /// Start or stop `service_id` under the gardend serving this profile, if one
@@ -493,11 +522,11 @@ mod tests {
     #[test]
     fn enable_and_disable_record_the_profile_choice_owner_only() {
         let profile = tempdir("service-enable").join("profile");
-        assert!(set_enabled(&profile, "choreograph", true)
+        assert!(set_enabled(&profile, "choreograph", true, None)
             .unwrap_err()
             .contains("no profile"));
         std::fs::create_dir_all(&profile).unwrap();
-        let said = set_enabled(&profile, "choreograph", true).unwrap();
+        let said = set_enabled(&profile, "choreograph", true, None).unwrap();
         assert!(said.contains("choreograph is enabled"), "{said}");
         assert!(said.contains("when `gardend serve` starts"), "{said}");
         let path = crate::local_service_host::service_autostart_file(&profile, "choreograph");
@@ -508,13 +537,13 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(set_enabled(&profile, "vehicle", false)
+        assert!(set_enabled(&profile, "vehicle", false, None)
             .unwrap()
             .contains("vehicle is disabled"));
         assert_eq!(
             crate::local_service_host::read_service_autostart(&profile, "vehicle").unwrap(),
             Some(false)
         );
-        assert!(set_enabled(&profile, "Not/An-Id", true).is_err());
+        assert!(set_enabled(&profile, "Not/An-Id", true, None).is_err());
     }
 }

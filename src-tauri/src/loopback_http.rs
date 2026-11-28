@@ -265,7 +265,17 @@ pub(crate) fn loopback_caller(
     }
     if let Some(owner) = state.services.service_token(token) {
         // The member grant, and the observed writes when its manifest asks
-        // for agent memory (`loopback_agent_memory`).
+        // for agent memory (`loopback_agent_memory`); or, with the owner's
+        // consent, the named grant on the named graphs instead.
+        if let Some(grant) = owner.grant {
+            return Ok(LoopbackCaller {
+                principal: LoopbackPrincipal::LocalService {
+                    service_id: owner.service_id,
+                },
+                scopes: grant.scopes(),
+                graphs: Some(grant.graphs),
+            });
+        }
         return Ok(LoopbackCaller {
             principal: LoopbackPrincipal::LocalService {
                 service_id: owner.service_id,

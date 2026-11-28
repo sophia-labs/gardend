@@ -100,6 +100,13 @@ pub(crate) fn create_limited_client_token_in(
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "Loopback client".to_string());
     let (grant_profile_id, scopes) = resolve_requested_scopes(grant_profile_id, scopes)?;
+    if let Some(grant) = grant_profile_id.as_deref() {
+        if crate::loopback_token_grants::grant_requires_graph_list(grant) && graphs.is_none() {
+            return Err(format!(
+                "the {grant} grant is minted only for named graphs: give the graphs it may reach (gardend token create --graph <id>)"
+            ));
+        }
+    }
     let now = epoch_millis();
     let expires_at = match limits.expires_in_seconds {
         Some(seconds) => expires_at_from_seconds(now, seconds)?,

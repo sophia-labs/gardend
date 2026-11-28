@@ -1777,6 +1777,7 @@ fn minimum_role_for_effect(effect: &EffectEntry) -> Option<CellRole> {
             | "semantic.index.cancel"
             | "semantic.index.write"
             | "semantic.models.write"
+            | "operations.invoke"
             | "services.manage"
             | "services.proxy"
             | "time-travel.restore"

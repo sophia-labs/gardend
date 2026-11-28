@@ -28,6 +28,7 @@ use uuid::Uuid;
 const SERVICES_READ_SCOPE: &str = "services.read";
 const SERVICES_MANAGE_SCOPE: &str = "services.manage";
 const SERVICES_PROXY_SCOPE: &str = "services.proxy";
+const OPERATIONS_INVOKE_SCOPE: &str = "operations.invoke";
 /// The proxy's 503 when a service cannot start on this computer (it lacks
 /// what the service's `service.json` requires); its message is the reason.
 pub(crate) const SERVICE_UNAVAILABLE_CODE: &str = "service_unavailable";
@@ -405,21 +406,26 @@ async fn loopback_invoke_graph_operation(
     if let Err(response) = require_loopback_scope(&headers, &state, "rdf.query") {
         return response;
     }
-    if let Err(response) = require_loopback_scope(&headers, &state, SERVICES_PROXY_SCOPE) {
-        return response;
-    }
     let caller = match loopback_caller(&headers, &state) {
         Ok(caller) => caller,
         Err(response) => return response,
     };
     // A graph operation runs a workflow; with no sandbox around a local
-    // Choreograph that is an admin's act, not a member's (members chat).
-    if !caller.holds(SERVICES_MANAGE_SCOPE) {
-        return operation_error(
-            StatusCode::FORBIDDEN,
-            "admin_required",
-            "running a graph operation needs an admin (services.manage); members may use chat",
-        );
+    // Choreograph that is an admin's act, not a member's (members chat):
+    // `services.manage` with `services.proxy`, as before, or
+    // `operations.invoke` alone, which runs a graph's Operations without
+    // being able to start or stop a service.
+    if !caller.holds(OPERATIONS_INVOKE_SCOPE) {
+        if let Err(response) = require_loopback_scope(&headers, &state, SERVICES_PROXY_SCOPE) {
+            return response;
+        }
+        if !caller.holds(SERVICES_MANAGE_SCOPE) {
+            return operation_error(
+                StatusCode::FORBIDDEN,
+                "admin_required",
+                "running a graph operation needs an admin (services.manage) or operations.invoke; members may use chat",
+            );
+        }
     }
     let input = if body.is_empty() {
         json!({})

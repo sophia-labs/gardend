@@ -46,6 +46,25 @@ pub(crate) fn session_all_token_grant() -> LoopbackTokenGrant {
 /// agents, and a supervised local service's own MCP token carries it.
 pub(crate) const MEMBER_GRANT_PROFILE: &str = "member";
 
+/// The grant a bundled Grapevine (chat bridge) needs and nothing more: bind
+/// its graph (`list_graphs` on `/control/mcp`, `activate`), read and publish
+/// RDF, and run the graph's Operations. Minted only with a graph list
+/// (`loopback_client_token_service`): never a token for every graph.
+pub(crate) const GRAPEVINE_GRANT_PROFILE: &str = "grapevine";
+
+pub(crate) const GRAPEVINE_SCOPES: &[&str] = &[
+    "mcp.tools.read",
+    "graphs.read",
+    "rdf.query",
+    "rdf.update",
+    "operations.invoke",
+];
+
+/// Grants that must name their graphs when minted.
+pub(crate) fn grant_requires_graph_list(profile_id: &str) -> bool {
+    profile_id == GRAPEVINE_GRANT_PROFILE
+}
+
 /// What a member may do with the local services gardend supervises: reach
 /// them through `/services/{id}`, where the proxy lets a member use
 /// Choreograph's chat and nothing else (`loopback_service_routes`, the member
@@ -123,6 +142,14 @@ fn loopback_grant_profiles(
             label: "RDF admin",
             description: "Read, load, update, and dump local RDF graphs.",
             scopes: selected_scopes(all_scopes, &["rdf.query", "rdf.dump", "rdf.load", "rdf.update"]),
+            default_grant: false,
+            mutating: true,
+        },
+        LoopbackGrantProfile {
+            id: GRAPEVINE_GRANT_PROFILE,
+            label: "Grapevine",
+            description: "A chat bridge on named graphs: list and open them, query and update their RDF, and run their Operations; nothing else. Minted only with a graph list.",
+            scopes: selected_scopes(all_scopes, GRAPEVINE_SCOPES),
             default_grant: false,
             mutating: true,
         },
