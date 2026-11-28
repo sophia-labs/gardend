@@ -3836,7 +3836,32 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
     // marks it persisted, give a pending socket frame its ordinary tail
     // (titles swept into document records, the content revision touched).
     complete_live_workspace_projection(&app, &input.graph_id, &graph_dir).await;
-    let projection_result = rebuild_source_projections(&app, &input.graph_id, &mut ledger).await;
+    // The replay rewinds the store to the checkpoint and re-projects every
+    // document and every source operation: its cost (and its write-ahead-log
+    // bytes) grows with the graph, on every push (a one-line note cost 1.4 s
+    // and 2.7 MiB of log at 80 notes). A push made only of document lifecycle
+    // and Y.Doc operations has applied each through its own effect above and
+    // owes no replay, unless an operation without an individual effect still
+    // awaits its projection. Every other push, and every pull and rebuild,
+    // still runs it (the replay is also where direct writes are adopted).
+    let document_only = input.operations.iter().all(|operation| {
+        matches!(
+            operation,
+            SourceOperation::DocumentLifecycle { .. }
+                | SourceOperation::DocumentUpdate { .. }
+                | SourceOperation::WorkspaceUpdate { .. }
+        )
+    });
+    let replay_owed = !document_only
+        || ledger.operations.values().any(|record| {
+            !record.operation.requires_individual_effect()
+                && record.status == ReceiptStatus::Accepted
+        });
+    let projection_result = if replay_owed {
+        rebuild_source_projections(&app, &input.graph_id, &mut ledger).await
+    } else {
+        Ok(json!({ "skipped": "no accepted operation awaits a projection replay" }))
+    };
     match &projection_result {
         Ok(_) => {
             for record in ledger.operations.values_mut() {
