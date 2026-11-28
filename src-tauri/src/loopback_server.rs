@@ -124,7 +124,19 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
         self_host,
     });
     app_for_state.manage(state.clone());
+    let door_enabled = crate::loopback_door::door_enabled(&state);
     let router = loopback_router(state);
+    // SPIKE (local door): the `/o/{owner}/g/{graph}` prefix is stripped before
+    // route matching. A `Router::layer` runs after matching, so the strip sits
+    // on an outer router whose only route is the real one, as its fallback.
+    // A hosted cell passes straight through.
+    let router =
+        axum::Router::new()
+            .fallback_service(router)
+            .layer(axum::middleware::from_fn_with_state(
+                door_enabled,
+                crate::loopback_door::door_prefix,
+            ));
     crate::app_runtime::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(listener) => listener,

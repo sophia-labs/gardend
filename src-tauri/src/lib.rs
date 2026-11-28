@@ -198,6 +198,7 @@ mod loopback_crdt_routes;
 mod loopback_document_history_routes;
 mod loopback_document_inputs;
 mod loopback_document_routes;
+mod loopback_door;
 mod loopback_entity_routes;
 mod loopback_files_routes;
 mod loopback_graph_export_routes;

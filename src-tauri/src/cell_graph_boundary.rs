@@ -887,6 +887,37 @@ impl CellGraphBoundary {
         ))
     }
 
+    /// SPIKE (local door, `loopback_door`): a REST request that arrived under
+    /// `/o/{owner}/g/{graph}` on a local gardend reaches only that graph: a
+    /// path graph must be it; a body, operation or profile-wide route is
+    /// refused (a finished version binds bodies as a cell does).
+    pub(crate) fn authorize_door_rest(
+        &self,
+        graph_id: &str,
+        method: &Method,
+        matched_path: &str,
+        actual_path: &str,
+    ) -> Result<(), CellGraphBoundaryError> {
+        let policy = self.rest_policy(method, matched_path)?;
+        match policy {
+            RestPolicy::Global => Ok(()),
+            RestPolicy::PathGraph | RestPolicy::JobGraph => {
+                match path_parameter(matched_path, actual_path, "{graph_id}") {
+                    Some(named) if named == graph_id => Ok(()),
+                    Some(_) => Err(CellGraphBoundaryError::GraphMismatch),
+                    // Job records are not checked under the door yet.
+                    None if matches!(policy, RestPolicy::JobGraph) => Ok(()),
+                    None => Err(CellGraphBoundaryError::InvalidRequest(
+                        "graph-scoped route did not resolve graph_id".to_string(),
+                    )),
+                }
+            }
+            RestPolicy::BodyGraph | RestPolicy::OperationGraph | RestPolicy::ProfileDenied => Err(
+                CellGraphBoundaryError::ProfileWideOperation(format!("{method} {matched_path}")),
+            ),
+        }
+    }
+
     pub(crate) fn scope_mcp_arguments(
         &self,
         tool_name: &str,

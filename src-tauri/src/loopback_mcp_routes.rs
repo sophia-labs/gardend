@@ -150,7 +150,8 @@ pub(super) async fn loopback_mcp(
     headers: HeaderMap,
     method: Method,
     lease: Option<Extension<crate::cell_graph_boundary::VerifiedCellLease>>,
-    Json(request): Json<McpRpcRequest>,
+    door: Option<Extension<crate::loopback_door::DoorGraph>>,
+    Json(mut request): Json<McpRpcRequest>,
 ) -> Response {
     if method != Method::POST {
         return loopback_error(StatusCode::METHOD_NOT_ALLOWED, "MCP endpoint accepts POST");
@@ -163,6 +164,15 @@ pub(super) async fn loopback_mcp(
         Ok(caller) => caller,
         Err(response) => return response,
     };
+    // SPIKE (local door): `/o/{owner}/g/{graph}/mcp` binds every call to the
+    // path's graph, as a delegation token's calls are bound (`bind_call`).
+    if let Some(Extension(crate::loopback_door::DoorGraph(graph))) = &door {
+        if request.method == "tools/call" {
+            if let Err(error) = bind_call(&state, graph, &mut request.params) {
+                return Json(mcp_error(request.id, error.0, error.1)).into_response();
+            }
+        }
+    }
     let role = lease
         .map(|Extension(lease)| lease.role)
         .unwrap_or(crate::cell_graph_boundary::CellRole::Owner);
