@@ -3123,6 +3123,25 @@ async fn apply_lifecycle_operation(
             },
         })
     };
+    // From the document.write below until the identity is published further
+    // down, the document is readable without one. Reserve it, so a reader in
+    // that window publishes this create's identity rather than minting its
+    // own (`document_incarnation_store::reservations`). Held to the end of
+    // this function, past the publish.
+    let _reservation = match (action, new_document_incarnation.as_deref()) {
+        (DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate, Some(requested)) => {
+            let graph_dir = existing_graph_dir(app, graph_id).map_err(AppError::storage)?;
+            Some(
+                crate::document_incarnation_store::reserve_document_incarnation(
+                    &graph_dir,
+                    document_id,
+                    requested,
+                )
+                .map_err(AppError::validation)?,
+            )
+        }
+        _ => None,
+    };
     let queue_result = match action {
         DocumentLifecycleAction::Create => enqueue(
             "document.write",
