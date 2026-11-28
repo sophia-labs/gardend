@@ -3571,7 +3571,11 @@ async fn repair_individual_effects(
                             outcome.insert("effect".to_string(), effect);
                             outcome.insert(
                                 "adoptedIdentity".to_string(),
-                                json!({ "replaced": foreign }),
+                                json!({
+                                    "replaced": foreign,
+                                    "atMs": crate::clock::epoch_millis().to_string(),
+                                    "ledgerRevision": ledger.revision,
+                                }),
                             );
                         }
                         applied.push(operation_id);
@@ -3606,7 +3610,7 @@ async fn repair_individual_effects(
 /// The identity a stuck create or recreate may adopt, when every condition
 /// holds: it asked for an identity R; the published one is another, X; no
 /// ledger operation names X (nobody wrote or deleted under it through the
-/// source protocol); no room hosts the document (an open editor holds X).
+/// source protocol); no editor is connected to the document's room.
 /// Then X is replaced by R, under the graph's hot-write lease, and X is
 /// returned. Anything else leaves the document as it is.
 /// What a stuck create's repair may do about an identity Mismatch.
@@ -3654,16 +3658,25 @@ async fn try_adopt_identity(
     if ledger_names_incarnation(ledger, operation_id, &foreign) {
         return Ok(Adoption::Never);
     }
+    // An editor connected right now holds the other identity: wait for it to
+    // leave. A room no socket serves any more (it stays hosted until it is
+    // evicted) holds nothing: its state is on disk, and a client that later
+    // reconnects with the old identity is refused at the room open
+    // (`document_incarnation` no longer matches) and pulls the new one.
     let registry = app.state::<RoomRegistry>();
-    if registry
+    if let Some(room) = registry
         .peek(&format!("doc:{graph_id}:{document_id}"))
         .await
-        .is_some()
     {
-        log::info!(
-            "source repair: {document_id} is open in a room; adopting its client's identity waits"
-        );
-        return Ok(Adoption::NotApplicable);
+        if room.connection_count() > 0 {
+            log::info!(
+                "source repair: {document_id} has an editor connected; adopting its client's identity waits"
+            );
+            return Ok(Adoption::NotApplicable);
+        }
+        room.flush_state_if_dirty(true)
+            .await
+            .map_err(|error| AppError::storage(error.to_string()))?;
     }
     crate::document_incarnation_store::adopt_document_incarnation(
         graph_dir,
