@@ -155,6 +155,36 @@ pub(crate) fn read_document_incarnation_id(
     }
 }
 
+/// Replace a published identity `from` with `to`, only while `from` is still
+/// the published one: the repair of a create or recreate stuck behind an
+/// identity a reader minted in its window (`source_sync::try_adopt_identity`).
+/// Atomic: the old or the new identity is on disk, never neither.
+pub(crate) fn adopt_document_incarnation(
+    graph_dir: &Path,
+    document_id: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), String> {
+    let path = incarnation_path(graph_dir, document_id)?;
+    let to = parse_incarnation(&path, to)?;
+    match read_document_incarnation_id(graph_dir, document_id)? {
+        Some(current) if current == from.trim() => {}
+        Some(current) => {
+            return Err(format!(
+                "document incarnation changed under the adoption: expected {from}, found {current}"
+            ))
+        }
+        None => return Err("document has no published incarnation to adopt from".to_string()),
+    }
+    crate::storage_atomic::write_bytes_atomic(
+        &path,
+        &crate::storage_atomic::atomic_temp_path(&path),
+        to.as_bytes(),
+        None,
+    )
+    .map_err(|error| format!("adopt document incarnation {}: {error}", path.display()))
+}
+
 /// Publish or verify a caller-minted document-lifetime identity.
 ///
 /// Offline document creation must be able to bind the provisional local
@@ -336,6 +366,30 @@ mod tests {
         );
         drop(second);
         assert_eq!(reserved_incarnation(&graph_dir, "later"), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn adoption_replaces_only_the_identity_it_names() {
+        let root =
+            std::env::temp_dir().join(format!("sophia-document-incarnation-{}", Uuid::new_v4()));
+        let graph_dir = root.join("graph-c");
+        fs::create_dir_all(document_dir(&graph_dir, "d").unwrap()).unwrap();
+        let foreign = ensure_document_incarnation_id(&graph_dir, "d").unwrap();
+        let client = Uuid::new_v4().to_string();
+        let other = Uuid::new_v4().to_string();
+        assert!(adopt_document_incarnation(&graph_dir, "d", &other, &client).is_err());
+        assert_eq!(
+            read_document_incarnation_id(&graph_dir, "d")
+                .unwrap()
+                .as_deref(),
+            Some(foreign.as_str())
+        );
+        adopt_document_incarnation(&graph_dir, "d", &foreign, &client).unwrap();
+        assert_eq!(
+            ensure_document_incarnation_id_with_requested(&graph_dir, "d", Some(&client)).unwrap(),
+            client
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

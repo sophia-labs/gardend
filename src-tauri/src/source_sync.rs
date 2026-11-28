@@ -3509,15 +3509,55 @@ async fn repair_individual_effects(
                 applied.push(operation_id);
             }
             Err(error) => {
-                ledger
-                    .operations
-                    .get_mut(&operation_id)
-                    .expect("accepted operation remains")
-                    .effect_error = Some(error.to_string());
-                failed.push(json!({
-                    "operationId": operation_id,
-                    "error": error.to_string(),
-                }));
+                // A create or recreate stuck behind an identity a reader minted
+                // in its window (before 566da0e): adopt the client's, if no
+                // ledger operation names the minted one, and run it again.
+                let adopted = if error.code() == Some(app_error_codes::STALE_DOCUMENT_INCARNATION) {
+                    try_adopt_identity(app, graph_id, graph_dir, ledger, &operation_id, &operation)
+                        .await?
+                } else {
+                    None
+                };
+                let retried = match adopted {
+                    Some(foreign) => Some((
+                        foreign,
+                        apply_individual_effect(app, graph_id, graph_incarnation, &operation).await,
+                    )),
+                    None => None,
+                };
+                match retried {
+                    Some((foreign, Ok(effect))) => {
+                        let record = ledger
+                            .operations
+                            .get_mut(&operation_id)
+                            .expect("accepted operation remains");
+                        record.status = ReceiptStatus::Applied;
+                        record.effect_error = None;
+                        if let Some(outcome) = record.outcome.as_object_mut() {
+                            outcome.insert("effect".to_string(), effect);
+                            outcome.insert(
+                                "adoptedIdentity".to_string(),
+                                json!({ "replaced": foreign }),
+                            );
+                        }
+                        applied.push(operation_id);
+                    }
+                    other => {
+                        let error = match other {
+                            Some((_, Err(retry_error))) => retry_error,
+                            _ => error,
+                        };
+                        ledger
+                            .operations
+                            .get_mut(&operation_id)
+                            .expect("accepted operation remains")
+                            .effect_error = Some(error.to_string());
+                        failed.push(json!({
+                            "operationId": operation_id,
+                            "error": error.to_string(),
+                        }));
+                    }
+                }
             }
         }
         write_ledger(graph_dir, ledger)?;
@@ -3526,6 +3566,89 @@ async fn repair_individual_effects(
         "applied": applied,
         "failed": failed,
     }))
+}
+
+/// The identity a stuck create or recreate may adopt, when every condition
+/// holds: it asked for an identity R; the published one is another, X; no
+/// ledger operation names X (nobody wrote or deleted under it through the
+/// source protocol); no room hosts the document (an open editor holds X).
+/// Then X is replaced by R, under the graph's hot-write lease, and X is
+/// returned. Anything else leaves the document as it is.
+async fn try_adopt_identity(
+    app: &AppHandle,
+    graph_id: &str,
+    graph_dir: &Path,
+    ledger: &SourceLedger,
+    operation_id: &str,
+    operation: &SourceOperation,
+) -> AppResult<Option<String>> {
+    let SourceOperation::DocumentLifecycle {
+        action: DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate,
+        document_id,
+        new_document_incarnation: Some(requested),
+        ..
+    } = operation
+    else {
+        return Ok(None);
+    };
+    let coordinator = app.state::<GraphPersistenceCoordinator>();
+    let _lease = coordinator
+        .acquire_hot_write(graph_id)
+        .await
+        .map_err(AppError::internal)?;
+    let Some(foreign) =
+        crate::document_incarnation_store::read_document_incarnation_id(graph_dir, document_id)
+            .map_err(AppError::storage)?
+    else {
+        return Ok(None);
+    };
+    if foreign == *requested || ledger_names_incarnation(ledger, operation_id, &foreign) {
+        return Ok(None);
+    }
+    let registry = app.state::<RoomRegistry>();
+    if registry
+        .peek(&format!("doc:{graph_id}:{document_id}"))
+        .await
+        .is_some()
+    {
+        log::info!(
+            "source repair: {document_id} is open in a room; adopting its client's identity waits"
+        );
+        return Ok(None);
+    }
+    crate::document_incarnation_store::adopt_document_incarnation(
+        graph_dir,
+        document_id,
+        &foreign,
+        requested,
+    )
+    .map_err(AppError::storage)?;
+    log::warn!(
+        "source repair: {document_id} adopted its client's identity {requested} in place of {foreign}, which a reader minted"
+    );
+    Ok(Some(foreign))
+}
+
+/// Whether any ledger operation but `except` names `incarnation`.
+fn ledger_names_incarnation(ledger: &SourceLedger, except: &str, incarnation: &str) -> bool {
+    ledger.operations.iter().any(|(id, record)| {
+        id != except
+            && match &record.operation {
+                SourceOperation::DocumentUpdate {
+                    document_incarnation,
+                    ..
+                } => document_incarnation == incarnation,
+                SourceOperation::DocumentLifecycle {
+                    expected_document_incarnation,
+                    new_document_incarnation,
+                    ..
+                } => {
+                    expected_document_incarnation.as_deref() == Some(incarnation)
+                        || new_document_incarnation.as_deref() == Some(incarnation)
+                }
+                _ => false,
+            }
+    })
 }
 
 fn receipt_from(
