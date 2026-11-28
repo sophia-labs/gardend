@@ -360,6 +360,11 @@ struct ResolvedServiceManifest {
     member_access: MemberAccess,
     /// `requires.node`: the oldest Node.js the service runs on.
     requires_node: Option<NodeVersion>,
+    /// `requires.commands`: programs that must be on the service's PATH.
+    requires_commands: Vec<String>,
+    /// `after`: services that must answer their health path before this one
+    /// starts at boot or by hand.
+    after: Vec<String>,
     /// `displayName`: what the person calls the service ("Chat"), for messages.
     display_name: Option<String>,
     delegate_caller: bool,
@@ -542,18 +547,27 @@ struct ServiceManifestFile {
     /// owner's consent.
     #[serde(default)]
     requests_grant: Option<String>,
+    /// Services that must be healthy before this one starts (`["matrix"]`).
+    #[serde(default)]
+    after: Vec<String>,
 }
 
 /// `requires` in a `service.json`: what must be on the computer before
 /// gardend starts the service. gardend checks it at every start and marks
 /// the service `unavailable`, with the reason, instead of starting it.
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServiceRequirementsFile {
     /// The oldest Node.js the service runs on (`"22.19"`), found as the
     /// manifest's command when that is `node`, else as `node` on the PATH the
     /// service gets.
     node: Option<String>,
+    /// Programs that must be on the PATH the service gets (`["python3",
+    /// "uv"]`), beyond its own command, which is always checked. A missing
+    /// one marks the service `unavailable`, naming it. Any other key in
+    /// `requires` is refused, never ignored.
+    #[serde(default)]
+    commands: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -935,6 +949,17 @@ impl LocalServiceHost {
                 return Ok(runtime.status(service_id, true));
             }
         }
+        // `after`: the services this one needs answer their health path
+        // first. (At boot, `autostart_local_services` waits for that.)
+        if let Ok(manifest) = self.resolve_manifest(app, service_id) {
+            for dependency in &manifest.after {
+                if !self.answers_health(app, dependency) {
+                    return Err(format!(
+                        "{service_id} starts after {dependency}, which is not healthy yet: start {dependency} first"
+                    ));
+                }
+            }
+        }
         // Outside the registry lock: ending an orphan can take the grace.
         let profile = profile_dir(app)?;
         if let Some(ended) = end_orphan(&supervisor_record_path(&profile, service_id), &timing) {
@@ -975,6 +1000,22 @@ impl LocalServiceHost {
         secrets.extend(read_service_env_file(&service_env_file(
             &profile, service_id,
         ))?);
+        {
+            // The command itself, and every program `requires.commands`
+            // names: a person can install what is missing.
+            let path_var = child_path_var(&manifest.env, &secrets);
+            let label = manifest.display_name.as_deref().unwrap_or(service_id);
+            if let Err((reason, detail)) = check_command_requirements(
+                &manifest.command,
+                &manifest.requires_commands,
+                path_var.as_deref(),
+                label,
+            ) {
+                runtime.unavailable = Some(reason);
+                runtime.manifest = Some(manifest);
+                return Err(detail);
+            }
+        }
         if let Some(required) = manifest.requires_node {
             let path_var = child_path_var(&manifest.env, &secrets);
             let label = manifest.display_name.as_deref().unwrap_or(service_id);
@@ -1341,6 +1382,21 @@ impl LocalServiceHost {
             .and_then(|runtime| runtime.unavailable.clone())
     }
 
+    /// Whether `service_id` runs and answers its health path with a 2xx now.
+    pub(crate) fn answers_health(&self, app: &AppHandle, service_id: &str) -> bool {
+        let Ok(target) = self.target(service_id) else {
+            return false;
+        };
+        let health_path = self
+            .resolve_manifest(app, service_id)
+            .map(|manifest| manifest.health_path)
+            .unwrap_or_else(|_| default_health_path(service_id).to_string());
+        let Some(address) = target.base_url.strip_prefix("http://") else {
+            return false;
+        };
+        http_get_is_success(address, &health_path)
+    }
+
     pub(crate) fn target(&self, service_id: &str) -> Result<LocalServiceTarget, String> {
         if !is_supported_service_id(service_id) {
             return Err(format!("unsupported local service: {service_id}"));
@@ -1388,6 +1444,9 @@ pub(crate) fn autostart_local_services(
     }
     let mut lines = Vec::new();
     let profile = profile_dir(app).ok();
+    // Services with `after` start once what they need answers its health
+    // path, each from its own thread, so the others start at once.
+    let mut deferred: Vec<(String, Vec<String>)> = Vec::new();
     for service_id in host.service_ids(app) {
         let manifest = match host.resolve_manifest(app, &service_id) {
             Ok(manifest) => manifest,
@@ -1402,6 +1461,19 @@ pub(crate) fn autostart_local_services(
             ));
             continue;
         }
+        if !manifest.after.is_empty() {
+            lines.push(format!(
+                "{service_id}: starts once {} {} healthy",
+                manifest.after.join(", "),
+                if manifest.after.len() == 1 {
+                    "is"
+                } else {
+                    "are"
+                }
+            ));
+            deferred.push((service_id, manifest.after.clone()));
+            continue;
+        }
         lines.push(match host.start(&service_id, app, loopback_manifest) {
             Ok(status) => format!(
                 "{service_id}: started (pid {})",
@@ -1410,7 +1482,88 @@ pub(crate) fn autostart_local_services(
             Err(error) => format!("{service_id}: could not start: {error}"),
         });
     }
+    for (service_id, after) in deferred {
+        let host = host.clone();
+        let app = app.clone();
+        let loopback_manifest = loopback_manifest.clone();
+        let _ = thread::Builder::new()
+            .name(format!("gardend-service-after-{service_id}"))
+            .spawn(move || {
+                let deadline = Instant::now() + DEPENDENCY_WAIT;
+                loop {
+                    if host.shutting_down.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let waiting: Vec<&String> = after
+                        .iter()
+                        .filter(|dependency| !host.answers_health(&app, dependency))
+                        .collect();
+                    if waiting.is_empty() {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        log::warn!(
+                            "local service {service_id}: not started: {} did not answer its health path within {} s",
+                            waiting.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(", "),
+                            DEPENDENCY_WAIT.as_secs()
+                        );
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                match host.start(&service_id, &app, &loopback_manifest) {
+                    Ok(status) => log::info!(
+                        "local service {service_id}: started (pid {}) after {}",
+                        status.pid.map(|pid| pid.to_string()).unwrap_or_default(),
+                        after.join(", ")
+                    ),
+                    Err(error) => log::warn!("local service {service_id}: could not start: {error}"),
+                }
+            });
+    }
     lines
+}
+
+/// How long a service with `after` waits at boot for what it needs.
+const DEPENDENCY_WAIT: Duration = Duration::from_secs(120);
+
+/// A plain HTTP/1.0 GET to a loopback `host:port`: whether the status is 2xx.
+fn http_get_is_success(address: &str, path: &str) -> bool {
+    use std::io::Write as _;
+    let Ok(socket) = address.parse::<SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&socket, Duration::from_secs(2))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    if stream
+        .write_all(format!("GET {path} HTTP/1.0\r\nHost: {address}\r\n\r\n").as_bytes())
+        .is_err()
+    {
+        return false;
+    }
+    let mut head = [0u8; 16];
+    let mut read = 0;
+    while read < head.len() {
+        match stream.read(&mut head[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => return false,
+        }
+    }
+    let line = String::from_utf8_lossy(&head[..read]);
+    line.starts_with("HTTP/")
+        && line
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|code| code.starts_with('2'))
 }
 
 /// Whether gardend starts `service_id` when it boots: never when
@@ -1919,6 +2072,8 @@ fn resolve_service_manifest(
                 autostart: true,
                 member_access: MemberAccess::None,
                 requires_node: None,
+                requires_commands: Vec::new(),
+                after: Vec::new(),
                 display_name: None,
                 delegate_caller: false,
                 accepts_model_key: false,
@@ -1993,6 +2148,27 @@ fn read_service_manifest(
             .unwrap_or_else(|| default_proxy_mount(expected_service_id)),
         autostart: parsed.autostart.unwrap_or(true),
         member_access: parsed.member_access,
+        requires_commands: parsed
+            .requires
+            .commands
+            .iter()
+            .map(|program| program.trim().to_string())
+            .filter(|program| !program.is_empty())
+            .collect(),
+        after: {
+            let mut after = Vec::new();
+            for id in &parsed.after {
+                let id = id.trim();
+                if !is_service_id(id) || id == expected_service_id {
+                    return Err(format!(
+                        "local service manifest {}: after names {id:?}, which is not another service id",
+                        display_path(path)
+                    ));
+                }
+                after.push(id.to_string());
+            }
+            after
+        },
         requires_node: match parsed.requires.node.as_deref() {
             None => None,
             Some(raw) => Some(NodeVersion::parse(raw).ok_or_else(|| {
@@ -2113,6 +2289,57 @@ fn node_version(program: &Path, path_var: Option<&std::ffi::OsStr>) -> Result<No
 /// Check `requires.node`. Err: (the reason for the person, which
 /// `/self-host.json` and the chat panel show and which names no path; the
 /// same with the path, for gardend's log).
+/// A program as the service's child would find it: a path is checked as is,
+/// a bare name is looked up on `path_var`.
+fn find_program(command: &Path, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if command.components().count() > 1 {
+        return is_executable_file(command).then(|| command.to_path_buf());
+    }
+    let dirs: Vec<PathBuf> = path_var
+        .map(|path| std::env::split_paths(path).collect())
+        .unwrap_or_default();
+    dirs.iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(command))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The manifest's command, and each `requires.commands` entry, must be there
+/// to run: otherwise `unavailable`, naming what is missing.
+fn check_command_requirements(
+    command: &Path,
+    required: &[String],
+    path_var: Option<&std::ffi::OsStr>,
+    label: &str,
+) -> Result<(), (String, String)> {
+    let shown_path = path_var
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if find_program(command, path_var).is_none() {
+        let reason = if command.components().count() > 1 {
+            format!(
+                "{label} runs {}, which is not there or not executable. Reinstall the service, then restart gardend.",
+                display_path(command)
+            )
+        } else {
+            format!(
+                "{label} runs `{}`, which is not on gardend's PATH. Install it, or put it on gardend's PATH, then restart gardend.",
+                command.display()
+            )
+        };
+        return Err((reason.clone(), format!("{reason} (PATH: {shown_path})")));
+    }
+    for program in required {
+        if find_program(Path::new(program), path_var).is_none() {
+            let reason = format!(
+                "{label} needs `{program}`, which is not on gardend's PATH. Install it, or put it on gardend's PATH, then restart gardend."
+            );
+            return Err((reason.clone(), format!("{reason} (PATH: {shown_path})")));
+        }
+    }
+    Ok(())
+}
+
 fn check_node_requirement(
     required: NodeVersion,
     command: &Path,
@@ -2226,6 +2453,85 @@ fn push_log_line(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn requires_names_what_is_missing_and_refuses_what_it_does_not_know() {
+        let dir = std::env::temp_dir().join(format!("garden-requires-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("service.json");
+        std::fs::write(
+            &path,
+            r#"{"serviceId":"bridge","command":"python3","requires":{"python":"9.9"}}"#,
+        )
+        .unwrap();
+        let refused = read_service_manifest(&path, "bridge").unwrap_err();
+        assert!(refused.contains("python"), "{refused}");
+        std::fs::write(
+            &path,
+            r#"{"serviceId":"bridge","command":"python3","after":["bridge"]}"#,
+        )
+        .unwrap();
+        assert!(read_service_manifest(&path, "bridge")
+            .unwrap_err()
+            .contains("after"));
+        std::fs::write(
+            &path,
+            r#"{"serviceId":"bridge","command":"python3","after":["matrix"],"requires":{"commands":["uv"]}}"#,
+        )
+        .unwrap();
+        let manifest = read_service_manifest(&path, "bridge").unwrap();
+        assert_eq!(manifest.after, ["matrix"]);
+        assert_eq!(manifest.requires_commands, ["uv"]);
+
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let python = bin.join("python3");
+        std::fs::write(&python, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path_var = std::ffi::OsString::from(&bin);
+        let (missing_uv, _) = check_command_requirements(
+            Path::new("python3"),
+            &["uv".to_string()],
+            Some(&path_var),
+            "Bridge",
+        )
+        .unwrap_err();
+        assert!(missing_uv.contains("`uv`"), "{missing_uv}");
+        let (missing_cmd, _) =
+            check_command_requirements(Path::new("conduit"), &[], Some(&path_var), "Bridge")
+                .unwrap_err();
+        assert!(missing_cmd.contains("`conduit`"), "{missing_cmd}");
+        assert!(
+            check_command_requirements(Path::new("python3"), &[], Some(&path_var), "Bridge")
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_health_path_answers_only_with_a_2xx() {
+        use std::io::{Read as _, Write as _};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            for status in ["200 OK", "503 Service Unavailable"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 256];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n").as_bytes(),
+                );
+            }
+        });
+        assert!(http_get_is_success(&address, "/health"));
+        assert!(!http_get_is_success(&address, "/health"));
+        server.join().unwrap();
+        assert!(!http_get_is_success("127.0.0.1:1", "/health"));
+    }
+
     #[test]
     fn a_service_holds_a_named_grant_only_with_the_owners_consent() {
         let consent = ServiceGrant {
