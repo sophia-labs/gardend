@@ -524,6 +524,19 @@ fn control_tools() -> Value {
             },
         },
         {
+            "name": "backup_graph",
+            "description": "Owner only: write a consistent copy of one graph's folder while the engine runs (writes to that graph wait meanwhile). Placed under its id in a home's graphs/, the copy is that graph. Default place: <profile>/backups/<graphId>/<time>/<graphId>; `dir` names a new folder instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "graphId": { "type": "string" },
+                    "dir": { "type": "string", "description": "An absolute path that does not exist yet." },
+                },
+                "required": ["graphId"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "graph_info",
             "description": "One graph: owner, this credential's role, state and bound address.",
             "inputSchema": {
@@ -608,6 +621,29 @@ async fn control_mcp(
                     Err(error) => mcp_error(id, -32000, error),
                 }
             }
+            Some("backup_graph") if !matches!(caller.principal, LoopbackPrincipal::Owner) => {
+                mcp_error(id, -32003, "backup_graph is the owner's (the profile key)")
+            }
+            Some("backup_graph") => {
+                let graph_id = arguments
+                    .get("graphId")
+                    .or_else(|| arguments.get("graph_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let dir = arguments.get("dir").and_then(Value::as_str).map(std::path::PathBuf::from);
+                match dir {
+                    Some(dir) if !dir.is_absolute() => {
+                        mcp_error(id, -32602, "backup_graph: dir must be an absolute path")
+                    }
+                    dir => match crate::graph_backup::backup_graph_running(&state.app, &graph_id, dir)
+                        .await
+                    {
+                        Ok(result) => mcp_success(id, tool_result(result)),
+                        Err(error) => mcp_error(id, -32000, error),
+                    },
+                }
+            }
             Some("create_graph") if !caller.holds("graphs.write") => {
                 mcp_error(id, -32003, "create_graph needs the graphs.write scope")
             }
@@ -636,7 +672,7 @@ async fn control_mcp(
                 id,
                 -32601,
                 format!(
-                    "unknown control tool {}: a local Sophia has list_graphs, create_graph and graph_info",
+                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info and backup_graph",
                     other.unwrap_or("(none)")
                 ),
             ),

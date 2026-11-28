@@ -120,6 +120,7 @@ mod geist_song_projection;
 mod geist_song_rdf;
 mod geist_song_service;
 mod geist_song_store;
+mod graph_backup;
 mod graph_catalog_projection;
 mod graph_catalog_store;
 mod graph_duplicate_service;
