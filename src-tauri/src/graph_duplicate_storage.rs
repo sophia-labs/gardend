@@ -585,16 +585,17 @@ fn rewrite_duplicate_graph_manifests(
         );
         object.insert(
             "localPath".to_string(),
-            serde_json::Value::String(display_path(
+            serde_json::Value::String(crate::storage::graph_relative_path(
+                published_graph_dir,
                 &documents_dir(published_graph_dir).join(&document_id),
             )),
         );
         object.insert(
             "ydocStatePath".to_string(),
-            serde_json::Value::String(display_path(&document_ydoc_state_path(
+            serde_json::Value::String(crate::storage::graph_relative_path(
                 published_graph_dir,
-                &document_id,
-            ))),
+                &document_ydoc_state_path(published_graph_dir, &document_id),
+            )),
         );
         rewrite_duplicate_document_ydoc(
             staged_graph_dir,
@@ -1033,10 +1034,10 @@ fn rewrite_original_manifest_for_publication(
         return Ok(());
     }
     let mut manifest = read_original_manifest(staged_original_dir)?;
-    manifest.local_path = display_path(&original_manifest_file_path(
+    manifest.local_path = crate::original_file_manifest_store::original_at_rest_path(
         published_original_dir,
-        &manifest.filename,
-    )?);
+        &original_manifest_file_path(published_original_dir, &manifest.filename)?,
+    );
     write_json(&manifest_path, &manifest).map_err(Into::into)
 }
 

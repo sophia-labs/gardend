@@ -91,7 +91,14 @@ mod tests {
         assert_eq!(first.filename, ".._Unsafe Name.txt");
         assert_eq!(first.mime_type, "application/octet-stream");
         assert_eq!(first.size_bytes, 5);
-        assert!(Path::new(&first.local_path).is_file());
+        // Relative to the graph folder (`<graph>/<kind>/<id>/original`), never absolute.
+        assert!(!Path::new(&first.local_path).is_absolute());
+        assert!(original_dir.join(&first.filename).is_file());
+        assert!(
+            first.local_path.ends_with(&first.filename),
+            "{}",
+            first.local_path
+        );
 
         let second =
             save_original_bytes_to_dir(&original_dir, "renamed.md", "text/markdown", b"# title\n")
@@ -202,24 +209,25 @@ mod tests {
 
     #[test]
     fn rewrite_manifest_repairs_copied_local_path() {
+        // A graph folder's layout: <graph>/artifacts/<id>/original.
         let source_root = temp_original_dir();
-        let original_dir = source_root.join("original");
+        let original_dir = source_root.join("artifacts").join("a1").join("original");
         let manifest =
             save_original_bytes_to_dir(&original_dir, "original.txt", "text/plain", b"before move")
                 .unwrap();
         let stale_path = manifest.local_path;
         let moved_root = temp_original_dir();
         fs::rename(&source_root, &moved_root).unwrap();
-        let moved_original_dir = moved_root.join("original");
+        let moved_original_dir = moved_root.join("artifacts").join("a1").join("original");
 
         rewrite_original_manifest_local_path(&moved_original_dir).unwrap();
         let repaired =
             read_json::<OriginalFileManifest>(&moved_original_dir.join("manifest.json")).unwrap();
-        assert_ne!(repaired.local_path, stale_path);
-        assert_eq!(
-            repaired.local_path,
-            display_path(&moved_original_dir.join("original.txt"))
-        );
+        // Relative at rest, so a move changes nothing it says.
+        assert_eq!(repaired.local_path, stale_path);
+        assert_eq!(repaired.local_path, "artifacts/a1/original/original.txt");
+        assert!(!Path::new(&repaired.local_path).is_absolute());
+        assert!(moved_original_dir.join(&repaired.filename).is_file());
 
         fs::remove_dir_all(moved_root).unwrap();
     }

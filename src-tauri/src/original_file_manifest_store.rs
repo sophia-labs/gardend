@@ -34,7 +34,7 @@ pub(crate) fn write_original_manifest(
             mime_type.to_string()
         },
         size_bytes,
-        local_path: display_path(file_path),
+        local_path: original_at_rest_path(original_dir, file_path),
         created_at,
         updated_at: updated_at.clone(),
     };
@@ -43,7 +43,23 @@ pub(crate) fn write_original_manifest(
 }
 
 pub(crate) fn read_original_manifest(original_dir: &Path) -> Result<OriginalFileManifest, String> {
-    read_json::<OriginalFileManifest>(&original_dir.join("manifest.json")).map_err(Into::into)
+    let mut manifest = read_json::<OriginalFileManifest>(&original_dir.join("manifest.json"))
+        .map_err(String::from)?;
+    // Where the file is now, whatever an older engine wrote.
+    if let Ok(file) = original_manifest_file_path(original_dir, &manifest.filename) {
+        manifest.local_path = original_at_rest_path(original_dir, &file);
+    }
+    Ok(manifest)
+}
+
+/// An original's path as its manifest keeps it: relative to the graph folder
+/// (`<graph>/{artifacts,images,documents}/<id>/original/<file>`), never the
+/// machine's absolute path.
+pub(crate) fn original_at_rest_path(original_dir: &Path, file_path: &Path) -> String {
+    match original_dir.ancestors().nth(3) {
+        Some(graph_dir) => crate::storage::graph_relative_path(graph_dir, file_path),
+        None => crate::storage::graph_relative_path(original_dir, file_path),
+    }
 }
 
 pub(crate) fn original_manifest_file_path(
@@ -88,9 +104,9 @@ pub(crate) fn rewrite_original_manifest_local_path(original_dir: &Path) -> Resul
         return Ok(());
     }
     let mut manifest = read_original_manifest(original_dir)?;
-    manifest.local_path = display_path(&original_manifest_file_path(
+    manifest.local_path = original_at_rest_path(
         original_dir,
-        &manifest.filename,
-    )?);
+        &original_manifest_file_path(original_dir, &manifest.filename)?,
+    );
     write_json(&manifest_path, &manifest).map_err(Into::into)
 }

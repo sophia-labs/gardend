@@ -1225,10 +1225,14 @@ mod tests {
                 )
                 .expect("target stale-cold document");
                 assert!(stale_target.body.contains("newer hot sidecar sentinel"));
-                assert!(stale_target.local_path.contains(target_graph_id));
+                // Relative to the target graph's folder: no staging path,
+                // no machine path.
+                assert!(stale_target.local_path.contains(stale_document_id));
                 assert!(!stale_target.local_path.contains(".graph-staging"));
-                assert!(stale_target.ydoc_state_path.contains(target_graph_id));
+                assert!(!std::path::Path::new(&stale_target.local_path).is_absolute());
+                assert!(stale_target.ydoc_state_path.contains(stale_document_id));
                 assert!(!stale_target.ydoc_state_path.contains(".graph-staging"));
+                assert!(!std::path::Path::new(&stale_target.ydoc_state_path).is_absolute());
                 let hot_target = crate::document_service::read_document(
                     app.clone(),
                     target_graph_id.to_string(),
@@ -1247,7 +1251,7 @@ mod tests {
                         .expect("target original manifest");
                 assert_eq!(
                     target_original.local_path,
-                    display_path(&target_original_dir.join("source.txt"))
+                    format!("documents/{stale_document_id}/original/source.txt")
                 );
                 assert!(!target_original.local_path.contains(".graph-staging"));
                 let workspace: serde_json::Value = crate::storage::read_json(
