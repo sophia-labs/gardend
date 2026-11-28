@@ -3157,6 +3157,15 @@ async fn apply_lifecycle_operation(
     // that window publishes this create's identity rather than minting its
     // own (`document_incarnation_store::reservations`). Held to the end of
     // this function, past the publish.
+    //
+    // Known gap: the reservation lives in memory. A crash between the
+    // document.write below and the publish leaves the document without an
+    // identity, and the first reader after restart mints one, so the create's
+    // repair then fails as a Mismatch (it no longer wipes the document:
+    // `created_already`). Closing it means carrying the requested incarnation
+    // in the journaled document.write payload and publishing it inside the
+    // write, before the document is readable.
+
     let _reservation = match (action, new_document_incarnation.as_deref()) {
         (DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate, Some(requested)) => {
             let graph_dir = existing_graph_dir(app, graph_id).map_err(AppError::storage)?;
