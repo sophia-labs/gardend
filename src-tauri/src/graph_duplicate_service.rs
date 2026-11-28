@@ -71,19 +71,28 @@ impl DuplicateTestControl {
     }
 }
 
+/// How a duplicate is made beyond its ids and title.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DuplicateOptions {
+    /// Keep the source's `createdAt` (restoring a graph under a new id)
+    /// instead of stamping now (a new copy).
+    pub(crate) preserve_created_at: bool,
+}
+
 pub(crate) async fn duplicate_graph(
     app: AppHandle,
     source_graph_id: String,
     new_graph_id: String,
     new_title: Option<String>,
+    options: DuplicateOptions,
 ) -> Result<serde_json::Value, String> {
     #[cfg(test)]
     {
-        duplicate_graph_inner(app, source_graph_id, new_graph_id, new_title, None).await
+        duplicate_graph_inner(app, source_graph_id, new_graph_id, new_title, options, None).await
     }
     #[cfg(not(test))]
     {
-        duplicate_graph_inner(app, source_graph_id, new_graph_id, new_title).await
+        duplicate_graph_inner(app, source_graph_id, new_graph_id, new_title, options).await
     }
 }
 
@@ -92,6 +101,7 @@ async fn duplicate_graph_inner(
     source_graph_id: String,
     new_graph_id: String,
     new_title: Option<String>,
+    options: DuplicateOptions,
     #[cfg(test)] test_control: Option<Arc<DuplicateTestControl>>,
 ) -> Result<serde_json::Value, String> {
     validate_local_id(&source_graph_id, "source_graph_id")?;
@@ -148,7 +158,11 @@ async fn duplicate_graph_inner(
         origin: source_graph.origin.clone(),
         provider_id: source_graph.provider_id.clone(),
         local_path: display_path(&target_graph_dir),
-        created_at: now.clone(),
+        created_at: if options.preserve_created_at {
+            source_graph.created_at.clone()
+        } else {
+            now.clone()
+        },
         incarnation_id: Some(Uuid::new_v4().to_string()),
         updated_at: now,
         capabilities: source_graph.capabilities.clone(),
@@ -197,6 +211,9 @@ async fn duplicate_graph_inner(
         "artifactCount": copy_counts.artifacts,
         "image_count": copy_counts.images,
         "imageCount": copy_counts.images,
+        "restore_point_count": copy_counts.restore_points,
+        "restorePointCount": copy_counts.restore_points,
+        "createdAt": target_graph.created_at.clone(),
         "s3_objects_copied": copy_counts.documents + copy_counts.artifacts + copy_counts.images,
         "local_objects_copied": copy_counts.documents + copy_counts.artifacts + copy_counts.images,
         "rdf_quad_count": rdf_quad_count,
@@ -595,6 +612,7 @@ mod tests {
                         source_graph_id.to_string(),
                         target_graph_id.to_string(),
                         None,
+                        DuplicateOptions::default(),
                         Some(duplicate_control),
                     )
                     .await
@@ -785,6 +803,7 @@ mod tests {
                         source_graph_id.to_string(),
                         target_graph_id.to_string(),
                         None,
+                        DuplicateOptions::default(),
                         Some(duplicate_control),
                     )
                     .await
@@ -885,6 +904,7 @@ mod tests {
                     source_graph_id.to_string(),
                     target_graph_id.to_string(),
                     None,
+                    DuplicateOptions::default(),
                     None,
                 )
                 .await
@@ -973,6 +993,7 @@ mod tests {
                         source_graph_id.to_string(),
                         target_graph_id.clone(),
                         None,
+                        DuplicateOptions::default(),
                         Some(Arc::new(control)),
                     )
                     .await
@@ -1213,6 +1234,7 @@ mod tests {
                     source_graph_id.to_string(),
                     target_graph_id.to_string(),
                     None,
+                    DuplicateOptions::default(),
                     None,
                 )
                 .await
@@ -1342,6 +1364,7 @@ mod tests {
                         source_graph_id.to_string(),
                         target_graph_id.to_string(),
                         None,
+                        DuplicateOptions::default(),
                         Some(duplicate_control),
                     )
                     .await

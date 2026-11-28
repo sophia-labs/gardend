@@ -55,8 +55,22 @@ pub(super) async fn mcp_local_duplicate_graph(
     let new_graph_id = mcp_arg_string(arguments, &["new_graph_id", "newGraphId"])
         .ok_or_else(|| "new_graph_id is required".to_string())?;
     let new_title = mcp_arg_string(arguments, &["new_title", "newTitle"]);
+    let preserve_created_at = arguments
+        .get("preserveCreatedAt")
+        .or_else(|| arguments.get("preserve_created_at"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
 
-    duplicate_graph(app, source_graph_id, new_graph_id, new_title).await
+    duplicate_graph(
+        app,
+        source_graph_id,
+        new_graph_id,
+        new_title,
+        crate::graph_duplicate_service::DuplicateOptions {
+            preserve_created_at,
+        },
+    )
+    .await
 }
 
 pub(super) async fn mcp_local_manage_graph(

@@ -93,6 +93,10 @@ pub(super) struct GraphDuplicateInput {
     pub(super) new_graph_id: String,
     #[serde(default, alias = "new_title")]
     pub(super) new_title: Option<String>,
+    /// Keep the source's creation time (a graph restored under a new id),
+    /// rather than now (a new copy).
+    #[serde(default, alias = "preserve_created_at")]
+    pub(super) preserve_created_at: bool,
 }
 
 #[derive(Debug, Deserialize)]

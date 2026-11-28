@@ -373,6 +373,7 @@ pub(super) struct DuplicateGraphCopyCounts {
     pub(super) documents: usize,
     pub(super) artifacts: usize,
     pub(super) images: usize,
+    pub(super) restore_points: usize,
 }
 
 pub(super) fn copy_duplicate_graph_files(
@@ -390,12 +391,167 @@ pub(super) fn copy_duplicate_graph_files(
         )?;
     }
     ensure_graph_index_dirs(staged_graph_dir)?;
-    rewrite_duplicate_graph_manifests(
+    let mut counts = rewrite_duplicate_graph_manifests(
         staged_graph_dir,
         published_graph_dir,
         source_graph_id,
         new_graph_id,
-    )
+    )?;
+    counts.restore_points = copy_duplicate_restore_points(
+        source_graph_dir,
+        staged_graph_dir,
+        source_graph_id,
+        new_graph_id,
+    )?;
+    Ok(counts)
+}
+
+/// The source's restore points, carried to the copy under the new id: each
+/// one its index lists (one being written is not listed yet, so it is not
+/// half-copied), its manifest, workspace bundle and document states, with
+/// every reference to the source graph moved to the new one, as the live
+/// workspace and documents are. Answers how many were carried.
+fn copy_duplicate_restore_points(
+    source_graph_dir: &Path,
+    staged_graph_dir: &Path,
+    source_graph_id: &str,
+    new_graph_id: &str,
+) -> Result<usize, String> {
+    use crate::time_travel_paths::{restore_point_index_path, restore_points_dir};
+    use yrs::updates::decoder::Decode;
+    use yrs::{ReadTxn, StateVector, Transact, Update};
+
+    let source_index_path = restore_point_index_path(source_graph_dir);
+    if !source_index_path.is_file() {
+        return Ok(0);
+    }
+    let mut index = read_json::<serde_json::Value>(&source_index_path)?;
+    let listed: Vec<String> = index
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .get("restore_point_id")
+                        .and_then(serde_json::Value::as_str)
+                })
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let target_root = restore_points_dir(staged_graph_dir);
+    if target_root.exists() {
+        remove_dir_all(&target_root)
+            .map_err(|error| format!("remove duplicate restore points: {error}"))?;
+    }
+    create_dir_all(&target_root)?;
+    let rewrite_update = |path: &Path, document: bool| -> Result<(), String> {
+        if !path.is_file() {
+            return Ok(());
+        }
+        let bytes = read_bytes(path)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let update = Update::decode_v1(&bytes).map_err(|error| {
+            format!("decode restore point state {}: {error}", display_path(path))
+        })?;
+        if update.is_empty() {
+            return Ok(());
+        }
+        let doc = yrs::Doc::new();
+        doc.transact_mut().apply_update(update).map_err(|error| {
+            format!("apply restore point state {}: {error}", display_path(path))
+        })?;
+        let changed = if document {
+            rewrite_document_graph_refs(&doc, source_graph_id, new_graph_id)
+        } else {
+            rewrite_workspace_graph_refs(&doc, source_graph_id, new_graph_id)
+        };
+        if changed {
+            let encoded = doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            write_bytes(path, &encoded).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    };
+    let mut carried = Vec::new();
+    let mut hashes: Vec<(String, String)> = Vec::new();
+    for restore_point_id in listed {
+        crate::ids::validate_local_id(&restore_point_id, "restore point id")?;
+        let source = restore_points_dir(source_graph_dir).join(&restore_point_id);
+        if !source.join("manifest.json").is_file() {
+            continue;
+        }
+        let target = target_root.join(&restore_point_id);
+        copy_directory_contents(&source, &target)?;
+        for json_file in ["manifest.json", "workspace.json"] {
+            let path = target.join(json_file);
+            if !path.is_file() {
+                continue;
+            }
+            let mut value = read_json::<serde_json::Value>(&path)?;
+            rewrite_duplicate_json_references(&mut value, source_graph_id, new_graph_id);
+            write_json(&path, &value).map_err(|error| error.to_string())?;
+        }
+        // The manifest's hash covers its graph id: recompute it.
+        let manifest_path = target.join("manifest.json");
+        let mut manifest =
+            read_json::<crate::time_travel_types::RestorePointManifest>(&manifest_path)?;
+        manifest.content_hash_sha256 = crate::time_travel_service::manifest_content_hash(&manifest);
+        hashes.push((
+            restore_point_id.clone(),
+            manifest.content_hash_sha256.clone(),
+        ));
+        write_json(&manifest_path, &manifest).map_err(|error| error.to_string())?;
+        rewrite_update(&target.join("workspace.bin"), false)?;
+        for entry in fs::read_dir(target.join("documents"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.path().extension().is_some_and(|ext| ext == "bin") {
+                rewrite_update(&entry.path(), true)?;
+            }
+        }
+        carried.push(restore_point_id);
+    }
+    // The index lists exactly what was carried, under the new graph.
+    if let Some(entries) = index
+        .get_mut("entries")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        entries.retain(|entry| {
+            entry
+                .get("restore_point_id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| carried.iter().any(|carried| carried == id))
+        });
+    }
+    if let Some(entries) = index
+        .get_mut("entries")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for entry in entries {
+            let id = entry
+                .get("restore_point_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            if let Some((_, hash)) = hashes
+                .iter()
+                .find(|(carried, _)| Some(carried) == id.as_ref())
+            {
+                entry["content_hash_sha256"] = serde_json::Value::String(hash.clone());
+            }
+        }
+    }
+    rewrite_duplicate_json_references(&mut index, source_graph_id, new_graph_id);
+    write_json(&restore_point_index_path(staged_graph_dir), &index)
+        .map_err(|error| error.to_string())?;
+    Ok(carried.len())
 }
 
 fn replace_duplicate_documents_from_source(
@@ -654,6 +810,20 @@ fn rewrite_duplicate_workspace_ydoc(
             display_path(&state_path)
         )
     })?;
+    let changed = rewrite_workspace_graph_refs(&doc, source_graph_id, new_graph_id);
+    if changed {
+        let update = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        write_bytes(&state_path, &update).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// A workspace Y.Doc's references to its own graph (wires' target and scene
+/// graphs, storage keys) moved to `new_graph_id`. Whether anything changed.
+fn rewrite_workspace_graph_refs(doc: &yrs::Doc, source_graph_id: &str, new_graph_id: &str) -> bool {
+    use yrs::{Any, Map, Out, ReadTxn, Transact};
     let (wire_maps, storage_maps) = {
         let txn = doc.transact();
         let wire_maps = txn
@@ -706,13 +876,7 @@ fn rewrite_duplicate_workspace_ydoc(
             }
         }
     }
-    if changed {
-        let update = doc
-            .transact()
-            .encode_state_as_update_v1(&StateVector::default());
-        write_bytes(&state_path, &update).map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    changed
 }
 
 fn rewrite_duplicate_workspace_snapshot(
@@ -852,33 +1016,7 @@ fn rewrite_duplicate_document_ydoc(
             display_path(&state_path)
         )
     })?;
-    let elements = {
-        let fragment = doc.get_or_insert_xml_fragment("content");
-        let txn = doc.transact();
-        let mut elements = Vec::new();
-        for child in fragment.children(&txn) {
-            if let XmlOut::Element(element) = child {
-                collect_element_tree(&txn, element, &mut elements);
-            }
-        }
-        elements
-    };
-    let mut changed = false;
-    {
-        let mut txn = doc.transact_mut();
-        for element in elements {
-            for key in ["targetGraphId", "target_graph_id"] {
-                let is_self_reference = matches!(
-                    element.get_attribute(&txn, key),
-                    Some(Out::Any(Any::String(value))) if value.as_ref() == source_graph_id
-                );
-                if is_self_reference {
-                    element.insert_attribute(&mut txn, key, new_graph_id);
-                    changed = true;
-                }
-            }
-        }
-    }
+    let changed = rewrite_document_graph_refs(&doc, source_graph_id, new_graph_id);
     let encoded = if changed {
         let encoded = doc
             .transact()
@@ -911,6 +1049,55 @@ fn rewrite_duplicate_document_ydoc(
         serde_json::Value::String(BASE64_STANDARD.encode(encoded)),
     );
     Ok(())
+}
+
+/// A document Y.Doc's elements that name their own graph
+/// (`targetGraphId`) moved to `new_graph_id`. Whether anything changed.
+fn rewrite_document_graph_refs(doc: &yrs::Doc, source_graph_id: &str, new_graph_id: &str) -> bool {
+    use yrs::types::xml::{XmlFragment, XmlOut};
+    use yrs::{Any, Out, ReadTxn, Transact, Xml, XmlElementRef};
+
+    fn collect_element_tree<T: ReadTxn>(
+        txn: &T,
+        element: XmlElementRef,
+        elements: &mut Vec<XmlElementRef>,
+    ) {
+        for child in element.children(txn) {
+            if let XmlOut::Element(child) = child {
+                collect_element_tree(txn, child, elements);
+            }
+        }
+        elements.push(element);
+    }
+
+    let elements = {
+        let fragment = doc.get_or_insert_xml_fragment("content");
+        let txn = doc.transact();
+        let mut elements = Vec::new();
+        for child in fragment.children(&txn) {
+            if let XmlOut::Element(element) = child {
+                collect_element_tree(&txn, element, &mut elements);
+            }
+        }
+        elements
+    };
+    let mut changed = false;
+    {
+        let mut txn = doc.transact_mut();
+        for element in elements {
+            for key in ["targetGraphId", "target_graph_id"] {
+                let is_self_reference = matches!(
+                    element.get_attribute(&txn, key),
+                    Some(Out::Any(Any::String(value))) if value.as_ref() == source_graph_id
+                );
+                if is_self_reference {
+                    element.insert_attribute(&mut txn, key, new_graph_id);
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn rewrite_duplicate_document_history(
