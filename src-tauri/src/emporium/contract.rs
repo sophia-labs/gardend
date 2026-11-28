@@ -532,9 +532,19 @@ impl VocabularyContract {
                     self.name
                 ));
             }
-            let target = self
-                .classes
-                .get(*kind)
+            let class = self.classes.get(*kind);
+            // Only current-state classes are the caller's to author; a
+            // derived class (`derived-materialize`) belongs to the code that
+            // derives it, and a generic batch never writes it.
+            if class.and_then(|class| class.dispatch_mode.as_deref())
+                != Some("current-state-materialize")
+            {
+                return Err(format!(
+                    "vocab '{}' has no 'projection:*' write_target, and its class {kind} is not current state a caller authors",
+                    self.name
+                ));
+            }
+            let target = class
                 .and_then(|class| class.store_target.clone())
                 .unwrap_or_default();
             targets.insert(target);
@@ -1195,6 +1205,9 @@ mod tests {
         assert!(wf.generic_projection_target(&["Run"]).is_err());
         assert!(wf.generic_projection_target(&["Operation", "Run"]).is_err());
         assert!(wf.generic_projection_target(&[]).is_err());
+        // A derived class is never a generic batch's, though it names a sink.
+        let pdf = crate::emporium::contract::get_vocabulary("garden-pdf-source").unwrap();
+        assert!(pdf.generic_projection_target(&["PdfOriginal"]).is_err());
     }
 
     #[test]
