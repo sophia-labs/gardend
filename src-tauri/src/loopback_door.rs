@@ -601,7 +601,12 @@ fn api_keys_caller(
         Err(loopback_error(
             StatusCode::FORBIDDEN,
             &format!(
-                "api keys are the owner's: this needs the owner key, or a token holding loopback.tokens.write and {scope}"
+                "api keys are the owner's: this needs the owner key, or a token holding {}",
+                if scope == "loopback.tokens.write" {
+                    scope.to_string()
+                } else {
+                    format!("loopback.tokens.write and {scope}")
+                }
             ),
         ))
     }
