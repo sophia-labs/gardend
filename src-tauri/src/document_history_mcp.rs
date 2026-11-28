@@ -75,7 +75,7 @@ pub(super) fn mcp_local_read_document_at_snapshot(
     let payload = document_snapshot_for_read(&graph_dir, &graph_id, &document_id, &snapshot_id)?;
     let content = snapshot_blocks_markdown(&payload.blocks);
 
-    Ok(serde_json::json!({
+    let mut result = serde_json::json!({
         "graph_id": graph_id.clone(),
         "graphId": graph_id,
         "document_id": document_id.clone(),
@@ -84,5 +84,14 @@ pub(super) fn mcp_local_read_document_at_snapshot(
         "snapshotId": snapshot_id,
         "content": content,
         "source": "local-document-history",
-    }))
+    });
+    // The stored document as it was, block ids and formatting included: what
+    // `write_document {content: <tiptapXml>, format: "xml"}` takes unchanged,
+    // so a restore keeps the snapshot's blocks instead of re-parsing markdown.
+    // Absent for a snapshot stored without it.
+    if !payload.tiptap_xml.trim().is_empty() {
+        result["tiptapXml"] = serde_json::json!(payload.tiptap_xml);
+        result["title"] = serde_json::json!(payload.title);
+    }
+    Ok(result)
 }
