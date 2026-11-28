@@ -66,6 +66,10 @@ pub(super) struct McpBlockDeletePayload {
     block_ids: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     block_id: Option<serde_json::Value>,
+    /// The document revision the caller read; a delete against another is
+    /// refused, as every other write's `expectedRevision` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_revision: Option<serde_json::Value>,
 }
 
 pub(super) fn mcp_block_insert_payload(arguments: &serde_json::Value) -> McpBlockInsertPayload {
@@ -127,6 +131,11 @@ pub(super) fn mcp_block_delete_payload(arguments: &serde_json::Value) -> McpBloc
         block_id: arguments
             .get("blockId")
             .or_else(|| arguments.get("block_id"))
+            .cloned(),
+        expected_revision: arguments
+            .get("expectedRevision")
+            .or_else(|| arguments.get("expected_revision"))
+            .filter(|value| !value.is_null())
             .cloned(),
     }
 }

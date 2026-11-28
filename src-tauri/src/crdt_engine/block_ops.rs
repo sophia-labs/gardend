@@ -1255,8 +1255,9 @@ fn blocks_from_insert_payload(
         super::block_contract::normalise_doc_content_at(&nodes, operation_id, prefix);
     // A tiptapJson or blocks carrier may send a block with no id (nested ones too): mint it here,
     // seeded by the operation id, so the room stores an id a later read can hand back.
-    super::block_contract::mint_missing_block_ids(&mut nodes, operation_id, prefix);
+    let minted = super::block_contract::mint_missing_block_ids(&mut nodes, operation_id, prefix);
     warnings.extend(receipts);
+    warnings.extend(minted);
     Ok((nodes, warnings))
 }
 
@@ -1824,6 +1825,19 @@ async fn block_edit_text(
 }
 
 /// Port of applyBlockDelete.
+/// The stored revision of the context's document (0 when it has no record).
+fn stored_document_revision(ctx: &DocContext) -> u64 {
+    crate::document_paths::document_dir(&ctx.graph_dir, &ctx.document_id)
+        .ok()
+        .map(|dir| dir.join("document.json"))
+        .filter(|manifest| manifest.is_file())
+        .and_then(|manifest| {
+            crate::document_record_store::read_document_record_cold(&ctx.graph_dir, &manifest).ok()
+        })
+        .map(|record| record.revision)
+        .unwrap_or(0)
+}
+
 async fn block_delete(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperationResult<Value> {
     let document_id = require_document_id(operation, "block.delete")?;
     let payload = obj(&operation.payload);
@@ -1835,6 +1849,42 @@ async fn block_delete(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperat
     }
 
     let ctx = document_context(app, operation, &document_id).await?;
+    // `expectedRevision`, as every other write takes it: the revision the
+    // caller read. One more than it with every requested block already gone
+    // is this delete's own replay (nothing to do); anything else is refused.
+    if let Some(expected) = payload.get("expectedRevision").filter(|v| !v.is_null()) {
+        let expected = expected.as_u64().ok_or_else(|| {
+            ApplyOperationError::terminal("expectedRevision must be a non-negative integer")
+        })?;
+        let current = stored_document_revision(&ctx);
+        if current != expected {
+            let wanted = requested.clone();
+            let any_present = ctx
+                .room
+                .with_doc(move |doc| {
+                    let txn = yrs::Transact::transact(doc);
+                    match txn.get_xml_fragment("content") {
+                        Some(fragment) => {
+                            let index = index_blocks_in_fragment(&txn, &fragment);
+                            wanted.iter().any(|id| index.contains_key(id))
+                        }
+                        None => false,
+                    }
+                })
+                .await;
+            if current == expected.saturating_add(1) && !any_present {
+                return Ok(json!({
+                    "success": true,
+                    "deleted": [],
+                    "missing": requested,
+                    "replay": true,
+                }));
+            }
+            return Err(ApplyOperationError::terminal(format!(
+                "revision conflict: expected {expected}, actual {current}"
+            )));
+        }
+    }
     let (deleted, missing, remaining) = ctx
         .room
         .update_doc_classified(move |_doc, txn| {

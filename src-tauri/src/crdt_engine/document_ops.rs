@@ -296,12 +296,13 @@ pub(crate) async fn document_write_classified(
         );
         // A block the caller sent without an id is given one now, so the room stores it
         // (a projection would otherwise invent a new random id for it on every read).
-        super::block_contract::mint_missing_block_ids(
+        let minted = super::block_contract::mint_missing_block_ids(
             &mut nodes,
             &operation.operation_id,
             receipt_prefix,
         );
         warnings.extend(receipts);
+        warnings.extend(minted);
         json!({"type": "doc", "content": nodes})
     };
 
@@ -797,7 +798,14 @@ fn keep_trailing_empty_paragraph(
     mut desired: DesiredFragment,
     policy: &WritePolicy,
 ) -> DesiredFragment {
-    if policy.format == SourceFormat::Restore {
+    // XML and TipTap JSON state the whole document, empty paragraphs included
+    // and with their ids, as a restore does: a full-document write in them
+    // replaces the document exactly (a kept trailing paragraph left the wiped
+    // note's empty block behind a restore, once with its id twice).
+    if matches!(
+        policy.format,
+        SourceFormat::Restore | SourceFormat::Xml | SourceFormat::TiptapJson
+    ) {
         return desired;
     }
     let is_empty_paragraph = |child: &minimal_edit::CurrentChild| {
@@ -816,12 +824,34 @@ fn keep_trailing_empty_paragraph(
         Some(minimal_edit::DesiredChild::Element(node))
             if node.tag == "paragraph" && node.children.is_empty()
     );
-    if current.children.last().is_some_and(is_empty_paragraph) && !desired_ends_empty {
+    // Never keep a paragraph whose id the write states elsewhere: no write
+    // may leave one block id twice.
+    let trailing_id_stated = match current.children.last() {
+        Some(minimal_edit::CurrentChild::Element(node)) => node
+            .id
+            .as_deref()
+            .is_some_and(|id| desired_states_id(&desired.children, id)),
+        _ => false,
+    };
+    if current.children.last().is_some_and(is_empty_paragraph)
+        && !desired_ends_empty
+        && !trailing_id_stated
+    {
         let trailing =
             minimal_edit::model::desired_from_tiptap_nodes(&[json!({"type": "paragraph"})], policy);
         desired.children.extend(trailing.children);
     }
     desired
+}
+
+/// Whether any desired element, at any depth, carries block id `id`.
+fn desired_states_id(children: &[minimal_edit::DesiredChild], id: &str) -> bool {
+    children.iter().any(|child| match child {
+        minimal_edit::DesiredChild::Element(node) => {
+            node.id.as_deref() == Some(id) || desired_states_id(&node.children, id)
+        }
+        minimal_edit::DesiredChild::Text(_) => false,
+    })
 }
 
 /// Every string under an id key (`id`, `blockId`, `data-block-id`) anywhere in a caller's payload value: the

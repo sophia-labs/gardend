@@ -237,7 +237,7 @@
     },
     "delete_blocks": {
       "required": ["documentId", "graphId"],
-      "properties": ["blockId", "blockIds", "documentId", "graphId"]
+      "properties": ["blockId", "blockIds", "documentId", "expectedRevision", "graphId"]
     },
     "search_documents": {
       "required": ["graphId"],

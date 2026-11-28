@@ -2035,6 +2035,14 @@
           },
           "blockId": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The document revision the delete was planned against; any other revision is refused with a revision conflict."
           }
         }
       }
