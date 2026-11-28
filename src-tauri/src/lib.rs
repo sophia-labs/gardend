@@ -606,6 +606,14 @@ pub mod headless {
         )
     }
 
+    /// Gardend's clean exit: remove `<profile>/loopback.json` if it still
+    /// names this process (a crash leaves it). `Ok(true)` when removed.
+    pub fn remove_own_loopback_manifest(
+        handle: &crate::app_runtime::AppHandle,
+    ) -> Result<bool, String> {
+        crate::loopback_server::remove_own_loopback_manifest(handle)
+    }
+
     /// Stop every supervised local service and its whole process group, and
     /// start none again: gardend's exit path. Blocks up to the stop grace.
     pub fn stop_local_services(handle: &crate::app_runtime::AppHandle) {

@@ -84,8 +84,10 @@ run** — a stale store lock makes the spawn fail.
 ## Self-hosting: `gardend serve`
 
 `gardend` with a verb is a friendly way to run your own Sophia on your own
-machine. With **no** verb it is the hosted cell, exactly as before (the knobs
-below); nothing here changes that path. The step-by-step guide, from a
+machine. `gardend cell`, or **no** verb at all, is the hosted cell, exactly as
+before (the knobs below); nothing here changes that path. An unknown verb is a
+usage error (exit 2) and starts nothing. A clean stop (SIGTERM, Ctrl-C, idle)
+removes the `<profile>/loopback.json` it wrote; a crash leaves it. The step-by-step guide, from a
 "Download my gardens" archive to a Sophia reached from anywhere through a
 Cloudflare Tunnel with Cloudflare Access as the login, is
 [`self-host-cloudflare-tunnel.md`](self-host-cloudflare-tunnel.md).
@@ -159,9 +161,11 @@ gardend token revoke <id>        # the full id, or the 8 characters `list` shows
 
 Scoped, expiring client tokens for the profile, sent as
 `Authorization: Bearer <token>` to the REST API and `/mcp`. In `token`
-commands `--grant` is the grant (`--profile` is an alias): `read-only` (the
+commands `--grant` is the grant: `read-only` (the
 default), `authoring`, `member`, `rdf-admin` or `session-all`; the profile
-directory is `--profile-dir`, else `GARDEN_PROFILE_DIR`, else the default above.
+directory is `--profile <dir>` (or `--profile-dir`), as in every verb, else
+`GARDEN_PROFILE_DIR`, else the default above. `--profile <grant>` (a grant id)
+still names the grant, with a deprecation note.
 Give agents and other people **`member`**: the grant Cloudflare Access members
 get (below), which is every read, the `authoring` writes and MCP tool calls.
 `read-only` and `authoring` cannot call MCP tools (`mcp.tools.call`), and

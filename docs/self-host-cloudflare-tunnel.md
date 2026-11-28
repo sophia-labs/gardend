@@ -319,8 +319,8 @@ It prints the token once. Use `"args": ["--backend", "http://127.0.0.1:7674/mcp"
 An agent that must also delete things or load RDF needs `--grant session-all`, which has every right. `read-only` and
 `authoring` tokens cannot use Sophia's tools. `--grant member` needs gardend 0.1.3 or newer: with 0.1.2, use
 `--grant session-all`. `gardend token list --profile-dir ~/sophia` shows your tokens, and
-`gardend token revoke <id> --profile-dir ~/sophia` turns one off at once. In `token` commands, `--grant` (or `--profile`)
-is the level of access, and `--profile-dir` is the folder.
+`gardend token revoke <id> --profile-dir ~/sophia` turns one off at once. In `token` commands, `--grant` is the level of
+access, and `--profile` (or `--profile-dir`) is the folder, as in every other command.
 
 ## 10. Updating and backups
 
