@@ -178,6 +178,32 @@ pub(crate) async fn door_bound_rest(
     if matched.as_str() == "/control/mcp" || matched.as_str() == "/me/capabilities" {
         return not_found();
     }
+    // A local service under a bound address: profile-wide in a cell (and
+    // still refused there), but on a local gardend the proxy binds a
+    // `/g/{graph}/...` service path to that graph itself
+    // (`loopback_service_routes::graph_scoped_path`), so the door lets it
+    // through when that graph is the address's, with the bare route's own
+    // scopes checked by its handler.
+    if matches!(
+        matched.as_str(),
+        "/services/{service_id}" | "/services/{service_id}/{*path}"
+    ) {
+        return match service_path_graph(request.uri().path()) {
+            Some(inner) if inner == graph => next.run(request).await,
+            Some(_) => loopback_error(
+                StatusCode::FORBIDDEN,
+                &format!(
+                    "this address is bound to the graph \"{graph}\"; the service path names another graph"
+                ),
+            ),
+            None => loopback_error(
+                StatusCode::FORBIDDEN,
+                &format!(
+                    "under an address bound to the graph \"{graph}\" the service path must name it: /services/{{service}}/g/{graph}/..."
+                ),
+            ),
+        };
+    }
     match state.cell_graph.authorize_door_rest(
         &graph,
         request.method(),
@@ -187,6 +213,22 @@ pub(crate) async fn door_bound_rest(
         Ok(()) => next.run(request).await,
         Err(error) => error.http_response(),
     }
+}
+
+/// The graph a service path names: `/services/{id}/g/{graph}[/...]`.
+fn service_path_graph(path: &str) -> Option<String> {
+    let mut segments = path.trim_start_matches('/').split('/');
+    if segments.next() != Some("services") {
+        return None;
+    }
+    segments.next()?;
+    if segments.next() != Some("g") {
+        return None;
+    }
+    segments
+        .next()
+        .and_then(percent_decode)
+        .filter(|graph| !graph.is_empty())
 }
 
 fn local_graph_ids(state: &LoopbackState) -> Result<Vec<(String, String)>, String> {
@@ -352,6 +394,22 @@ mod tests {
         assert_eq!(split_prefix("/o/user:owner/g/"), None);
         assert_eq!(split_prefix("/o/user:owner/x/notes/mcp"), None);
         assert_eq!(split_prefix("/o/user%zz/g/notes/mcp"), None);
+    }
+
+    #[test]
+    fn a_service_path_names_its_graph() {
+        use super::service_path_graph;
+        assert_eq!(
+            service_path_graph("/services/vehicle/g/notes/sessions").as_deref(),
+            Some("notes")
+        );
+        assert_eq!(
+            service_path_graph("/services/vehicle/g/notes").as_deref(),
+            Some("notes")
+        );
+        assert_eq!(service_path_graph("/services/vehicle/sessions"), None);
+        assert_eq!(service_path_graph("/services/vehicle"), None);
+        assert_eq!(service_path_graph("/services/vehicle/g/"), None);
     }
 
     #[test]
