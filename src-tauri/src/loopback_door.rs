@@ -6,9 +6,12 @@
 //!   POST /control/mcp             `list_graphs` in the hosted control shape
 //!   GET  /me/capabilities         what a local engine is
 //!
-//! The only owner is [`LOCAL_OWNER`]; any other is 404. Never in a hosted cell
-//! ([`door_enabled`]): there [`door_prefix`] passes every request through and
-//! the routes are not mounted. Auth is unchanged (each handler checks the same bearer tokens).
+//! A prefixed request is authenticated first (the same credentials as
+//! everywhere: header bearer, `bearer.<token>` subprotocol, Access login),
+//! then a wrong owner (the only owner is [`LOCAL_OWNER`]) or a graph that does
+//! not exist is 404. Each handler still checks its own scopes. Never in a
+//! hosted cell ([`door_enabled`]): there [`door_prefix`] passes every request
+//! through and the routes are not mounted.
 //! `/graphs` (loopback_graph_routes) is the older hosted-shape REST family: it
 //! lists and creates graphs at the root and is reachable here unprefixed, as
 //! before; under a prefix it is a profile-wide route and refused.
@@ -94,21 +97,55 @@ fn split_prefix(path: &str) -> Option<(String, String, String)> {
     Some((percent_decode(owner)?, graph, rest))
 }
 
-/// Outside the router (it must run before route matching): strip the
-/// prefix, remember the graph for the request.
+/// The request's credential as a loopback route would see it: the header
+/// bearer, else a WebSocket's `bearer.<token>` subprotocol moved into an
+/// `Authorization` header (the socket routes accept it there too).
+fn authenticate(headers: &HeaderMap, state: &LoopbackState) -> Result<(), Response> {
+    if crate::loopback_http::bearer_token(headers).is_none() {
+        let offered = headers
+            .get("sec-websocket-protocol")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|protocols| {
+                protocols
+                    .split(',')
+                    .map(str::trim)
+                    .find_map(|entry| entry.strip_prefix("bearer."))
+            });
+        if let Some(token) = offered {
+            let mut with_bearer = headers.clone();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&format!("Bearer {token}")) {
+                with_bearer.insert(axum::http::header::AUTHORIZATION, value);
+                return authorized_loopback_caller(&with_bearer, state, &[]).map(|_| ());
+            }
+        }
+    }
+    authorized_loopback_caller(headers, state, &[]).map(|_| ())
+}
+
+/// Outside the router (it must run before route matching): authenticate,
+/// refuse a wrong owner or a missing graph, strip the prefix, remember the
+/// graph for the request.
 pub(crate) async fn door_prefix(
-    State(enabled): State<bool>,
+    State((enabled, state)): State<(bool, Arc<LoopbackState>)>,
     mut request: Request,
     next: Next,
 ) -> Response {
     if !enabled || !request.uri().path().starts_with("/o/") {
         return next.run(request).await;
     }
+    if let Err(response) = authenticate(request.headers(), &state) {
+        return response;
+    }
     let Some((owner, graph, rest)) = split_prefix(request.uri().path()) else {
         return not_found();
     };
     if owner != LOCAL_OWNER {
         return not_found();
+    }
+    match local_graph_ids(&state) {
+        Ok(graphs) if graphs.iter().any(|(id, _)| *id == graph) => {}
+        Ok(_) => return not_found(),
+        Err(error) => return loopback_error(StatusCode::INTERNAL_SERVER_ERROR, &error),
     }
     let path_and_query = match request.uri().query() {
         Some(query) => format!("{rest}?{query}"),

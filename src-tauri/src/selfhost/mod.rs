@@ -52,54 +52,178 @@ pub(crate) fn process_env(key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The per-OS default profile directory for a self-hosted Sophia:
+/// The OS application-data profile of a self-hosted Sophia (the default
+/// before the home rule, and still found when it exists):
 /// - macOS: `~/Library/Application Support/Sophia`
 /// - Linux and other Unix: `$XDG_DATA_HOME/sophia`, else `~/.local/share/sophia`
 /// - Windows: `%LOCALAPPDATA%\Sophia`
 ///
 /// Deliberately not the desktop app's profile (`dev.sophia.garden`): the two
 /// can never hold the same profile lock at once.
+#[cfg(test)]
 pub(crate) fn default_profile_dir(os: &str, env: Env) -> Result<PathBuf, String> {
-    let home = || {
-        env("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "HOME is not set; pass --profile <dir>".to_string())
-    };
+    let home = home_dir_from(os, env);
+    app_data_dir(os, env, home.as_deref()).ok_or_else(|| match os {
+        "windows" => "LOCALAPPDATA is not set; pass --profile <dir>".to_string(),
+        _ => "HOME is not set; pass --profile <dir>".to_string(),
+    })
+}
+
+/// The env var that names the Sophia home (the client's name for it).
+pub(crate) const ENV_SOPHIA_HOME: &str = "SOPHIA_HOME";
+/// The pre-0.7 sophia-mcp name for it.
+pub(crate) const ENV_SOPHIA_MCP_PROFILE_DIR: &str = "SOPHIA_MCP_PROFILE_DIR";
+
+/// Which step of the home rule chose the profile. The ids and words are the
+/// client's (`sophia home --json`, the `sophia-home` crate), so the two can be
+/// compared byte for byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HomeRule {
+    Flag,
+    SophiaHomeEnv,
+    SophiaMcpProfileDirEnv,
+    GardenProfileDirEnv,
+    ExistingHomeSophia,
+    ExistingAppData,
+    ExistingLegacyMcpProfile,
+    Default,
+}
+
+impl HomeRule {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::SophiaHomeEnv => "env:SOPHIA_HOME",
+            Self::SophiaMcpProfileDirEnv => "env:SOPHIA_MCP_PROFILE_DIR",
+            Self::GardenProfileDirEnv => "env:GARDEN_PROFILE_DIR",
+            Self::ExistingHomeSophia => "existing:~/sophia",
+            Self::ExistingAppData => "existing:app-data",
+            Self::ExistingLegacyMcpProfile => "existing:~/.sophia-mcp/profile",
+            Self::Default => "default:~/sophia",
+        }
+    }
+
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Self::Flag => "set on the command line",
+            Self::SophiaHomeEnv => "set by SOPHIA_HOME",
+            Self::SophiaMcpProfileDirEnv => {
+                "set by SOPHIA_MCP_PROFILE_DIR (legacy name; use SOPHIA_HOME)"
+            }
+            Self::GardenProfileDirEnv => "set by GARDEN_PROFILE_DIR (legacy name)",
+            Self::ExistingHomeSophia => "~/sophia exists",
+            Self::ExistingAppData => "the OS application-data profile exists",
+            Self::ExistingLegacyMcpProfile => {
+                "~/.sophia-mcp/profile exists (the sophia-mcp default before 0.7); set SOPHIA_HOME to choose another"
+            }
+            Self::Default => "default; nothing else was set or found",
+        }
+    }
+}
+
+/// The resolved home and the rule that chose it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedHome {
+    pub(crate) dir: PathBuf,
+    pub(crate) rule: HomeRule,
+}
+
+/// The user's home directory: `HOME`, and on Windows `USERPROFILE` when
+/// `HOME` is unset.
+pub(crate) fn home_dir_from(os: &str, env: Env) -> Option<PathBuf> {
+    env("HOME")
+        .or_else(|| (os == "windows").then(|| env("USERPROFILE")).flatten())
+        .map(PathBuf::from)
+}
+
+fn app_data_dir(os: &str, env: Env, home: Option<&Path>) -> Option<PathBuf> {
     match os {
-        "macos" => Ok(home()?.join("Library/Application Support/Sophia")),
-        "windows" => env("LOCALAPPDATA")
-            .map(|dir| PathBuf::from(dir).join("Sophia"))
-            .ok_or_else(|| "LOCALAPPDATA is not set; pass --profile <dir>".to_string()),
+        "macos" => home.map(|h| h.join("Library").join("Application Support").join("Sophia")),
+        "windows" => env("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Sophia")),
         _ => match env("XDG_DATA_HOME") {
-            Some(dir) => Ok(PathBuf::from(dir).join("sophia")),
-            None => Ok(home()?.join(".local/share/sophia")),
+            Some(dir) => Some(PathBuf::from(dir).join("sophia")),
+            None => home.map(|h| h.join(".local").join("share").join("sophia")),
         },
     }
 }
 
-/// `--profile` (or `--profile-dir`), then `GARDEN_PROFILE_DIR`, then the
-/// per-OS default. Always absolute; a leading `~/` is expanded.
+/// The home rule, the same order as the client's (`sophia-home::resolve`):
+/// 1. the flag (`--profile` / `--profile-dir`);
+/// 2. `SOPHIA_HOME`;
+/// 3. `SOPHIA_MCP_PROFILE_DIR`, then `GARDEN_PROFILE_DIR`;
+/// 4. `~/sophia`, if it exists;
+/// 5. the OS application-data profile ([`default_profile_dir`]), if it exists;
+/// 6. `~/.sophia-mcp/profile`, if it exists;
+/// 7. `~/sophia`.
+///
+/// A leading `~` is expanded, a relative path made absolute. Only tests
+/// whether directories exist; creates nothing. The hosted cell (no verb,
+/// `gardend cell`) never uses this: it reads `GARDEN_PROFILE_DIR` only.
+pub(crate) fn resolve_home(flag: Option<&str>, os: &str, env: Env) -> Result<ResolvedHome, String> {
+    let home = home_dir_from(os, env);
+    let explicit = flag
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| (PathBuf::from(value), HomeRule::Flag));
+    let from_env = || {
+        [
+            (ENV_SOPHIA_HOME, HomeRule::SophiaHomeEnv),
+            (ENV_SOPHIA_MCP_PROFILE_DIR, HomeRule::SophiaMcpProfileDirEnv),
+            (ENV_PROFILE_DIR, HomeRule::GardenProfileDirEnv),
+        ]
+        .into_iter()
+        .find_map(|(key, rule)| env(key).map(|value| (PathBuf::from(value), rule)))
+    };
+    let absolute = |path: &Path| {
+        std::path::absolute(path).map_err(|error| {
+            format!(
+                "cannot resolve the Sophia home: {}: {error}",
+                path.display()
+            )
+        })
+    };
+    if let Some((path, rule)) = explicit.or_else(from_env) {
+        let expanded = match (&home, path.strip_prefix("~")) {
+            (Some(home), Ok(rest)) => home.join(rest),
+            _ => path,
+        };
+        return Ok(ResolvedHome {
+            dir: absolute(&expanded)?,
+            rule,
+        });
+    }
+    let home = home.ok_or_else(|| {
+        "cannot find the Sophia home: HOME is not set; set SOPHIA_HOME or pass the home directory"
+            .to_string()
+    })?;
+    let home_sophia = home.join("sophia");
+    let found = [
+        (Some(home_sophia.clone()), HomeRule::ExistingHomeSophia),
+        (
+            app_data_dir(os, env, Some(&home)),
+            HomeRule::ExistingAppData,
+        ),
+        (
+            Some(home.join(".sophia-mcp").join("profile")),
+            HomeRule::ExistingLegacyMcpProfile,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(dir, rule)| dir.filter(|dir| dir.is_dir()).map(|dir| (dir, rule)));
+    let (dir, rule) = found.unwrap_or((home_sophia, HomeRule::Default));
+    Ok(ResolvedHome {
+        dir: absolute(&dir)?,
+        rule,
+    })
+}
+
+/// The profile directory every self-host verb uses: [`resolve_home`].
 pub(crate) fn resolve_profile_dir(
     flag: Option<&str>,
     os: &str,
     env: Env,
 ) -> Result<PathBuf, String> {
-    let chosen = match flag.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => PathBuf::from(value),
-        None => match env(ENV_PROFILE_DIR) {
-            Some(value) => PathBuf::from(value),
-            None => default_profile_dir(os, env)?,
-        },
-    };
-    let expanded = match chosen.strip_prefix("~") {
-        Ok(rest) if chosen.starts_with("~") => match env("HOME") {
-            Some(home) => PathBuf::from(home).join(rest),
-            None => chosen.clone(),
-        },
-        _ => chosen.clone(),
-    };
-    std::path::absolute(&expanded)
-        .map_err(|error| format!("resolve profile dir {}: {error}", expanded.display()))
+    resolve_home(flag, os, env).map(|resolved| resolved.dir)
 }
 
 /// `--port`, then `GARDEN_LOOPBACK_PORT`, then [`DEFAULT_PORT`].
@@ -336,29 +460,121 @@ mod tests {
         assert!(default_profile_dir("linux", &env_of(&[])).is_err());
     }
 
+    /// The client's rule, case for case (`sophia-home`'s tests).
     #[test]
-    fn profile_dir_precedence_is_flag_then_env_then_default() {
-        let env = env_of(&[("HOME", "/home/ana"), (ENV_PROFILE_DIR, "/srv/sophia")]);
+    fn the_home_rule_matches_the_client() {
+        let home = tempdir("home-rule");
+        let h = home.to_str().unwrap().to_string();
+        let resolve = |flag: Option<&str>, pairs: &[(&str, &str)]| {
+            let mut all = vec![("HOME", h.as_str())];
+            all.extend_from_slice(pairs);
+            resolve_home(flag, "linux", &env_of(&all)).unwrap()
+        };
+        let every_env = [
+            (ENV_SOPHIA_HOME, "/s/home"),
+            (ENV_SOPHIA_MCP_PROFILE_DIR, "/s/mcp"),
+            (ENV_PROFILE_DIR, "/s/garden"),
+        ];
+        // 1. flag beats everything; a blank flag is ignored.
+        let r = resolve(Some("/s/flag"), &every_env);
+        assert_eq!((r.dir, r.rule), (PathBuf::from("/s/flag"), HomeRule::Flag));
         assert_eq!(
-            resolve_profile_dir(Some("/tmp/flag"), "linux", &env).unwrap(),
-            PathBuf::from("/tmp/flag")
+            resolve(Some("  "), &every_env).rule,
+            HomeRule::SophiaHomeEnv
         );
+        // 2, 3a, 3b.
+        assert_eq!(resolve(None, &every_env).dir, PathBuf::from("/s/home"));
+        let r = resolve(None, &every_env[1..]);
         assert_eq!(
-            resolve_profile_dir(None, "linux", &env).unwrap(),
-            PathBuf::from("/srv/sophia")
+            (r.dir, r.rule),
+            (PathBuf::from("/s/mcp"), HomeRule::SophiaMcpProfileDirEnv)
         );
-        let no_env = env_of(&[("HOME", "/home/ana")]);
+        let r = resolve(None, &every_env[2..]);
         assert_eq!(
-            resolve_profile_dir(None, "linux", &no_env).unwrap(),
-            PathBuf::from("/home/ana/.local/share/sophia")
+            (r.dir, r.rule),
+            (PathBuf::from("/s/garden"), HomeRule::GardenProfileDirEnv)
         );
+        // `~` expands with HOME; a relative value becomes absolute.
+        assert_eq!(resolve(Some("~/x"), &[]).dir, home.join("x"));
+        assert!(resolve(Some("relative/dir"), &[]).dir.is_absolute());
+        // 7. nothing exists: ~/sophia, and nothing is created.
+        let r = resolve(None, &[]);
         assert_eq!(
-            resolve_profile_dir(Some("~/my-sophia"), "linux", &no_env).unwrap(),
-            PathBuf::from("/home/ana/my-sophia")
+            (r.dir.clone(), r.rule),
+            (home.join("sophia"), HomeRule::Default)
         );
-        assert!(resolve_profile_dir(Some("relative/dir"), "linux", &no_env)
-            .unwrap()
-            .is_absolute());
+        assert!(!r.dir.exists());
+        // 6. only the pre-0.7 profile; a bare ~/.sophia-mcp is not a home.
+        std::fs::create_dir_all(home.join(".sophia-mcp")).unwrap();
+        assert_eq!(resolve(None, &[]).rule, HomeRule::Default);
+        std::fs::create_dir_all(home.join(".sophia-mcp/profile")).unwrap();
+        let r = resolve(None, &[]);
+        assert_eq!(
+            (r.dir, r.rule),
+            (
+                home.join(".sophia-mcp/profile"),
+                HomeRule::ExistingLegacyMcpProfile
+            )
+        );
+        // 5. the application-data profile beats it (XDG too).
+        std::fs::create_dir_all(home.join(".local/share/sophia")).unwrap();
+        let r = resolve(None, &[]);
+        assert_eq!(
+            (r.dir, r.rule),
+            (home.join(".local/share/sophia"), HomeRule::ExistingAppData)
+        );
+        let xdg = home.join("xdg");
+        std::fs::create_dir_all(xdg.join("sophia")).unwrap();
+        let r = resolve(None, &[("XDG_DATA_HOME", xdg.to_str().unwrap())]);
+        assert_eq!(
+            (r.dir, r.rule),
+            (xdg.join("sophia"), HomeRule::ExistingAppData)
+        );
+        // A file named sophia is not a home; 4. a ~/sophia directory beats all.
+        std::fs::write(home.join("sophia"), b"").unwrap();
+        assert_eq!(resolve(None, &[]).rule, HomeRule::ExistingAppData);
+        std::fs::remove_file(home.join("sophia")).unwrap();
+        std::fs::create_dir_all(home.join("sophia")).unwrap();
+        let r = resolve(None, &[]);
+        assert_eq!(
+            (r.dir, r.rule),
+            (home.join("sophia"), HomeRule::ExistingHomeSophia)
+        );
+        // No HOME and nothing set is an error; a set env still works.
+        assert!(resolve_home(None, "linux", &env_of(&[])).is_err());
+        assert!(resolve_home(None, "linux", &env_of(&[(ENV_SOPHIA_HOME, "/s")])).is_ok());
+        // macOS and Windows application-data profiles.
+        let mac = home.join("Library/Application Support/Sophia");
+        std::fs::remove_dir_all(home.join("sophia")).unwrap();
+        std::fs::create_dir_all(&mac).unwrap();
+        let r = resolve_home(None, "macos", &env_of(&[("HOME", h.as_str())])).unwrap();
+        assert_eq!((r.dir, r.rule), (mac, HomeRule::ExistingAppData));
+        let local = home.join("appdata");
+        std::fs::create_dir_all(local.join("Sophia")).unwrap();
+        let win = env_of(&[
+            ("USERPROFILE", h.as_str()),
+            ("LOCALAPPDATA", local.to_str().unwrap()),
+        ]);
+        let r = resolve_home(None, "windows", &win).unwrap();
+        assert_eq!(
+            (r.dir, r.rule),
+            (local.join("Sophia"), HomeRule::ExistingAppData)
+        );
+        let ids: std::collections::BTreeSet<_> = [
+            HomeRule::Flag,
+            HomeRule::SophiaHomeEnv,
+            HomeRule::SophiaMcpProfileDirEnv,
+            HomeRule::GardenProfileDirEnv,
+            HomeRule::ExistingHomeSophia,
+            HomeRule::ExistingAppData,
+            HomeRule::ExistingLegacyMcpProfile,
+            HomeRule::Default,
+        ]
+        .iter()
+        .map(|rule| rule.id())
+        .collect();
+        assert_eq!(ids.len(), 8);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

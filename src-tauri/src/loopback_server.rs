@@ -125,6 +125,7 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
     });
     app_for_state.manage(state.clone());
     let door_enabled = crate::loopback_door::door_enabled(&state);
+    let door_state = state.clone();
     let router = loopback_router(state);
     // SPIKE (local door): the `/o/{owner}/g/{graph}` prefix is stripped before
     // route matching. A `Router::layer` runs after matching, so the strip sits
@@ -134,7 +135,7 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
         axum::Router::new()
             .fallback_service(router)
             .layer(axum::middleware::from_fn_with_state(
-                door_enabled,
+                (door_enabled, door_state),
                 crate::loopback_door::door_prefix,
             ));
     crate::app_runtime::async_runtime::spawn(async move {

@@ -9,7 +9,7 @@ use super::load::{self, LoadArgs};
 use super::service::{self, ServiceArgs};
 use super::tokens::{self, TokenCreateArgs, GRANT_PROFILES};
 use super::{
-    ensure_profile_dir, ensure_profile_key, open_url, process_env, resolve_port,
+    ensure_profile_dir, ensure_profile_key, open_url, process_env, resolve_home, resolve_port,
     resolve_profile_dir, serving_now, Env,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,11 @@ pub enum Command {
     /// `gardend cell`: the hosted cell, configured by GARDEN_* variables;
     /// what plain `gardend` (no verb) does.
     Cell,
+    /// `gardend home [--json]`: the profile the home rule picks, and why.
+    Home {
+        profile_dir: Option<String>,
+        json: bool,
+    },
     /// `gardend load`: stream an RDF file into a graph (bulk loader).
     Load(LoadArgs),
     /// `gardend index`: turn `find` on (and build its entity index) or off.
@@ -130,10 +135,15 @@ gardend: the Sophia engine. Run your own Sophia with it.
       any language) and build its index; --off turns it off.
   gardend --version [--json] | --check-update | update
 
-The profile directory is --profile (or --profile-dir), else
-GARDEN_PROFILE_DIR, else ~/Library/Application Support/Sophia (macOS),
-~/.local/share/sophia (Linux) or %LOCALAPPDATA%\\Sophia (Windows).
-`gardend <verb> --help` says more. With no verb at all, gardend runs as a
+  gardend home [--profile <dir>] [--json]
+      Print the profile (the Sophia home) the verbs use, and why.
+
+The profile directory (the Sophia home) is --profile (or --profile-dir), else
+SOPHIA_HOME, else SOPHIA_MCP_PROFILE_DIR or GARDEN_PROFILE_DIR, else the first
+that exists of ~/sophia, the application-data profile (~/Library/Application
+Support/Sophia on macOS, ~/.local/share/sophia on Linux, %LOCALAPPDATA%\\Sophia
+on Windows) and ~/.sophia-mcp/profile, else ~/sophia. `sophia home` uses the
+same rule. `gardend <verb> --help` says more. With no verb at all, gardend runs as a
 hosted cell, like `gardend cell`; an unknown verb is an error (exit 2).
 ";
 
@@ -144,8 +154,8 @@ Runs Sophia for one profile on 127.0.0.1 and, once it is ready, prints
 
   Open Sophia: http://127.0.0.1:<port>/#key=<key>
 
-  --profile <dir>  the profile (default: GARDEN_PROFILE_DIR, else the per-OS
-                   default; see `gardend --help`). Created if missing. An
+  --profile <dir>  the profile (default: the home rule; `gardend home` names
+                   it, `gardend --help` says the rule). Created if missing. An
                    unpacked \"Download my gardens\" folder is a profile.
   --port <n>       default GARDEN_LOOPBACK_PORT, else 7674.
 
@@ -175,8 +185,27 @@ local backend start it this way). Plain `gardend` with no verb does the same.
 a clean stop (SIGTERM, Ctrl-C, idle) removes it, a crash leaves it.
 ";
 
+const HOME_HELP: &str = "\
+gardend home [--profile <dir>] [--json]
+
+Prints the profile directory (the Sophia home) the verbs use and the rule that
+chose it; --json prints {\"home\", \"reason\", \"rule\"} as `sophia home --json`
+does. Reads only: creates nothing. The order:
+
+  flag                           --profile <dir> (or --profile-dir)
+  env:SOPHIA_HOME                SOPHIA_HOME
+  env:SOPHIA_MCP_PROFILE_DIR     SOPHIA_MCP_PROFILE_DIR (legacy)
+  env:GARDEN_PROFILE_DIR         GARDEN_PROFILE_DIR (legacy)
+  existing:~/sophia              ~/sophia, if it exists
+  existing:app-data              the OS application-data profile, if it exists
+  existing:~/.sophia-mcp/profile ~/.sophia-mcp/profile, if it exists
+  default:~/sophia               otherwise ~/sophia
+
+A hosted cell (no verb, `gardend cell`) reads GARDEN_PROFILE_DIR only.
+";
+
 const USAGE: &str =
-    "usage: gardend serve|cell|url|token|service|chat|visitors|load|index|help ... \
+    "usage: gardend serve|cell|home|url|token|service|chat|visitors|load|index|help ... \
 | --version [--json] | --check-update | update  (gardend --help)";
 
 const VISITORS_HELP: &str = "\
@@ -218,12 +247,14 @@ REST API and /mcp. `create` prints the secret once; the profile keeps only its
 hash. --profile <dir> is the profile directory, as in every verb (--profile-dir
 works too); `--profile <grant>` still names a grant, deprecated. Grants (--grant):
   read-only    read graphs, documents, search, RDF queries (the default)
-  authoring    read and write documents, workspace, artifacts, wires; no MCP tools
+  authoring    read and write documents, workspace, artifacts, wires
   member       every read, authoring's writes and MCP tools; no deletes, graph
                creation, imports or restores, RDF loads or updates. For agents:
                the grant Cloudflare Access members get
   rdf-admin    query, load, update and dump RDF
   session-all  every scope, like the master key
+On /mcp every grant may call the tools whose own scopes it holds, and
+tools/list shows a read-only, authoring or rdf-admin token only those.
 --expires-days: 1 to 365 (default 30). `revoke` takes the id or the first
 characters `list` shows. A running gardend needs no restart: it reads the
 token store on every request.
@@ -463,6 +494,22 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
             }
             no_positionals(&parsed, CELL_HELP)?;
             Ok(Some(Command::Cell))
+        }
+        "home" => {
+            let parsed = split(
+                rest,
+                &["--profile", "--profile-dir"],
+                &["--json"],
+                HOME_HELP,
+            )?;
+            if parsed.help {
+                return help("home");
+            }
+            no_positionals(&parsed, HOME_HELP)?;
+            Ok(Some(Command::Home {
+                profile_dir: profile_dir_flag(&parsed, HOME_HELP)?,
+                json: parsed.switches.contains("--json"),
+            }))
         }
         "token" => parse_token(rest),
         "service" => parse_service(rest),
@@ -877,6 +924,7 @@ pub(crate) fn help_text(topic: Option<&str>) -> &'static str {
     match topic {
         Some("serve") => SERVE_HELP,
         Some("cell") => CELL_HELP,
+        Some("home") => HOME_HELP,
         Some("url") => URL_HELP,
         Some("token") => TOKEN_HELP,
         Some("service") => SERVICE_HELP,
@@ -897,6 +945,26 @@ pub fn run(command: Command) -> i32 {
         Command::Help(topic) => Ok((help_text(topic.as_deref()).to_string(), 0)),
         Command::Serve(_) => Err("serve boots the engine from gardend's main".to_string()),
         Command::Cell => Err("cell boots the engine from gardend's main".to_string()),
+        Command::Home { profile_dir, json } => {
+            resolve_home(profile_dir.as_deref(), os, env).map(|resolved| {
+                let text = if json {
+                    // Key order and bytes as `sophia home --json` prints them.
+                    let out = serde_json::json!({
+                        "home": resolved.dir.display().to_string(),
+                        "reason": resolved.rule.describe(),
+                        "rule": resolved.rule.id(),
+                    });
+                    format!("{out}\n")
+                } else {
+                    format!(
+                        "{}\n  chosen because: {}\n",
+                        resolved.dir.display(),
+                        resolved.rule.describe()
+                    )
+                };
+                (text, 0)
+            })
+        }
         Command::Load(args) => resolve_profile_dir(args.profile.as_deref(), os, env)
             .and_then(|dir| load::load(&dir, &args))
             .map(|text| (text, 0)),
@@ -1056,6 +1124,15 @@ mod tests {
         assert!(parse(&argv(&["cell", "extra"])).is_err());
         assert!(parse(&argv(&["cell", "--port", "1"])).is_err());
         assert!(help_text(Some("cell")).contains("GARDEN_LOOPBACK_PORT"));
+        assert_eq!(
+            parse(&argv(&["home", "--json", "--profile", "/p"])).unwrap(),
+            Some(Command::Home {
+                profile_dir: Some("/p".to_string()),
+                json: true
+            })
+        );
+        assert!(parse(&argv(&["home", "extra"])).is_err());
+        assert!(help_text(Some("home")).contains("existing:~/.sophia-mcp/profile"));
         assert!(help_text(None).contains("gardend cell"));
     }
 
@@ -1446,7 +1523,7 @@ mod tests {
             Some(Command::Help(Some("token".to_string())))
         );
         let help = help_text(None);
-        for verb in ["serve", "cell", "url", "token", "service", "chat"] {
+        for verb in ["serve", "cell", "home", "url", "token", "service", "chat"] {
             assert!(help.contains(&format!("gardend {verb}")), "{verb}");
         }
         assert!(help.contains(&super::super::DEFAULT_PORT.to_string()));

@@ -891,6 +891,12 @@ impl CellGraphBoundary {
     /// `/o/{owner}/g/{graph}` on a local gardend reaches only that graph: a
     /// path graph must be it; a body, operation or profile-wide route is
     /// refused (a finished version binds bodies as a cell does).
+    ///
+    /// TODO(door): this is a second, smaller copy of the REST half of
+    /// `cell_graph_boundary_middleware`. Finish by generalising that
+    /// middleware to take its graph from the request (the owner graph in a
+    /// cell, `loopback_door::DoorGraph` under the door) and delete this copy;
+    /// not small enough for the spike round.
     pub(crate) fn authorize_door_rest(
         &self,
         graph_id: &str,
