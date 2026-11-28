@@ -665,22 +665,7 @@ async fn invoke_operation_upstream(
         // The receipt says only that a node failed; the run's own result
         // (`result`: the workflow's output, or the last step's) and `note`
         // say why. Passed on, bounded, as `error.cause`.
-        let mut body = json!({ "error": {
-            "code": response
-                .pointer("/receipt/error/code")
-                .and_then(Value::as_str)
-                .unwrap_or("execution_error"),
-            "message": response
-                .pointer("/receipt/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("workflow execution failed"),
-        } });
-        if let Some(cause) = failure_cause(&response) {
-            body["error"]["cause"] = cause;
-        }
-        if let Some(run_id) = response.get("runId").and_then(Value::as_str) {
-            body["error"]["runId"] = json!(run_id);
-        }
+        let body = failure_body(&response);
         return Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
             .header(header::CONTENT_TYPE, "application/json")
@@ -731,8 +716,49 @@ async fn invoke_operation_upstream(
     })
 }
 
-/// What a failed run says about why, bounded: its `result` and `note`, and
-/// each step's state. A string longer than the bound is cut, marked.
+/// The error body for a run Compute reports failed: the receipt's code, the
+/// first line of its message, the run's cause and its id.
+fn failure_body(response: &Value) -> Value {
+    let message = response
+        .pointer("/receipt/error/message")
+        .and_then(Value::as_str)
+        .and_then(first_line)
+        .unwrap_or_else(|| "workflow execution failed".to_string());
+    let mut body = json!({ "error": {
+        "code": response
+            .pointer("/receipt/error/code")
+            .and_then(Value::as_str)
+            .unwrap_or("execution_error"),
+        "message": message,
+    } });
+    if let Some(cause) = failure_cause(response) {
+        body["error"]["cause"] = cause;
+    }
+    if let Some(run_id) = response.get("runId").and_then(Value::as_str) {
+        body["error"]["runId"] = json!(run_id);
+    }
+    body
+}
+
+/// The first non-empty line of a message, trimmed and bounded: the reason a
+/// person can act on. What follows it (a stack trace, with the paths of the
+/// machine the run happened on) is not passed on.
+fn first_line(text: &str) -> Option<String> {
+    const MAX_CHARS: usize = 500;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(if line.chars().count() > MAX_CHARS {
+        format!(
+            "{}… (cut)",
+            line.chars().take(MAX_CHARS).collect::<String>()
+        )
+    } else {
+        line.to_string()
+    })
+}
+
+/// What a failed run says about why, bounded: its `result`, the first line
+/// of its `note`, and each step's state. A string longer than the bound is
+/// cut, marked.
 fn failure_cause(response: &Value) -> Option<Value> {
     const MAX_CHARS: usize = 2000;
     fn bounded(value: &Value) -> Value {
@@ -756,10 +782,19 @@ fn failure_cause(response: &Value) -> Option<Value> {
         }
     }
     let mut cause = serde_json::Map::new();
-    for key in ["result", "note"] {
-        if let Some(value) = response.get(key).filter(|value| !value.is_null()) {
-            cause.insert(key.to_string(), bounded(value));
+    if let Some(value) = response.get("result").filter(|value| !value.is_null()) {
+        cause.insert("result".to_string(), bounded(value));
+    }
+    match response.get("note") {
+        Some(Value::String(note)) => {
+            if let Some(line) = first_line(note) {
+                cause.insert("note".to_string(), Value::String(line));
+            }
         }
+        Some(value) if !value.is_null() => {
+            cause.insert("note".to_string(), bounded(value));
+        }
+        _ => {}
     }
     if let Some(agents) = response.get("agents").and_then(Value::as_array) {
         let steps: Vec<Value> = agents
@@ -1467,6 +1502,65 @@ fn should_return_header(name: &HeaderName) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_run_answers_the_first_line_of_its_message_and_note_bounded() {
+        let trace = "Error: a model provider key is required for this step\n    at evalmachine.<anonymous>:107:7\n    at Object.execute (file:///machine/path/services/choreograph/app/worker.mjs:237:60)";
+        let long_result = "r".repeat(2500);
+        let response = json!({
+            "runId": "run-1",
+            "receipt": { "status": "failed", "error": { "code": "execution_error", "message": trace } },
+            "result": long_result,
+            "note": trace,
+            "agents": [{ "label": "reply", "state": "failed", "secret": "not passed on" }],
+            "other": "not passed on",
+        });
+        let body = failure_body(&response);
+        let error = &body["error"];
+        assert_eq!(error["code"], "execution_error");
+        assert_eq!(
+            error["message"],
+            "Error: a model provider key is required for this step"
+        );
+        assert_eq!(error["runId"], "run-1");
+        assert_eq!(
+            error["cause"]["note"],
+            "Error: a model provider key is required for this step"
+        );
+        let result = error["cause"]["result"].as_str().unwrap();
+        assert!(result.ends_with("… (cut)"));
+        assert_eq!(result.chars().count(), 2000 + "… (cut)".chars().count());
+        assert_eq!(
+            error["cause"]["steps"],
+            json!([{ "label": "reply", "state": "failed" }])
+        );
+        let text = body.to_string();
+        assert!(
+            !text.contains("file://"),
+            "no machine path passes on: {text}"
+        );
+        assert!(!text.contains("not passed on"));
+    }
+
+    #[test]
+    fn a_failed_run_without_detail_answers_the_generic_reason() {
+        let body = failure_body(&json!({ "receipt": { "status": "failed" } }));
+        assert_eq!(body["error"]["code"], "execution_error");
+        assert_eq!(body["error"]["message"], "workflow execution failed");
+        assert!(body["error"].get("cause").is_none());
+        assert!(body["error"].get("runId").is_none());
+        // A message that is only blank lines, and a note that leads with one.
+        let body = failure_body(&json!({
+            "receipt": { "status": "failed", "error": { "message": "\n  \n" } },
+            "note": "\n  step reply failed: timeout\n    at x",
+        }));
+        assert_eq!(body["error"]["message"], "workflow execution failed");
+        assert_eq!(body["error"]["cause"]["note"], "step reply failed: timeout");
+        assert_eq!(
+            first_line(&"x".repeat(600)).unwrap().chars().count(),
+            500 + "… (cut)".chars().count()
+        );
+    }
 
     #[test]
     fn operation_face_builds_the_canonical_digest_pinned_invocation() {
