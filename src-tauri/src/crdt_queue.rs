@@ -51,6 +51,10 @@ pub(crate) const RECOVERED_OPERATION_PAYLOAD_KEY: &str = "__gardenRecoveredOpera
 /// tombstoned id (2026-10-14: it used to resurrect the document with the
 /// caller's content).
 pub(crate) const TRUSTED_RECREATION_PAYLOAD_KEY: &str = "__gardenTrustedRecreation";
+/// Server-only: the identity a source create asked for, published by the
+/// write itself before the document becomes readable (`document_ops`).
+/// Stripped from every caller payload, like the trusted-recreation mark.
+pub(crate) const CREATE_IDENTITY_PAYLOAD_KEY: &str = "__gardenCreateIdentity";
 
 fn operation_kind_uses_recovery_provenance(kind: &str) -> bool {
     matches!(
@@ -501,7 +505,7 @@ pub(crate) async fn enqueue_crdt_operation_outcome(
     app: AppHandle,
     input: EnqueueCrdtOperationInput,
 ) -> Result<EnqueuedCrdtOutcome, String> {
-    enqueue_crdt_operation_outcome_inner(app, input, None, false).await
+    enqueue_crdt_operation_outcome_inner(app, input, None, false, None).await
 }
 
 pub(crate) async fn enqueue_crdt_operation_outcome_marked(
@@ -509,7 +513,7 @@ pub(crate) async fn enqueue_crdt_operation_outcome_marked(
     input: EnqueueCrdtOperationInput,
     queued: Arc<AtomicBool>,
 ) -> Result<EnqueuedCrdtOutcome, String> {
-    enqueue_crdt_operation_outcome_inner(app, input, Some(queued), false).await
+    enqueue_crdt_operation_outcome_inner(app, input, Some(queued), false, None).await
 }
 
 /// A `document.write` that may recreate a deleted document under its old id
@@ -525,7 +529,27 @@ pub(crate) async fn enqueue_crdt_operation_trusted_recreation(
             input.kind
         ));
     }
-    enqueue_crdt_operation_outcome_inner(app, input, None, true)
+    enqueue_crdt_operation_outcome_inner(app, input, None, true, None)
+        .await
+        .map(|outcome| outcome.value)
+}
+
+/// A source create's (or recreate's) `document.write`, carrying the identity
+/// its client asked for into the journaled payload, so the write publishes it
+/// before the document is readable and a replay after a crash does too.
+pub(crate) async fn enqueue_document_create_with_identity(
+    app: AppHandle,
+    input: EnqueueCrdtOperationInput,
+    identity: &str,
+    trusted_recreation: bool,
+) -> Result<serde_json::Value, String> {
+    if input.kind != "document.write" {
+        return Err(format!(
+            "a create's identity rides a document.write, not {}",
+            input.kind
+        ));
+    }
+    enqueue_crdt_operation_outcome_inner(app, input, None, trusted_recreation, Some(identity))
         .await
         .map(|outcome| outcome.value)
 }
@@ -535,6 +559,7 @@ async fn enqueue_crdt_operation_outcome_inner(
     mut input: EnqueueCrdtOperationInput,
     queued: Option<Arc<AtomicBool>>,
     trusted_recreation: bool,
+    create_identity: Option<&str>,
 ) -> Result<EnqueuedCrdtOutcome, String> {
     if input.kind.trim().is_empty() {
         return Err("CRDT operation kind is required".to_string());
@@ -561,10 +586,17 @@ async fn enqueue_crdt_operation_outcome_inner(
     if let Some(payload) = input.payload.as_object_mut() {
         payload.remove(RECOVERED_OPERATION_PAYLOAD_KEY);
         payload.remove(TRUSTED_RECREATION_PAYLOAD_KEY);
+        payload.remove(CREATE_IDENTITY_PAYLOAD_KEY);
         if trusted_recreation {
             payload.insert(
                 TRUSTED_RECREATION_PAYLOAD_KEY.to_string(),
                 serde_json::Value::Bool(true),
+            );
+        }
+        if let Some(identity) = create_identity {
+            payload.insert(
+                CREATE_IDENTITY_PAYLOAD_KEY.to_string(),
+                serde_json::Value::String(identity.to_string()),
             );
         }
     }

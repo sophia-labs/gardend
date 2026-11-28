@@ -350,6 +350,34 @@ pub(crate) async fn document_write_classified(
     } else {
         None
     };
+    // A source create's identity (`crdt_queue::CREATE_IDENTITY_PAYLOAD_KEY`):
+    // published here, in the document's directory, before document.json
+    // exists, so there is no moment on disk at which the document is readable
+    // without the identity its create asked for, not even across a crash (the
+    // journal's replay runs this again; an identity already published as the
+    // same one is accepted).
+    if existing_record.is_none() {
+        if let Some(identity) = payload
+            .get(crate::crdt_queue::CREATE_IDENTITY_PAYLOAD_KEY)
+            .and_then(Value::as_str)
+        {
+            let dir = document_dir(&graph_dir, &document_id)?;
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                ApplyOperationError::retryable_after_hot_commit(
+                    crate::app_error::PersistenceError::transient(format!(
+                        "create document directory {}: {error}",
+                        dir.display()
+                    )),
+                )
+            })?;
+            crate::document_incarnation_store::ensure_document_incarnation_id_with_requested(
+                &graph_dir,
+                &document_id,
+                Some(identity),
+            )
+            .map_err(|fault| ApplyOperationError::terminal(fault.to_string()))?;
+        }
+    }
     let title = str_field(&payload, "title")
         .or(derived_title)
         .or_else(|| existing_record.as_ref().map(|record| record.title.clone()))

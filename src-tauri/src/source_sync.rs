@@ -3194,13 +3194,9 @@ async fn apply_lifecycle_operation(
     // own (`document_incarnation_store::reservations`). Held to the end of
     // this function, past the publish.
     //
-    // Known gap: the reservation lives in memory. A crash between the
-    // document.write below and the publish leaves the document without an
-    // identity, and the first reader after restart mints one, so the create's
-    // repair then fails as a Mismatch (it no longer wipes the document:
-    // `created_already`). Closing it means carrying the requested incarnation
-    // in the journaled document.write payload and publishing it inside the
-    // write, before the document is readable.
+    // The reservation lives in memory; across a crash the journaled
+    // document.write carries the identity and publishes it before the
+    // document is readable (`crdt_queue::CREATE_IDENTITY_PAYLOAD_KEY`).
 
     let _reservation = match (action, new_document_incarnation.as_deref()) {
         (DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate, Some(requested)) => {
@@ -3229,14 +3225,37 @@ async fn apply_lifecycle_operation(
         {
             json!({ "skipped": "the document is already written; only its identity is published" })
         }
-        DocumentLifecycleAction::Create => enqueue(
-            "document.write",
-            operation_id.clone(),
-            empty_document(),
-            Some(document_id.clone()),
-        )
-        .await
-        .map_err(AppError::internal)?,
+        DocumentLifecycleAction::Create => match new_document_incarnation.as_deref() {
+            // The write publishes the identity itself (crash-safe).
+            Some(identity) => {
+                let mut payload = empty_document();
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("operationId".to_string(), json!(operation_id));
+                    object.insert("graphIncarnation".to_string(), json!(graph_incarnation));
+                }
+                crate::crdt_queue::enqueue_document_create_with_identity(
+                    app.clone(),
+                    crate::crdt_queue::EnqueueCrdtOperationInput {
+                        kind: "document.write".to_string(),
+                        graph_id: graph_id.to_string(),
+                        document_id: Some(document_id.clone()),
+                        payload,
+                    },
+                    identity,
+                    false,
+                )
+                .await
+                .map_err(AppError::internal)?
+            }
+            None => enqueue(
+                "document.write",
+                operation_id.clone(),
+                empty_document(),
+                Some(document_id.clone()),
+            )
+            .await
+            .map_err(AppError::internal)?,
+        },
         DocumentLifecycleAction::Delete => enqueue(
             "workspace.deleteDocument",
             operation_id.clone(),
@@ -3283,19 +3302,31 @@ async fn apply_lifecycle_operation(
                 );
                 object.insert("graphIncarnation".to_string(), json!(graph_incarnation));
             }
-            crate::crdt_queue::enqueue_crdt_operation_trusted_recreation(
-                app.clone(),
-                crate::crdt_queue::EnqueueCrdtOperationInput {
-                    kind: "document.write".to_string(),
-                    graph_id: graph_id.to_string(),
-                    document_id: Some(document_id.clone()),
-                    payload,
-                },
-            )
-            .await
-            .map_err(AppError::internal)?
+            let input = crate::crdt_queue::EnqueueCrdtOperationInput {
+                kind: "document.write".to_string(),
+                graph_id: graph_id.to_string(),
+                document_id: Some(document_id.clone()),
+                payload,
+            };
+            match new_document_incarnation.as_deref() {
+                Some(identity) => crate::crdt_queue::enqueue_document_create_with_identity(
+                    app.clone(),
+                    input,
+                    identity,
+                    true,
+                )
+                .await
+                .map_err(AppError::internal)?,
+                None => {
+                    crate::crdt_queue::enqueue_crdt_operation_trusted_recreation(app.clone(), input)
+                        .await
+                        .map_err(AppError::internal)?
+                }
+            }
         }
     };
+    #[cfg(feature = "headless")]
+    crash_after_create_write_if_requested(document_id);
     if matches!(action, DocumentLifecycleAction::Delete) {
         return Ok(json!({
             "queue": queue_result,
@@ -3735,6 +3766,17 @@ fn receipt_from(
 /// names one exact operation ID; the process aborts only after the atomic
 /// ledger commit and before any individual/projection effect. It is compiled
 /// only into headless cells and is inert unless explicitly set.
+/// Crash seam for the create's identity: abort after a create's document.write
+/// and before its own publication of the identity. Inert unless set.
+#[cfg(feature = "headless")]
+fn crash_after_create_write_if_requested(document_id: &str) {
+    if std::env::var("GARDEN_SOURCE_SYNC_TEST_CRASH_AFTER_CREATE_WRITE_DOCUMENT_ID").as_deref()
+        == Ok(document_id)
+    {
+        std::process::abort();
+    }
+}
+
 #[cfg(feature = "headless")]
 fn crash_after_commit_if_requested(operations: &[SourceOperation]) {
     let Ok(target) = std::env::var("GARDEN_SOURCE_SYNC_TEST_CRASH_AFTER_COMMIT_OPERATION_ID")
