@@ -60,9 +60,19 @@ pub(crate) const GRAPEVINE_SCOPES: &[&str] = &[
     "operations.invoke",
 ];
 
+/// The grant Sophia Compute's own token holds once the owner consents
+/// (`gardend service enable choreograph --grant compute --graph <id>`): the
+/// member grant, plus filing its finished runs' records through the ingest
+/// lane (`emporium.ingest.runs`), on the named graphs only. Not `rdf.update`:
+/// it cannot write :user:rdf, nor any other vocabulary.
+pub(crate) const COMPUTE_GRANT_PROFILE: &str = "compute";
+
+/// The scope of the runs ingest lane (`emporium::ingest_routes`).
+pub(crate) const INGEST_RUNS_SCOPE: &str = "emporium.ingest.runs";
+
 /// Grants that must name their graphs when minted.
 pub(crate) fn grant_requires_graph_list(profile_id: &str) -> bool {
-    profile_id == GRAPEVINE_GRANT_PROFILE
+    profile_id == GRAPEVINE_GRANT_PROFILE || profile_id == COMPUTE_GRANT_PROFILE
 }
 
 /// What a member may do with the local services gardend supervises: reach
@@ -133,7 +143,7 @@ fn loopback_grant_profiles(
             id: MEMBER_GRANT_PROFILE,
             label: "Member",
             description: "Every read, the authoring writes, MCP tool calls and chat: work in every graph without deleting, creating or restoring graphs, loading or updating RDF, or administering the runtime.",
-            scopes: member_scopes,
+            scopes: member_scopes.clone(),
             default_grant: false,
             mutating: true,
         },
@@ -150,6 +160,20 @@ fn loopback_grant_profiles(
             label: "Grapevine",
             description: "A chat bridge on named graphs: list and open them, query and update their RDF, and run their Operations; nothing else. Minted only with a graph list.",
             scopes: selected_scopes(all_scopes, GRAPEVINE_SCOPES),
+            default_grant: false,
+            mutating: true,
+        },
+        LoopbackGrantProfile {
+            id: COMPUTE_GRANT_PROFILE,
+            label: "Compute",
+            description: "Sophia Compute on named graphs: the member grant, and filing its finished runs' records (run record and agent sessions) through the ingest lane. Minted only with a graph list.",
+            scopes: member_scopes
+                .iter()
+                .copied()
+                .chain(selected_scopes(all_scopes, &[INGEST_RUNS_SCOPE]))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             default_grant: false,
             mutating: true,
         },

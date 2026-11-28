@@ -68,6 +68,12 @@ pub(crate) const LOOPBACK_SYSTEM_SCOPES: &[LoopbackScopeDetail] = &[
         "Run a graph's Operations (/g/{graph}/operations/{id}/invoke) without starting or stopping services.",
     ),
     scope(
+        "emporium.ingest.runs",
+        "rdf",
+        "write",
+        "File a finished workflow run's records through /emporium/ingest: the run record (wf:Run, wf:AgentRun, RDF only) and its agent-session projection (:projection:session), nothing else.",
+    ),
+    scope(
         "profile.read",
         "profile",
         "read",

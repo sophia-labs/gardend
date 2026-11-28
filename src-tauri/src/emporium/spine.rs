@@ -91,6 +91,17 @@ pub(crate) fn gather_and_plan(
     graph_id: &str,
     request: &IngestRequest,
 ) -> AppResult<Planned> {
+    gather_and_plan_with(app, graph_id, request, false)
+}
+
+/// [`gather_and_plan`]; `rdf_only` (the runs lane) files a run-record as
+/// RDF only (`planner::plan_compute_with`).
+pub(crate) fn gather_and_plan_with(
+    app: &AppHandle,
+    graph_id: &str,
+    request: &IngestRequest,
+    rdf_only: bool,
+) -> AppResult<Planned> {
     // This pack's writes need the producer's observed base and ledger lifetime.
     // Generic ingest/HTTP CRUD has neither; validation previews remain useful.
     if request.vocab == "garden-file-views" && !request.dry_run {
@@ -255,7 +266,7 @@ pub(crate) fn gather_and_plan(
                 .map_err(|e| AppError::serialization(format!("serialize parsed: {e}")))?;
             let run_json = parsed_json.get("run").filter(|v| !v.is_null()).cloned();
 
-            plan_compute(
+            crate::emporium::planner::plan_compute_with(
                 contract,
                 parsed,
                 &parsed_json,
@@ -267,6 +278,7 @@ pub(crate) fn gather_and_plan(
                 &docs_md,
                 &provenance,
                 journal_doc_uri.as_deref(),
+                rdf_only,
             )
             .map_err(plan_error_to_app)?
         }

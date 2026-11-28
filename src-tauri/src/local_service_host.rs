@@ -234,6 +234,27 @@ pub(crate) fn write_service_grant(
     }
 }
 
+/// The grant a service may be given with the owner's consent: the one its
+/// manifest requests (`requestsGrant`), else, for Sophia Compute
+/// (`choreograph`), the `compute` grant. That is the one place a grant is
+/// requestable without the manifest saying so: a released Compute (0.1.4)
+/// predates the grant, and its folder is not edited. A Compute release that
+/// files its runs through the ingest lane carries `"requestsGrant": "compute"`.
+pub(crate) fn requestable_grant(
+    service_id: &str,
+    manifest_requests: Option<&str>,
+) -> Option<String> {
+    manifest_requests.map(str::to_string).or_else(|| {
+        (service_id == CHOREOGRAPH_SERVICE_ID)
+            .then(|| crate::loopback_token_grants::COMPUTE_GRANT_PROFILE.to_string())
+    })
+}
+
+/// The ingest lane's settings for a service holding the `compute` grant:
+/// its own API and its own token (never a person's to override).
+pub(crate) const INGEST_URL_ENV: &str = "WORKFLOW_EMPORIUM_INGEST_URL";
+pub(crate) const INGEST_BEARER_ENV: &str = "WORKFLOW_EMPORIUM_INGEST_BEARER";
+
 /// The grant a service's token carries: the one its manifest requests, when
 /// the owner consented to exactly that grant; otherwise none (the member
 /// grant, as before).
@@ -940,7 +961,7 @@ impl LocalServiceHost {
         service_id: &str,
     ) -> Result<Option<String>, String> {
         self.resolve_manifest(app, service_id)
-            .map(|manifest| manifest.requests_grant)
+            .map(|manifest| requestable_grant(service_id, manifest.requests_grant.as_deref()))
     }
 
     pub(crate) fn configured(&self, service_id: &str, app: &AppHandle) -> bool {
@@ -1113,8 +1134,9 @@ impl LocalServiceHost {
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple()
         );
+        let requestable = requestable_grant(service_id, manifest.requests_grant.as_deref());
         let grant = consented_grant(
-            manifest.requests_grant.as_deref(),
+            requestable.as_deref(),
             read_service_grant(&profile, service_id)?,
         );
         if manifest.requests_grant.is_some() && grant.is_none() {
@@ -1165,6 +1187,17 @@ impl LocalServiceHost {
             command
                 .env("SOPHIA_SERVICE_GRANT", &grant.grant)
                 .env("SOPHIA_SERVICE_GRAPHS", grant.graphs.join(","));
+            if grant.grant == crate::loopback_token_grants::COMPUTE_GRANT_PROFILE {
+                // Its finished runs' records go through this engine's own
+                // ingest route, with its own token (the runs lane).
+                command
+                    .env(INGEST_URL_ENV, &api_url)
+                    .env(INGEST_BEARER_ENV, &mcp_token);
+            }
+        } else {
+            command
+                .env_remove(INGEST_URL_ENV)
+                .env_remove(INGEST_BEARER_ENV);
         }
         place_child_in_new_process_group(&mut command);
 
@@ -1984,7 +2017,12 @@ pub(crate) fn gardend_owned_env(name: &str) -> bool {
         || name.starts_with("MNEMOSYNE_")
         || matches!(
             name,
-            "PORT" | "DATA_DIR" | "CHOREOGRAPH_SANDBOX_MODE" | CHOREOGRAPH_BIND_HOST_ENV
+            "PORT"
+                | "DATA_DIR"
+                | "CHOREOGRAPH_SANDBOX_MODE"
+                | CHOREOGRAPH_BIND_HOST_ENV
+                | INGEST_URL_ENV
+                | INGEST_BEARER_ENV
         )
 }
 
@@ -3156,6 +3194,40 @@ mod tests {
             service_env_file(Path::new("/p"), CHOREOGRAPH_SERVICE_ID),
             PathBuf::from("/p/services/choreograph.env")
         );
+    }
+
+    #[test]
+    fn compute_is_requestable_by_choreograph_alone_and_is_member_plus_the_runs_lane() {
+        assert_eq!(
+            requestable_grant("choreograph", None).as_deref(),
+            Some("compute")
+        );
+        assert_eq!(
+            requestable_grant("choreograph", Some("compute")).as_deref(),
+            Some("compute")
+        );
+        assert_eq!(requestable_grant("grapevine", None), None);
+        assert_eq!(
+            requestable_grant("probe", Some("grapevine")).as_deref(),
+            Some("grapevine")
+        );
+        assert!(crate::loopback_token_grants::grant_requires_graph_list(
+            "compute"
+        ));
+        let compute = crate::loopback_token_grants::grant_profile_scopes("compute");
+        let member = crate::loopback_token_grants::grant_profile_scopes("member");
+        assert!(member.iter().all(|scope| compute.contains(scope)));
+        assert!(compute.iter().any(|scope| scope == "emporium.ingest.runs"));
+        for scope in [
+            "rdf.update",
+            "rdf.load",
+            "services.manage",
+            "operations.invoke",
+        ] {
+            assert!(!compute.iter().any(|held| held == scope), "{scope}");
+        }
+        assert_eq!(compute.len(), member.len() + 1);
+        assert!(gardend_owned_env(INGEST_URL_ENV) && gardend_owned_env(INGEST_BEARER_ENV));
     }
 
     #[test]
