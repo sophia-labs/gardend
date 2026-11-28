@@ -887,16 +887,47 @@ impl CellGraphBoundary {
         ))
     }
 
-    /// SPIKE (local door, `loopback_door`): a REST request that arrived under
-    /// `/o/{owner}/g/{graph}` on a local gardend reaches only that graph: a
-    /// path graph must be it; a body, operation or profile-wide route is
-    /// refused (a finished version binds bodies as a cell does).
-    ///
-    /// TODO(door): this is a second, smaller copy of the REST half of
-    /// `cell_graph_boundary_middleware`. Finish by generalising that
-    /// middleware to take its graph from the request (the owner graph in a
-    /// cell, `loopback_door::DoorGraph` under the door) and delete this copy;
-    /// not small enough for the spike round.
+    /// The one REST decision for a request bound to `graph_id`: the route's
+    /// policy, and whether the request stays on that graph. A hosted cell asks
+    /// it with its owner graph (`cell_graph_boundary_middleware`), a local
+    /// door address with the graph it names (`authorize_door_rest`); neither
+    /// has its own copy. The verdict is the path graph's (`{graph_id}` must be
+    /// the bound graph; a job route without one is left to its handler); for
+    /// a global, body, operation or profile-wide route it is `Ok` and the
+    /// caller acts on the policy. An unclassified route is an error.
+    fn bind_rest(
+        &self,
+        graph_id: &str,
+        method: &Method,
+        matched_path: &str,
+        actual_path: &str,
+    ) -> Result<(RestPolicy, Result<(), CellGraphBoundaryError>), CellGraphBoundaryError> {
+        let policy = self.rest_policy(method, matched_path)?;
+        let verdict = match policy {
+            RestPolicy::PathGraph | RestPolicy::JobGraph => {
+                match path_parameter(matched_path, actual_path, "{graph_id}") {
+                    Some(named) if named.trim() == graph_id => Ok(()),
+                    Some(_) => Err(CellGraphBoundaryError::GraphMismatch),
+                    None if policy == RestPolicy::JobGraph
+                        && !matched_path.contains("{graph_id}") =>
+                    {
+                        Ok(())
+                    }
+                    None => Err(CellGraphBoundaryError::InvalidRequest(
+                        "graph-scoped route did not resolve graph_id".to_string(),
+                    )),
+                }
+            }
+            _ => Ok(()),
+        };
+        Ok((policy, verdict))
+    }
+
+    /// A REST request that arrived under `/o/{owner}/g/{graph}` on a local
+    /// gardend ([`Self::bind_rest`] with that graph). A body, operation or
+    /// profile-wide route is refused: in a cell their graph is checked by the
+    /// handlers against the owner graph, which a local gardend does not have,
+    /// so under the door nothing would check it.
     pub(crate) fn authorize_door_rest(
         &self,
         graph_id: &str,
@@ -904,20 +935,10 @@ impl CellGraphBoundary {
         matched_path: &str,
         actual_path: &str,
     ) -> Result<(), CellGraphBoundaryError> {
-        let policy = self.rest_policy(method, matched_path)?;
+        let (policy, verdict) = self.bind_rest(graph_id, method, matched_path, actual_path)?;
         match policy {
             RestPolicy::Global => Ok(()),
-            RestPolicy::PathGraph | RestPolicy::JobGraph => {
-                match path_parameter(matched_path, actual_path, "{graph_id}") {
-                    Some(named) if named == graph_id => Ok(()),
-                    Some(_) => Err(CellGraphBoundaryError::GraphMismatch),
-                    // Job records are not checked under the door yet.
-                    None if matches!(policy, RestPolicy::JobGraph) => Ok(()),
-                    None => Err(CellGraphBoundaryError::InvalidRequest(
-                        "graph-scoped route did not resolve graph_id".to_string(),
-                    )),
-                }
-            }
+            RestPolicy::PathGraph | RestPolicy::JobGraph => verdict,
             RestPolicy::BodyGraph | RestPolicy::OperationGraph | RestPolicy::ProfileDenied => Err(
                 CellGraphBoundaryError::ProfileWideOperation(format!("{method} {matched_path}")),
             ),
@@ -1093,11 +1114,15 @@ pub(crate) async fn cell_graph_boundary_middleware(
         }
         request.extensions_mut().insert(verified);
     }
-    let policy = match state
-        .cell_graph
-        .rest_policy(request.method(), &matched_path)
-    {
-        Ok(policy) => policy,
+    // Enabled, so the owner graph is there.
+    let owner_graph_id = state.cell_graph.owner_graph_id().unwrap_or_default();
+    let (policy, verdict) = match state.cell_graph.bind_rest(
+        owner_graph_id,
+        request.method(),
+        &matched_path,
+        request.uri().path(),
+    ) {
+        Ok(decision) => decision,
         Err(error) => return error.http_response(),
     };
     match policy {
@@ -1130,16 +1155,7 @@ pub(crate) async fn cell_graph_boundary_middleware(
             ) {
                 return response;
             }
-            let graph_id = match path_parameter(&matched_path, request.uri().path(), "{graph_id}") {
-                Some(graph_id) => graph_id,
-                None => {
-                    return CellGraphBoundaryError::InvalidRequest(
-                        "graph-scoped route did not resolve graph_id".to_string(),
-                    )
-                    .http_response()
-                }
-            };
-            match state.cell_graph.authorize_graph_id(graph_id) {
+            match verdict {
                 Ok(()) => run_with_cell_lease(request, next).await,
                 Err(_) if anonymous_signed_image => loopback_error(
                     StatusCode::UNAUTHORIZED,
@@ -1158,18 +1174,8 @@ pub(crate) async fn cell_graph_boundary_middleware(
             ) {
                 return response;
             }
-            if matched_path.contains("{graph_id}") {
-                let Some(graph_id) =
-                    path_parameter(&matched_path, request.uri().path(), "{graph_id}")
-                else {
-                    return CellGraphBoundaryError::InvalidRequest(
-                        "job route did not resolve graph_id".to_string(),
-                    )
-                    .http_response();
-                };
-                if let Err(error) = state.cell_graph.authorize_graph_id(graph_id) {
-                    return error.http_response();
-                }
+            if let Err(error) = verdict {
+                return error.http_response();
             }
             // Job records live in the profile job registry. Their handlers
             // call `authorize_job_id` after bearer/scope validation so an
@@ -3050,5 +3056,71 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(jobs_dir);
+    }
+}
+
+#[cfg(test)]
+mod one_rest_policy_tests {
+    use super::*;
+
+    /// The cell middleware and the local door decide a REST request's graph
+    /// with the same `bind_rest`; this walks every classified route and fails
+    /// if the two could disagree, or if the cell's answer moved from the
+    /// owner-graph check it had before (`authorize_graph_id`).
+    #[test]
+    fn the_cell_and_the_door_bind_every_rest_route_the_same_way() {
+        let cell = CellGraphBoundary::for_test(Some("g"));
+        let local = CellGraphBoundary::for_test(None);
+        let policy = &cell.policy;
+        let routes: Vec<&String> = [
+            &policy.rest_global,
+            &policy.rest_path_graph,
+            &policy.rest_body_graph,
+            &policy.rest_operation_graph,
+            &policy.rest_job_graph,
+            &policy.rest_profile_denied,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert!(routes.len() > 100, "{} routes", routes.len());
+        let mut path_routes = 0;
+        for route in routes {
+            let (method, matched) = route.split_once(' ').unwrap();
+            let method: Method = method.parse().unwrap();
+            for graph in ["g", "other"] {
+                let actual: String = matched
+                    .split('/')
+                    .map(|segment| match segment {
+                        "{graph_id}" => graph,
+                        s if s.starts_with('{') => "x",
+                        s => s,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let (cell_policy, cell_verdict) =
+                    cell.bind_rest("g", &method, matched, &actual).unwrap();
+                let door = local.authorize_door_rest("g", &method, matched, &actual);
+                match cell_policy {
+                    RestPolicy::PathGraph | RestPolicy::JobGraph => {
+                        path_routes += 1;
+                        assert_eq!(cell_verdict.is_ok(), door.is_ok(), "{route} as {actual}");
+                        let before = match path_parameter(matched, &actual, "{graph_id}") {
+                            Some(named) => cell.authorize_graph_id(named).is_ok(),
+                            None => cell_policy == RestPolicy::JobGraph,
+                        };
+                        assert_eq!(cell_verdict.is_ok(), before, "{route} as {actual}");
+                        assert_eq!(
+                            cell_verdict.is_ok(),
+                            !matched.contains("{graph_id}") || graph == "g",
+                            "{route} as {actual}"
+                        );
+                    }
+                    RestPolicy::Global => assert!(door.is_ok(), "{route}"),
+                    _ => assert!(door.is_err(), "{route}: refused under the door"),
+                }
+            }
+        }
+        assert!(path_routes > 100, "{path_routes}");
     }
 }
