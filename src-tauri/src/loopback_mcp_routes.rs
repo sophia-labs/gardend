@@ -644,6 +644,14 @@ fn bind_call_for(
                 "this {noun} is bound to the graph \"{graph_id}\"; that job is not one of its jobs"
             ),
         )),
+        // A host file path names this machine's files, never one graph's: a
+        // bound caller sends the bytes instead.
+        Err(CellGraphBoundaryError::ProfileWideOperation(_)) if name == "upload_artifact" => Err((
+            -32004,
+            format!(
+                "upload_artifact reads a file on the engine's machine (file_path), which reaches beyond the graph \"{graph_id}\" this {noun} is bound to; send the file's bytes to POST /artifacts/{graph_id}/upload (multipart) at the same address instead"
+            ),
+        )),
         Err(CellGraphBoundaryError::ProfileWideOperation(operation)) => Err((
             -32004,
             format!("{operation} reaches beyond the graph \"{graph_id}\" this {noun} is bound to"),

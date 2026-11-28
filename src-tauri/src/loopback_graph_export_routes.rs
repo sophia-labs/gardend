@@ -40,6 +40,7 @@ pub(super) async fn loopback_hosted_export_graph(
             source_graph_iri: None,
         },
     )
+    .and_then(strip_machine_paths)
     .and_then(|dump| serde_json::to_value(dump).map_err(|error| error.to_string()));
     let record = match state.jobs.insert_finished(
         "export_graph",
@@ -57,4 +58,61 @@ pub(super) async fn loopback_hosted_export_graph(
         Json(local_job_submit_response(&record)),
     )
         .into_response()
+}
+
+/// Predicates whose values are paths on the exporting machine (the profile's
+/// own layout, `localPath`, `ydocStatePath`). An export is a file people hand
+/// to each other, and an import never reads them: they are left out.
+const MACHINE_PATH_PREDICATES: [&str; 2] = ["localPath", "ydocStatePath"];
+
+fn is_machine_path_predicate(iri: &str) -> bool {
+    let local = iri.rsplit(['#', '/']).next().unwrap_or(iri);
+    MACHINE_PATH_PREDICATES.contains(&local)
+}
+
+fn strip_machine_paths(
+    mut dump: crate::rdf_query_service::RdfDumpResult,
+) -> Result<crate::rdf_query_service::RdfDumpResult, String> {
+    use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+    let mut kept = 0usize;
+    let mut writer = RdfSerializer::from_format(RdfFormat::TriG).for_writer(Vec::new());
+    for quad in RdfParser::from_format(RdfFormat::TriG).for_slice(dump.data.as_bytes()) {
+        let quad = quad.map_err(|error| format!("re-read the export: {error}"))?;
+        if is_machine_path_predicate(quad.predicate.as_str()) {
+            continue;
+        }
+        writer
+            .serialize_quad(&quad)
+            .map_err(|error| format!("write the export: {error}"))?;
+        kept += 1;
+    }
+    let bytes = writer
+        .finish()
+        .map_err(|error| format!("write the export: {error}"))?;
+    dump.data =
+        String::from_utf8(bytes).map_err(|error| format!("export is not UTF-8: {error}"))?;
+    dump.quad_count = kept;
+    Ok(dump)
+}
+
+#[cfg(test)]
+mod machine_path_tests {
+    use super::is_machine_path_predicate;
+
+    #[test]
+    fn machine_path_predicates_are_the_path_ones_only() {
+        assert!(is_machine_path_predicate(
+            "http://mnemosyne.dev/doc#localPath"
+        ));
+        assert!(is_machine_path_predicate(
+            "http://mnemosyne.dev/doc#ydocStatePath"
+        ));
+        assert!(is_machine_path_predicate(
+            "http://example.org/ydocStatePath"
+        ));
+        assert!(!is_machine_path_predicate(
+            "http://mnemosyne.dev/doc#tiptapXml"
+        ));
+        assert!(!is_machine_path_predicate("http://mnemosyne.dev/doc#path"));
+    }
 }
