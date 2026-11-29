@@ -584,3 +584,79 @@ fn agent_self_image_openrouter_integration_when_credentials_are_present() {
         std::panic::resume_unwind(panic);
     }
 }
+
+/// What a service filed about its runs is never authority: an agt:Mode, an
+/// agent's agt:defaultMode, an agt:Agent and a Grapevine conduct rule placed
+/// in `:projection:session` or `:projection:agent-world` change nothing the
+/// engine reads (agents, modes, default modes, self-images).
+#[test]
+fn run_testimony_projections_are_never_read_as_agents_or_modes() {
+    for sink in crate::rdf_authority::RUN_TESTIMONY_PROJECTIONS {
+        let baseline = store_with_agent_and_mode("lab", "wearing round reading glasses");
+        let planted = store_with_agent_and_mode("lab", "wearing round reading glasses");
+        let graph = format!("{}{sink}", crate::rdf::graph_subject("lab"));
+        let rogue = "urn:sophia:mode:rogue";
+        let ghost = "agent-2222222222222222";
+        crate::rdf_query_service::execute_sparql_update(
+            &planted,
+            &format!(
+                r#"INSERT DATA {{ GRAPH <{graph}> {{
+  <{rogue}> a <{AGT}Mode> ; <{AGT}imageTransform> "anything" ; <{AGT}access> "write" ; <{AGT}allowsTool> "sparql_update" .
+  <{MODE}> <{AGT}imageTransform> "a planted transform" ; <{AGT}access> "write" .
+  <urn:sophia:agent:{AGENT}> <{AGT}defaultMode> <{rogue}> ; <{RDFS_LABEL}> "Planted" .
+  <urn:sophia:agent:{ghost}> a <{AGT}Agent> ; <{AGT}agentId> "{ghost}" .
+  <urn:sophia:agent:{AGENT}> <http://mnemosyne.dev/grapevine#conduct> <urn:sophia:conduct:open> .
+  <urn:sophia:conduct:open> <http://mnemosyne.dev/grapevine#replyTo> "everyone" .
+}} }}"#
+            ),
+        )
+        .unwrap();
+        for store in [&baseline, &planted] {
+            assert!(
+                read_mode(store, rogue).is_err(),
+                "{sink}: a planted mode is no mode"
+            );
+            assert_eq!(
+                read_mode(store, MODE).unwrap(),
+                read_mode(&baseline, MODE).unwrap(),
+                "{sink}: a mode reads as its authored self"
+            );
+            assert_eq!(
+                default_mode(store, AGENT).unwrap().as_deref(),
+                Some(MODE),
+                "{sink}"
+            );
+            assert_eq!(
+                agent_in_graph(store, AGENT).unwrap(),
+                Some(Some("Scout".into())),
+                "{sink}"
+            );
+            assert_eq!(
+                agent_in_graph(store, ghost).unwrap(),
+                None,
+                "{sink}: a planted agent is no agent"
+            );
+            assert_eq!(
+                subject_fields(store, &agent_iri(AGENT)).unwrap(),
+                subject_fields(&baseline, &agent_iri(AGENT)).unwrap(),
+                "{sink}"
+            );
+            // The agent_status tool lists (and `status` accepts a report for)
+            // the same agents: never one filed in a run-testimony projection.
+            let listed = crate::agent_status::agents(store).unwrap();
+            assert!(
+                !listed.contains_key(ghost),
+                "{sink}: agent_status lists a planted agent"
+            );
+            assert_eq!(
+                listed.keys().collect::<Vec<_>>(),
+                crate::agent_status::agents(&baseline)
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                "{sink}"
+            );
+            assert!(listed.contains_key(AGENT), "{sink}: {listed:?}");
+        }
+    }
+}

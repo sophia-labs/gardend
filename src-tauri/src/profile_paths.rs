@@ -6,6 +6,10 @@ use std::path::PathBuf;
 pub(crate) fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
     // Headless/container override (also handy for desktop debugging):
     // GARDEN_PROFILE_DIR points directly at the profile directory.
+    // This is the hosted cell's rule and stays env-only: the self-host verbs
+    // resolve the home rule (`selfhost::resolve_home`) first and hand the
+    // result to the engine as GARDEN_PROFILE_DIR (`ServePlan::apply_env`), so
+    // every verb lands here with it set.
     if let Ok(dir) = std::env::var("GARDEN_PROFILE_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {

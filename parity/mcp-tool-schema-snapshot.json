@@ -69,7 +69,7 @@
     },
     "duplicate_graph": {
       "required": ["new_graph_id", "source_graph_id"],
-      "properties": ["newGraphId", "newTitle", "new_graph_id", "new_title", "sourceGraphId", "source_graph_id"]
+      "properties": ["newGraphId", "newTitle", "new_graph_id", "new_title", "preserveCreatedAt", "preserve_created_at", "sourceGraphId", "source_graph_id"]
     },
     "manage_graph": {
       "required": ["action", "graph_id"],
@@ -237,7 +237,7 @@
     },
     "delete_blocks": {
       "required": ["documentId", "graphId"],
-      "properties": ["blockId", "blockIds", "documentId", "graphId"]
+      "properties": ["blockId", "blockIds", "documentId", "expectedRevision", "graphId"]
     },
     "search_documents": {
       "required": ["graphId"],

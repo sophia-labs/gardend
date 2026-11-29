@@ -120,6 +120,7 @@ mod geist_song_projection;
 mod geist_song_rdf;
 mod geist_song_service;
 mod geist_song_store;
+mod graph_backup;
 mod graph_catalog_projection;
 mod graph_catalog_store;
 mod graph_duplicate_service;
@@ -198,6 +199,7 @@ mod loopback_crdt_routes;
 mod loopback_document_history_routes;
 mod loopback_document_inputs;
 mod loopback_document_routes;
+mod loopback_door;
 mod loopback_entity_routes;
 mod loopback_files_routes;
 mod loopback_graph_export_routes;
@@ -238,6 +240,8 @@ mod loopback_self_host_routes;
 mod loopback_semantic_routes;
 mod loopback_server;
 mod loopback_service_routes;
+mod loopback_service_settings;
+mod loopback_session_door;
 mod loopback_state;
 mod loopback_system_scopes;
 mod loopback_time_travel_routes;
@@ -349,6 +353,7 @@ mod rdf_document_tree;
 mod rdf_document_tree_terms;
 mod rdf_document_tree_text;
 mod rdf_import_service;
+mod rdf_lane_fence;
 mod rdf_mcp_inputs;
 mod rdf_query_service;
 mod rdf_record_materializer;
@@ -604,6 +609,14 @@ pub mod headless {
             &state.manifest,
             state.cell_graph.is_enabled(),
         )
+    }
+
+    /// Gardend's clean exit: remove `<profile>/loopback.json` if it still
+    /// names this process (a crash leaves it). `Ok(true)` when removed.
+    pub fn remove_own_loopback_manifest(
+        handle: &crate::app_runtime::AppHandle,
+    ) -> Result<bool, String> {
+        crate::loopback_server::remove_own_loopback_manifest(handle)
     }
 
     /// Stop every supervised local service and its whole process group, and

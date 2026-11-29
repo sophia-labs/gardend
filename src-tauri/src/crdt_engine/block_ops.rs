@@ -823,6 +823,24 @@ pub(crate) fn xml_text_content<T: ReadTxn>(txn: &T, text: &XmlTextRef) -> String
 /// N blocks costs one fragment walk, not N. Extraction is bounded at the
 /// source: text leaves are read chunk by chunk and reading stops once the head
 /// is full, so a single giant paragraph leaf is never rendered whole.
+/// A TipTap JSON block's text, in document order (what
+/// [`BoundedElementChars`] reads from the stored element).
+fn json_block_text(node: &Value) -> String {
+    fn walk(node: &Value, out: &mut String) {
+        if let Some(text) = node.get("text").and_then(Value::as_str) {
+            out.push_str(text);
+        }
+        if let Some(children) = node.get("content").and_then(Value::as_array) {
+            for child in children {
+                walk(child, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(node, &mut out);
+    out
+}
+
 pub(crate) fn block_preview_from_element<T: ReadTxn>(
     txn: &T,
     element: &XmlElementRef,
@@ -1255,8 +1273,9 @@ fn blocks_from_insert_payload(
         super::block_contract::normalise_doc_content_at(&nodes, operation_id, prefix);
     // A tiptapJson or blocks carrier may send a block with no id (nested ones too): mint it here,
     // seeded by the operation id, so the room stores an id a later read can hand back.
-    super::block_contract::mint_missing_block_ids(&mut nodes, operation_id, prefix);
+    let minted = super::block_contract::mint_missing_block_ids(&mut nodes, operation_id, prefix);
     warnings.extend(receipts);
+    warnings.extend(minted);
     Ok((nodes, warnings))
 }
 
@@ -1589,20 +1608,38 @@ async fn block_insert(
             let insert_at = resolve_insert_index(located, position_before, index_hint, block_count);
 
             // Structural pre-check: a payload block whose data-block-id is
-            // already in the fragment counts as already applied (guards
-            // "different operationId, same payload blockId").
+            // already in the fragment, with the same text, counts as already
+            // applied (guards "different operationId, same payload blockId"),
+            // and says so in a receipt. The same id holding other text is
+            // refused, naming the id: inserting it under a fresh id would
+            // duplicate the text on every such retry, and dropping it would
+            // lose the caller's text without a word.
+            let mut warnings = contract_warnings.clone();
             let mut existing_block_ids: Vec<String> = Vec::new();
             let mut new_blocks: Vec<Value> = Vec::new();
             // Some(id) = existing decision, None = new block (payload order).
             let mut decisions: Vec<Option<String>> = Vec::new();
             for block in &blocks {
                 match read_block_id_from_json(block) {
-                    Some(candidate)
-                        if find_block_in_fragment(txn, &fragment, &candidate).is_some() =>
-                    {
-                        decisions.push(Some(candidate.clone()));
-                        existing_block_ids.push(candidate);
-                    }
+                    Some(candidate) => match find_block_in_fragment(txn, &fragment, &candidate) {
+                        Some((element, _)) => {
+                            let held: String = BoundedElementChars::new(txn, &element).collect();
+                            if held != json_block_text(block) {
+                                return Err(format!(
+                                    "block.insert: block id {candidate} is already in this document with other text; nothing was inserted. Insert the block without an id (or with a new one), or change that block with update_blocks"
+                                ));
+                            }
+                            warnings.push(format!(
+                                "block-contract existing id: block {candidate} is already in this document with this text; it counts as inserted already and was not added again"
+                            ));
+                            decisions.push(Some(candidate.clone()));
+                            existing_block_ids.push(candidate);
+                        }
+                        None => {
+                            decisions.push(None);
+                            new_blocks.push(block.clone());
+                        }
+                    },
                     _ => {
                         decisions.push(None);
                         new_blocks.push(block.clone());
@@ -1637,7 +1674,7 @@ async fn block_insert(
                 "blocks_existing": existing_block_ids.len(),
                 "existing_block_ids": existing_block_ids,
                 "block_count": fragment.len(txn),
-                "warnings": contract_warnings,
+                "warnings": warnings,
             });
             write_ledger_entry(
                 txn,
@@ -1824,6 +1861,19 @@ async fn block_edit_text(
 }
 
 /// Port of applyBlockDelete.
+/// The stored revision of the context's document (0 when it has no record).
+fn stored_document_revision(ctx: &DocContext) -> u64 {
+    crate::document_paths::document_dir(&ctx.graph_dir, &ctx.document_id)
+        .ok()
+        .map(|dir| dir.join("document.json"))
+        .filter(|manifest| manifest.is_file())
+        .and_then(|manifest| {
+            crate::document_record_store::read_document_record_cold(&ctx.graph_dir, &manifest).ok()
+        })
+        .map(|record| record.revision)
+        .unwrap_or(0)
+}
+
 async fn block_delete(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperationResult<Value> {
     let document_id = require_document_id(operation, "block.delete")?;
     let payload = obj(&operation.payload);
@@ -1835,6 +1885,42 @@ async fn block_delete(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperat
     }
 
     let ctx = document_context(app, operation, &document_id).await?;
+    // `expectedRevision`, as every other write takes it: the revision the
+    // caller read. One more than it with every requested block already gone
+    // is this delete's own replay (nothing to do); anything else is refused.
+    if let Some(expected) = payload.get("expectedRevision").filter(|v| !v.is_null()) {
+        let expected = expected.as_u64().ok_or_else(|| {
+            ApplyOperationError::terminal("expectedRevision must be a non-negative integer")
+        })?;
+        let current = stored_document_revision(&ctx);
+        if current != expected {
+            let wanted = requested.clone();
+            let any_present = ctx
+                .room
+                .with_doc(move |doc| {
+                    let txn = yrs::Transact::transact(doc);
+                    match txn.get_xml_fragment("content") {
+                        Some(fragment) => {
+                            let index = index_blocks_in_fragment(&txn, &fragment);
+                            wanted.iter().any(|id| index.contains_key(id))
+                        }
+                        None => false,
+                    }
+                })
+                .await;
+            if current == expected.saturating_add(1) && !any_present {
+                return Ok(json!({
+                    "success": true,
+                    "deleted": [],
+                    "missing": requested,
+                    "replay": true,
+                }));
+            }
+            return Err(ApplyOperationError::terminal(format!(
+                "revision conflict: expected {expected}, actual {current}"
+            )));
+        }
+    }
     let (deleted, missing, remaining) = ctx
         .room
         .update_doc_classified(move |_doc, txn| {

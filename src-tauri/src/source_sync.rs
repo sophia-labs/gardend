@@ -176,6 +176,27 @@ struct LedgerOperation {
     outcome: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effect_error: Option<String>,
+    /// The failed effect's error code (`app_error_codes`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect_error_code: Option<String>,
+    /// `false`: the effect can never succeed as it stands, and the engine no
+    /// longer runs it again. Absent when there is no effect error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect_retryable: Option<bool>,
+}
+
+impl LedgerOperation {
+    fn clear_effect_error(&mut self) {
+        self.effect_error = None;
+        self.effect_error_code = None;
+        self.effect_retryable = None;
+    }
+
+    fn set_effect_error(&mut self, error: &AppError, retryable: bool) {
+        self.effect_error = Some(error.to_string());
+        self.effect_error_code = error.code().map(str::to_string);
+        self.effect_retryable = Some(retryable);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -377,6 +398,10 @@ struct OperationReceipt {
     outcome: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     effect_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_retryable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -729,12 +754,21 @@ fn rdf_dataset_identity(store: &oxigraph::store::Store) -> AppResult<Value> {
 fn source_rdf_dump(
     store: &oxigraph::store::Store,
 ) -> AppResult<crate::rdf_query_service::RdfDumpResult> {
+    source_rdf_dump_within(store, crate::source_pull_budget::MAX_SOURCE_PULL_BYTES)
+}
+
+/// The RDF dump of a pull, bounded by what the walk left of the budget: the
+/// store's own files are not walked (`source_pull_budget::RDF_STORE_DIR`).
+fn source_rdf_dump_within(
+    store: &oxigraph::store::Store,
+    limit: u64,
+) -> AppResult<crate::rdf_query_service::RdfDumpResult> {
     crate::rdf_query_service::dump_rdf_from_store_limited(
         store,
         "nquads",
         None,
         None,
-        Some(crate::source_pull_budget::MAX_SOURCE_PULL_BYTES as usize),
+        Some(usize::try_from(limit).unwrap_or(usize::MAX)),
     )
     .map_err(|error| {
         if error.contains("source_bundle_too_large") {
@@ -2631,6 +2665,8 @@ fn import_external_memory_events(
                     "legacySeq": batch.seq,
                 }),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         imported += 1;
@@ -3076,6 +3112,34 @@ async fn apply_ydoc_update(
     Ok(json!({ "changed": changed }))
 }
 
+/// A create's document is live: validation refused the create if it was, so
+/// this create's own earlier attempt wrote it.
+fn created_already(graph_dir: &Path, document_id: &str) -> AppResult<bool> {
+    Ok(crate::document_paths::document_dir(graph_dir, document_id)
+        .map_err(AppError::validation)?
+        .join("document.json")
+        .is_file())
+}
+
+/// A recreate's document is live and no longer the incarnation it replaces.
+fn recreated_already(
+    graph_dir: &Path,
+    document_id: &str,
+    expected: Option<&str>,
+) -> AppResult<bool> {
+    let live = crate::document_paths::document_dir(graph_dir, document_id)
+        .map_err(AppError::validation)?
+        .join("document.json")
+        .is_file();
+    if !live {
+        return Ok(false);
+    }
+    let published =
+        crate::document_incarnation_store::read_document_incarnation_id(graph_dir, document_id)
+            .map_err(AppError::storage)?;
+    Ok(published.as_deref() != expected)
+}
+
 async fn apply_lifecycle_operation(
     app: &AppHandle,
     graph_id: &str,
@@ -3089,6 +3153,7 @@ async fn apply_lifecycle_operation(
         title,
         new_document_incarnation,
         initial_update_base64,
+        expected_document_incarnation,
         ..
     } = operation
     else {
@@ -3123,15 +3188,74 @@ async fn apply_lifecycle_operation(
             },
         })
     };
+    // From the document.write below until the identity is published further
+    // down, the document is readable without one. Reserve it, so a reader in
+    // that window publishes this create's identity rather than minting its
+    // own (`document_incarnation_store::reservations`). Held to the end of
+    // this function, past the publish.
+    //
+    // The reservation lives in memory; across a crash the journaled
+    // document.write carries the identity and publishes it before the
+    // document is readable (`crdt_queue::CREATE_IDENTITY_PAYLOAD_KEY`).
+
+    let _reservation = match (action, new_document_incarnation.as_deref()) {
+        (DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate, Some(requested)) => {
+            let graph_dir = existing_graph_dir(app, graph_id).map_err(AppError::storage)?;
+            Some(
+                crate::document_incarnation_store::reserve_document_incarnation(
+                    &graph_dir,
+                    document_id,
+                    requested,
+                )
+                .map_err(AppError::validation)?,
+            )
+        }
+        _ => None,
+    };
     let queue_result = match action {
-        DocumentLifecycleAction::Create => enqueue(
-            "document.write",
-            operation_id.clone(),
-            empty_document(),
-            Some(document_id.clone()),
-        )
-        .await
-        .map_err(AppError::internal)?,
+        // Validation refused this create if the document existed, so a
+        // document here now was written by this create's own earlier attempt
+        // (its effect is being repaired). Never write the empty document over
+        // it again: that wiped every edit made since, on every re-send.
+        DocumentLifecycleAction::Create
+            if created_already(
+                &existing_graph_dir(app, graph_id).map_err(AppError::storage)?,
+                document_id,
+            )? =>
+        {
+            json!({ "skipped": "the document is already written; only its identity is published" })
+        }
+        DocumentLifecycleAction::Create => match new_document_incarnation.as_deref() {
+            // The write publishes the identity itself (crash-safe).
+            Some(identity) => {
+                let mut payload = empty_document();
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("operationId".to_string(), json!(operation_id));
+                    object.insert("graphIncarnation".to_string(), json!(graph_incarnation));
+                }
+                crate::crdt_queue::enqueue_document_create_with_identity(
+                    app.clone(),
+                    crate::crdt_queue::EnqueueCrdtOperationInput {
+                        kind: "document.write".to_string(),
+                        graph_id: graph_id.to_string(),
+                        document_id: Some(document_id.clone()),
+                        payload,
+                    },
+                    identity,
+                    false,
+                )
+                .await
+                .map_err(AppError::internal)?
+            }
+            None => enqueue(
+                "document.write",
+                operation_id.clone(),
+                empty_document(),
+                Some(document_id.clone()),
+            )
+            .await
+            .map_err(AppError::internal)?,
+        },
         DocumentLifecycleAction::Delete => enqueue(
             "workspace.deleteDocument",
             operation_id.clone(),
@@ -3140,6 +3264,19 @@ async fn apply_lifecycle_operation(
         )
         .await
         .map_err(AppError::internal)?,
+        // A recreate replaces the incarnation it names (`expected`). A live
+        // document under any other identity, or under none yet, is this
+        // recreate's own earlier write (its effect is being repaired): never
+        // delete and rewrite it again.
+        DocumentLifecycleAction::Recreate
+            if recreated_already(
+                &existing_graph_dir(app, graph_id).map_err(AppError::storage)?,
+                document_id,
+                expected_document_incarnation.as_deref(),
+            )? =>
+        {
+            json!({ "skipped": "the document is already recreated; only its identity is published" })
+        }
         DocumentLifecycleAction::Recreate => {
             let graph_dir = existing_graph_dir(app, graph_id).map_err(AppError::storage)?;
             if !crate::document_tombstone_store::document_is_tombstoned(&graph_dir, document_id)
@@ -3165,19 +3302,31 @@ async fn apply_lifecycle_operation(
                 );
                 object.insert("graphIncarnation".to_string(), json!(graph_incarnation));
             }
-            crate::crdt_queue::enqueue_crdt_operation_trusted_recreation(
-                app.clone(),
-                crate::crdt_queue::EnqueueCrdtOperationInput {
-                    kind: "document.write".to_string(),
-                    graph_id: graph_id.to_string(),
-                    document_id: Some(document_id.clone()),
-                    payload,
-                },
-            )
-            .await
-            .map_err(AppError::internal)?
+            let input = crate::crdt_queue::EnqueueCrdtOperationInput {
+                kind: "document.write".to_string(),
+                graph_id: graph_id.to_string(),
+                document_id: Some(document_id.clone()),
+                payload,
+            };
+            match new_document_incarnation.as_deref() {
+                Some(identity) => crate::crdt_queue::enqueue_document_create_with_identity(
+                    app.clone(),
+                    input,
+                    identity,
+                    true,
+                )
+                .await
+                .map_err(AppError::internal)?,
+                None => {
+                    crate::crdt_queue::enqueue_crdt_operation_trusted_recreation(app.clone(), input)
+                        .await
+                        .map_err(AppError::internal)?
+                }
+            }
         }
     };
+    #[cfg(feature = "headless")]
+    crash_after_create_write_if_requested(document_id);
     if matches!(action, DocumentLifecycleAction::Delete) {
         return Ok(json!({
             "queue": queue_result,
@@ -3390,6 +3539,8 @@ async fn repair_individual_effects(
         .filter(|(_, record)| {
             record.status == ReceiptStatus::Accepted
                 && record.operation.requires_individual_effect()
+                // An effect that can never succeed is not run again.
+                && record.effect_retryable != Some(false)
         })
         .map(|(id, record)| {
             (
@@ -3411,22 +3562,72 @@ async fn repair_individual_effects(
                     .get_mut(&operation_id)
                     .expect("accepted operation remains");
                 record.status = ReceiptStatus::Applied;
-                record.effect_error = None;
+                record.clear_effect_error();
                 if let Some(outcome) = record.outcome.as_object_mut() {
                     outcome.insert("effect".to_string(), effect);
                 }
                 applied.push(operation_id);
             }
             Err(error) => {
-                ledger
-                    .operations
-                    .get_mut(&operation_id)
-                    .expect("accepted operation remains")
-                    .effect_error = Some(error.to_string());
-                failed.push(json!({
-                    "operationId": operation_id,
-                    "error": error.to_string(),
-                }));
+                // A create or recreate stuck behind an identity a reader minted
+                // in its window (before 566da0e): adopt the client's, if no
+                // ledger operation names the minted one, and run it again.
+                let adoption = if error.code() == Some(app_error_codes::STALE_DOCUMENT_INCARNATION)
+                {
+                    try_adopt_identity(app, graph_id, graph_dir, ledger, &operation_id, &operation)
+                        .await?
+                } else {
+                    Adoption::NotApplicable
+                };
+                // The identity Mismatch with no adoption possible (a ledger
+                // operation names the other identity) never succeeds as it
+                // stands: terminal, and not run again.
+                let retryable = !matches!(adoption, Adoption::Never);
+                let retried = match adoption {
+                    Adoption::Adopted(foreign) => Some((
+                        foreign,
+                        apply_individual_effect(app, graph_id, graph_incarnation, &operation).await,
+                    )),
+                    _ => None,
+                };
+                match retried {
+                    Some((foreign, Ok(effect))) => {
+                        let record = ledger
+                            .operations
+                            .get_mut(&operation_id)
+                            .expect("accepted operation remains");
+                        record.status = ReceiptStatus::Applied;
+                        record.clear_effect_error();
+                        if let Some(outcome) = record.outcome.as_object_mut() {
+                            outcome.insert("effect".to_string(), effect);
+                            outcome.insert(
+                                "adoptedIdentity".to_string(),
+                                json!({
+                                    "replaced": foreign,
+                                    "atMs": crate::clock::epoch_millis().to_string(),
+                                    "ledgerRevision": ledger.revision,
+                                }),
+                            );
+                        }
+                        applied.push(operation_id);
+                    }
+                    other => {
+                        let error = match other {
+                            Some((_, Err(retry_error))) => retry_error,
+                            _ => error,
+                        };
+                        ledger
+                            .operations
+                            .get_mut(&operation_id)
+                            .expect("accepted operation remains")
+                            .set_effect_error(&error, retryable);
+                        failed.push(json!({
+                            "operationId": operation_id,
+                            "error": error.to_string(),
+                            "retryable": retryable,
+                        }));
+                    }
+                }
             }
         }
         write_ledger(graph_dir, ledger)?;
@@ -3435,6 +3636,112 @@ async fn repair_individual_effects(
         "applied": applied,
         "failed": failed,
     }))
+}
+
+/// The identity a stuck create or recreate may adopt, when every condition
+/// holds: it asked for an identity R; the published one is another, X; no
+/// ledger operation names X (nobody wrote or deleted under it through the
+/// source protocol); no editor is connected to the document's room.
+/// Then X is replaced by R, under the graph's hot-write lease, and X is
+/// returned. Anything else leaves the document as it is.
+/// What a stuck create's repair may do about an identity Mismatch.
+enum Adoption {
+    /// The other identity was replaced by the client's (returned).
+    Adopted(String),
+    /// Not now (the document is open in a room, or not a create's Mismatch);
+    /// a later repair may.
+    NotApplicable,
+    /// Never: a ledger operation names the other identity.
+    Never,
+}
+
+async fn try_adopt_identity(
+    app: &AppHandle,
+    graph_id: &str,
+    graph_dir: &Path,
+    ledger: &SourceLedger,
+    operation_id: &str,
+    operation: &SourceOperation,
+) -> AppResult<Adoption> {
+    let SourceOperation::DocumentLifecycle {
+        action: DocumentLifecycleAction::Create | DocumentLifecycleAction::Recreate,
+        document_id,
+        new_document_incarnation: Some(requested),
+        ..
+    } = operation
+    else {
+        return Ok(Adoption::NotApplicable);
+    };
+    let coordinator = app.state::<GraphPersistenceCoordinator>();
+    let _lease = coordinator
+        .acquire_hot_write(graph_id)
+        .await
+        .map_err(AppError::internal)?;
+    let Some(foreign) =
+        crate::document_incarnation_store::read_document_incarnation_id(graph_dir, document_id)
+            .map_err(AppError::storage)?
+    else {
+        return Ok(Adoption::NotApplicable);
+    };
+    if foreign == *requested {
+        return Ok(Adoption::NotApplicable);
+    }
+    if ledger_names_incarnation(ledger, operation_id, &foreign) {
+        return Ok(Adoption::Never);
+    }
+    // An editor connected right now holds the other identity: wait for it to
+    // leave. A room no socket serves any more (it stays hosted until it is
+    // evicted) holds nothing: its state is on disk, and a client that later
+    // reconnects with the old identity is refused at the room open
+    // (`document_incarnation` no longer matches) and pulls the new one.
+    let registry = app.state::<RoomRegistry>();
+    if let Some(room) = registry
+        .peek(&format!("doc:{graph_id}:{document_id}"))
+        .await
+    {
+        if room.connection_count() > 0 {
+            log::info!(
+                "source repair: {document_id} has an editor connected; adopting its client's identity waits"
+            );
+            return Ok(Adoption::NotApplicable);
+        }
+        room.flush_state_if_dirty(true)
+            .await
+            .map_err(|error| AppError::storage(error.to_string()))?;
+    }
+    crate::document_incarnation_store::adopt_document_incarnation(
+        graph_dir,
+        document_id,
+        &foreign,
+        requested,
+    )
+    .map_err(AppError::storage)?;
+    log::warn!(
+        "source repair: {document_id} adopted its client's identity {requested} in place of {foreign}, which a reader minted"
+    );
+    Ok(Adoption::Adopted(foreign))
+}
+
+/// Whether any ledger operation but `except` names `incarnation`.
+fn ledger_names_incarnation(ledger: &SourceLedger, except: &str, incarnation: &str) -> bool {
+    ledger.operations.iter().any(|(id, record)| {
+        id != except
+            && match &record.operation {
+                SourceOperation::DocumentUpdate {
+                    document_incarnation,
+                    ..
+                } => document_incarnation == incarnation,
+                SourceOperation::DocumentLifecycle {
+                    expected_document_incarnation,
+                    new_document_incarnation,
+                    ..
+                } => {
+                    expected_document_incarnation.as_deref() == Some(incarnation)
+                        || new_document_incarnation.as_deref() == Some(incarnation)
+                }
+                _ => false,
+            }
+    })
 }
 
 fn receipt_from(
@@ -3450,6 +3757,8 @@ fn receipt_from(
         duplicate,
         outcome: operation.outcome.clone(),
         effect_error: operation.effect_error.clone(),
+        effect_error_code: operation.effect_error_code.clone(),
+        effect_retryable: operation.effect_retryable,
     }
 }
 
@@ -3457,6 +3766,17 @@ fn receipt_from(
 /// names one exact operation ID; the process aborts only after the atomic
 /// ledger commit and before any individual/projection effect. It is compiled
 /// only into headless cells and is inert unless explicitly set.
+/// Crash seam for the create's identity: abort after a create's document.write
+/// and before its own publication of the identity. Inert unless set.
+#[cfg(feature = "headless")]
+fn crash_after_create_write_if_requested(document_id: &str) {
+    if std::env::var("GARDEN_SOURCE_SYNC_TEST_CRASH_AFTER_CREATE_WRITE_DOCUMENT_ID").as_deref()
+        == Ok(document_id)
+    {
+        std::process::abort();
+    }
+}
+
 #[cfg(feature = "headless")]
 fn crash_after_commit_if_requested(operations: &[SourceOperation]) {
     let Ok(target) = std::env::var("GARDEN_SOURCE_SYNC_TEST_CRASH_AFTER_COMMIT_OPERATION_ID")
@@ -3530,6 +3850,8 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
                 operation: operation.clone(),
                 outcome: json!({ "outcome": "accepted" }),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         let outcome = stable_outcome(operation, &staged)?;
@@ -3569,13 +3891,38 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
     // marks it persisted, give a pending socket frame its ordinary tail
     // (titles swept into document records, the content revision touched).
     complete_live_workspace_projection(&app, &input.graph_id, &graph_dir).await;
-    let projection_result = rebuild_source_projections(&app, &input.graph_id, &mut ledger).await;
+    // The replay rewinds the store to the checkpoint and re-projects every
+    // document and every source operation: its cost (and its write-ahead-log
+    // bytes) grows with the graph, on every push (a one-line note cost 1.4 s
+    // and 2.7 MiB of log at 80 notes). A push made only of document lifecycle
+    // and Y.Doc operations has applied each through its own effect above and
+    // owes no replay, unless an operation without an individual effect still
+    // awaits its projection. Every other push, and every pull and rebuild,
+    // still runs it (the replay is also where direct writes are adopted).
+    let document_only = input.operations.iter().all(|operation| {
+        matches!(
+            operation,
+            SourceOperation::DocumentLifecycle { .. }
+                | SourceOperation::DocumentUpdate { .. }
+                | SourceOperation::WorkspaceUpdate { .. }
+        )
+    });
+    let replay_owed = !document_only
+        || ledger.operations.values().any(|record| {
+            !record.operation.requires_individual_effect()
+                && record.status == ReceiptStatus::Accepted
+        });
+    let projection_result = if replay_owed {
+        rebuild_source_projections(&app, &input.graph_id, &mut ledger).await
+    } else {
+        Ok(json!({ "skipped": "no accepted operation awaits a projection replay" }))
+    };
     match &projection_result {
         Ok(_) => {
             for record in ledger.operations.values_mut() {
                 if !record.operation.requires_individual_effect() {
                     record.status = ReceiptStatus::Applied;
-                    record.effect_error = None;
+                    record.clear_effect_error();
                 }
             }
         }
@@ -3584,7 +3931,7 @@ pub(crate) async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> 
                 if !record.operation.requires_individual_effect()
                     && record.status == ReceiptStatus::Accepted
                 {
-                    record.effect_error = Some(error.to_string());
+                    record.set_effect_error(error, true);
                 }
             }
         }
@@ -4503,7 +4850,7 @@ fn load_file_views(
         .map(|(operation_id, mut operation)| {
             // Stored here, a preference has no projection still to run.
             operation.status = ReceiptStatus::Applied;
-            operation.effect_error = None;
+            operation.clear_effect_error();
             (operation_id, operation)
         })
         .collect::<BTreeMap<_, _>>();
@@ -4585,6 +4932,8 @@ fn push_file_views_operations(
                 operation: operation.clone(),
                 outcome: json!({ "outcome": "accepted" }),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         let outcome = stable_outcome(operation, &object_scoped_ledger(&ledger, &key))?;
@@ -5065,7 +5414,7 @@ pub(crate) async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> 
                 for operation in ledger.operations.values_mut() {
                     if !operation.operation.requires_individual_effect() {
                         operation.status = ReceiptStatus::Applied;
-                        operation.effect_error = None;
+                        operation.clear_effect_error();
                     }
                 }
                 write_ledger(&graph_dir, &ledger)?;
@@ -5079,7 +5428,8 @@ pub(crate) async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> 
 
     // Native writers may have advanced files between the preparation lease
     // and this one. Recheck under the hot-write lease before collecting bodies.
-    crate::source_pull_budget::check_graph(&graph_dir)?;
+    let walked = crate::source_pull_budget::check_graph(&graph_dir)?;
+    let rdf_budget = crate::source_pull_budget::remaining_after(walked)?;
     let workspace =
         read_workspace_record(&graph_dir, &input.graph_id).map_err(AppError::storage)?;
     let workspace_bytes = BASE64_STANDARD
@@ -5337,7 +5687,7 @@ pub(crate) async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> 
     }
 
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
-    let projection = source_rdf_dump(&store)?;
+    let projection = source_rdf_dump_within(&store, rdf_budget)?;
     let projection_data = canonicalize_nquads(&projection.data);
     let projection_digest = sha256_bytes(projection_data.as_bytes());
     let current_value_stores = capture_value_store_files_inner(&graph_dir, true)?;
@@ -5535,7 +5885,7 @@ pub(crate) async fn mcp_local_source_rebuild(
     for operation in ledger.operations.values_mut() {
         if !operation.operation.requires_individual_effect() {
             operation.status = ReceiptStatus::Applied;
-            operation.effect_error = None;
+            operation.clear_effect_error();
         }
     }
     write_ledger(&graph_dir, &ledger)?;
@@ -5805,6 +6155,8 @@ mod tests {
                     operation,
                     outcome: json!({}),
                     effect_error: None,
+                    effect_error_code: None,
+                    effect_retryable: None,
                 },
             );
         }
@@ -6586,6 +6938,8 @@ mod tests {
                 operation: resolve,
                 outcome: json!({}),
                 effect_error: None,
+                effect_error_code: None,
+                effect_retryable: None,
             },
         );
         let fold = fold_current_objects(&ledger).unwrap();
@@ -7257,5 +7611,71 @@ mod tests {
             "no object <urn:x> in <urn:sink>".to_string(),
         ));
         assert_eq!(absent.code(), Some(app_error_codes::OBJECT_NOT_FOUND));
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_repair_tests {
+    use super::{created_already, recreated_already};
+    use std::fs;
+
+    fn graph(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "sophia-lifecycle-repair-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn live(graph_dir: &std::path::Path, document_id: &str, incarnation: Option<&str>) {
+        let dir = crate::document_paths::document_dir(graph_dir, document_id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("document.json"), b"{}").unwrap();
+        if let Some(incarnation) = incarnation {
+            fs::write(
+                dir.join(crate::document_incarnation_store::DOCUMENT_INCARNATION_FILE),
+                incarnation,
+            )
+            .unwrap();
+        }
+    }
+
+    /// The repair of a create whose effect failed after its write finds the
+    /// document it wrote and must not write the empty document over it.
+    #[test]
+    fn a_create_repair_finds_its_own_document() {
+        let graph_dir = graph("create");
+        assert!(
+            !created_already(&graph_dir, "d").unwrap(),
+            "first attempt writes"
+        );
+        live(&graph_dir, "d", None);
+        assert!(
+            created_already(&graph_dir, "d").unwrap(),
+            "a repair skips the write"
+        );
+        fs::remove_dir_all(graph_dir).unwrap();
+    }
+
+    /// A recreate replaces the incarnation it names; once the live document is
+    /// any other (or none yet), the repair must not delete and rewrite it.
+    #[test]
+    fn a_recreate_repair_finds_its_own_document() {
+        let graph_dir = graph("recreate");
+        let old = uuid::Uuid::new_v4().to_string();
+        let foreign = uuid::Uuid::new_v4().to_string();
+        // Tombstoned (no live document): the first attempt.
+        assert!(!recreated_already(&graph_dir, "d", Some(&old)).unwrap());
+        // Live under the incarnation it replaces: the first attempt (replace).
+        live(&graph_dir, "d", Some(&old));
+        assert!(!recreated_already(&graph_dir, "d", Some(&old)).unwrap());
+        // Live under another identity: its own earlier write.
+        live(&graph_dir, "d", Some(&foreign));
+        assert!(recreated_already(&graph_dir, "d", Some(&old)).unwrap());
+        // Live with no identity yet (written, not published): the same.
+        live(&graph_dir, "e", None);
+        assert!(recreated_already(&graph_dir, "e", Some(&old)).unwrap());
+        fs::remove_dir_all(graph_dir).unwrap();
     }
 }

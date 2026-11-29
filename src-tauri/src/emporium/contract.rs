@@ -509,6 +509,60 @@ pub(crate) struct VocabularyContract {
 }
 
 impl VocabularyContract {
+    /// The `projection:*` sink a generic (simple-projection) batch of these
+    /// classes materializes into: the vocab's own `write_target` when it has
+    /// one; otherwise the `store_target` the classes themselves declare, when
+    /// every one of them is a simple-projection class and they agree. The
+    /// `workflow` vocab is the second kind: it has no vocab-wide target, and
+    /// its `Operation`, `WorkflowBinding`, `Parameter`, `Response` and `Server`
+    /// classes each declare `store_target: projection:api`, the graph the
+    /// operation invoke route reads.
+    pub(crate) fn generic_projection_target(&self, kinds: &[&str]) -> Result<String, String> {
+        if let Some(target) = self.write_target.as_deref() {
+            if target.starts_with("projection:") {
+                return Ok(target.to_string());
+            }
+        }
+        let mut targets = std::collections::BTreeSet::new();
+        for kind in kinds {
+            let dispatch = crate::emporium::class_dispatch::resolve(self, kind)?;
+            if dispatch.route != crate::emporium::class_dispatch::DispatchRoute::SimpleProjection {
+                return Err(format!(
+                    "vocab '{}' has no 'projection:*' write_target, and its class {kind} is not a simple-projection class",
+                    self.name
+                ));
+            }
+            let class = self.classes.get(*kind);
+            // Only current-state classes are the caller's to author; a
+            // derived class (`derived-materialize`) belongs to the code that
+            // derives it, and a generic batch never writes it.
+            if class.and_then(|class| class.dispatch_mode.as_deref())
+                != Some("current-state-materialize")
+            {
+                return Err(format!(
+                    "vocab '{}' has no 'projection:*' write_target, and its class {kind} is not current state a caller authors",
+                    self.name
+                ));
+            }
+            let target = class
+                .and_then(|class| class.store_target.clone())
+                .unwrap_or_default();
+            targets.insert(target);
+        }
+        match targets.len() {
+            1 => Ok(targets.into_iter().next().expect("one target")),
+            0 => Err(format!(
+                "vocab '{}' has no 'projection:*' write_target and the batch names no class",
+                self.name
+            )),
+            _ => Err(format!(
+                "vocab '{}': one batch names classes stored in different sinks ({}); send one batch per sink",
+                self.name,
+                targets.into_iter().collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
     /// Expand a CURIE against the declared namespaces. Full URIs (`://`) and
     /// `urn:` pass through; otherwise split on the first colon and resolve the
     /// prefix. Mirrors `contract.py::_expand_checked`/`expand`.
@@ -1140,6 +1194,20 @@ mod tests {
         assert!(c.classes["MemoryRecord"].predicates["mem:derivedFrom"].required);
         // The wf golden still has no write_target (defaults None).
         assert!(workflow_vocabulary().write_target.is_none());
+        // Its API classes still name their sink: a generic batch of them lands
+        // in projection:api, and a batch mixing in another sink is refused.
+        let wf = workflow_vocabulary();
+        assert_eq!(
+            wf.generic_projection_target(&["Operation", "WorkflowBinding"])
+                .unwrap(),
+            "projection:api"
+        );
+        assert!(wf.generic_projection_target(&["Run"]).is_err());
+        assert!(wf.generic_projection_target(&["Operation", "Run"]).is_err());
+        assert!(wf.generic_projection_target(&[]).is_err());
+        // A derived class is never a generic batch's, though it names a sink.
+        let pdf = crate::emporium::contract::get_vocabulary("garden-pdf-source").unwrap();
+        assert!(pdf.generic_projection_target(&["PdfOriginal"]).is_err());
     }
 
     #[test]

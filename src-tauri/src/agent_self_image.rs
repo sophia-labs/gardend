@@ -141,13 +141,22 @@ fn literal_or_iri(term: &OxTerm) -> Option<String> {
     }
 }
 
-/// Read one subject's predicates from ANY named graph (agents and modes may be
-/// authored in any lane of the graph; self-images are always in `user:rdf`).
+/// Read one subject's predicates from any named graph but a run-testimony
+/// projection (agents and modes may be authored in any lane of the graph;
+/// self-images are always in `user:rdf`). What a service filed about its
+/// runs (`:projection:session`, `:projection:agent-world`) is never read as
+/// an agent or a mode (`rdf_authority::RUN_TESTIMONY_PROJECTIONS`).
 fn subject_fields(store: &Store, subject: &str) -> AppResult<Vec<(String, String)>> {
     let node = NamedNode::new(subject).map_err(|e| AppError::validation(e.to_string()))?;
     let mut out = Vec::new();
     for (index, quad) in store
         .quads_for_pattern(Some(node.as_ref().into()), None, None, None)
+        .filter(|quad| {
+            !quad.as_ref().is_ok_and(|quad| {
+                matches!(&quad.graph_name, oxigraph::model::GraphName::NamedNode(graph)
+                    if crate::rdf_authority::is_run_testimony_graph(graph.as_str()))
+            })
+        })
         .enumerate()
     {
         if index >= 512 {

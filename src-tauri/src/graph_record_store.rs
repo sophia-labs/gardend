@@ -180,7 +180,10 @@ pub(crate) fn read_graph_record(
         #[cfg(any(not(feature = "headless"), feature = "desktop"))]
         return Err(AppError::not_found(format!("graph not found: {graph_id}")));
     }
-    let graph = read_json::<GraphRecord>(&graph_path).map_err(AppError::storage)?;
+    let mut graph = read_json::<GraphRecord>(&graph_path).map_err(AppError::storage)?;
+    // Wherever an older engine said it was: the graph is the folder it was
+    // read from.
+    graph.local_path = ".".to_string();
     if let Err(error) = profile_dir(app)
         .map_err(AppError::storage)
         .and_then(|profile_dir| upsert_cached_profile_graph_record(&profile_dir, &graph))
@@ -205,7 +208,8 @@ pub(crate) fn read_graph_record_no_heal(
     if !graph_path.is_file() {
         return Err(AppError::not_found(format!("graph not found: {graph_id}")));
     }
-    let graph = read_json::<GraphRecord>(&graph_path)?;
+    let mut graph = read_json::<GraphRecord>(&graph_path)?;
+    graph.local_path = ".".to_string();
     if graph.status == GRAPH_STATUS_DELETED {
         return Err(AppError::not_found(format!("graph not found: {graph_id}")));
     }
@@ -231,8 +235,17 @@ pub(crate) fn ensure_graph_incarnation(app: &AppHandle, graph_id: &str) -> AppRe
 }
 
 pub(crate) fn write_graph_record(graph_dir: &Path, graph: &GraphRecord) -> AppResult<()> {
+    let graph = &at_rest(graph);
     write_graph_record_canonical(graph_dir, graph)?;
     upsert_graph_record_from_graph_dir(graph_dir, graph)
+}
+
+/// A graph record as it is kept and shown: its `localPath` is the graph's own
+/// folder, `.` (`storage::graph_relative_path`), never the machine's path.
+fn at_rest(graph: &GraphRecord) -> GraphRecord {
+    let mut graph = graph.clone();
+    graph.local_path = ".".to_string();
+    graph
 }
 
 /// [`write_graph_record`] inside the durability window: `graph.json` is ordered, not fully flushed. Only for the
@@ -241,6 +254,7 @@ pub(crate) fn write_graph_record(graph_dir: &Path, graph: &GraphRecord) -> AppRe
 /// boundary such as a tombstone.
 fn write_graph_record_ordered(graph_dir: &Path, graph: &GraphRecord) -> AppResult<()> {
     let _durability_guard = crate::cell_durability::write_guard();
+    let graph = &at_rest(graph);
     crate::storage::write_json_ordered(&graph_dir.join("graph.json"), graph)
         .map_err(AppError::storage)?;
     upsert_graph_record_from_graph_dir(graph_dir, graph)
@@ -251,7 +265,7 @@ fn write_graph_record_ordered(graph_dir: &Path, graph: &GraphRecord) -> AppResul
 /// projection; callers must explicitly handle that projection afterward.
 pub(crate) fn write_graph_record_canonical(graph_dir: &Path, graph: &GraphRecord) -> AppResult<()> {
     let _durability_guard = crate::cell_durability::write_guard();
-    write_json(&graph_dir.join("graph.json"), graph).map_err(AppError::storage)
+    write_json(&graph_dir.join("graph.json"), &at_rest(graph)).map_err(AppError::storage)
 }
 
 /// Serialize one read-modify-write of canonical `graph.json` by graph path.

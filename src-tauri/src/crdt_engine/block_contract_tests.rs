@@ -1291,3 +1291,33 @@ fn minting_keeps_the_ids_the_caller_gave() {
     let minted = nodes[2]["attrs"]["data-block-id"].as_str().unwrap();
     assert!(minted.starts_with("block-"), "{minted}");
 }
+
+#[test]
+fn one_write_never_carries_a_block_id_twice() {
+    let mut nodes = vec![
+        json!({"type": "paragraph", "attrs": {"data-block-id": "block-same"}, "content": [{"type": "text", "text": "a"}]}),
+        json!({"type": "paragraph", "attrs": {"data-block-id": "block-same"}, "content": [{"type": "text", "text": "b"}]}),
+        json!({"type": "bulletList", "attrs": {"data-block-id": "block-list"}, "content": [
+            {"type": "listItem", "attrs": {"blockId": "block-same"}, "content": [
+                {"type": "paragraph", "attrs": {"data-block-id": "block-inner"}}
+            ]}
+        ]}),
+    ];
+    let receipts = block_contract::mint_missing_block_ids(&mut nodes, "op-dup", "content");
+    let mut after = Vec::new();
+    minted_ids(&nodes, &mut after);
+    let ids: Vec<_> = after.iter().filter_map(|(_, id)| id.clone()).collect();
+    let unique: BTreeSet<_> = ids.iter().cloned().collect();
+    assert_eq!(unique.len(), ids.len(), "ids must be distinct: {after:?}");
+    assert_eq!(
+        nodes[0]["attrs"]["data-block-id"],
+        json!("block-same"),
+        "the first holder keeps its id"
+    );
+    assert_ne!(nodes[1]["attrs"]["data-block-id"], json!("block-same"));
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
+    assert!(
+        receipts.iter().all(|r| r.contains("block-same")),
+        "{receipts:?}"
+    );
+}

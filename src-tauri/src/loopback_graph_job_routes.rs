@@ -6,11 +6,15 @@ use crate::{
     },
     loopback_graph_inputs::LocalGraphQueryRequest,
     loopback_http::{
-        loopback_app_error, loopback_app_result, loopback_error, require_loopback_scope,
+        authorized_loopback_caller, loopback_app_error, loopback_app_result, loopback_error,
+        require_loopback_scope,
     },
     loopback_job_responses::local_job_result_response,
     loopback_state::LoopbackState,
-    rdf_service::{SparqlInput, SparqlUpdateInput},
+    rdf_lane_fence::{
+        grapevine_lane_refusal, validate_update_within_grapevine_lanes, GRAPEVINE_UPDATE_SCOPE,
+    },
+    rdf_service::{default_data_into_user_rdf_graph, SparqlInput, SparqlUpdateInput},
     sparql_admission::{
         run_external_sparql_query, run_external_sparql_update, ExternalSparqlOptions,
     },
@@ -63,8 +67,18 @@ pub(super) async fn loopback_graph_update_job(
     headers: HeaderMap,
     CellGraphJson(input): CellGraphJson<LocalGraphQueryRequest>,
 ) -> Response {
-    if let Err(response) = require_loopback_scope(&headers, &state, "rdf.update") {
-        return response;
+    let caller = match authorized_loopback_caller(&headers, &state, &[]) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    // The grapevine lanes: a caller holding `rdf.update.grapevine` and not
+    // `rdf.update` may update Grapevine's own named graphs in its graph, and
+    // nothing else (`rdf_lane_fence`).
+    let lane_fenced = !caller.holds("rdf.update") && caller.holds(GRAPEVINE_UPDATE_SCOPE);
+    if !lane_fenced {
+        if let Err(response) = require_loopback_scope(&headers, &state, "rdf.update") {
+            return response;
+        }
     }
 
     let graph_id = match input.graph_id() {
@@ -75,6 +89,26 @@ pub(super) async fn loopback_graph_update_job(
         Ok(sparql) => sparql,
         Err(error) => return loopback_error(StatusCode::BAD_REQUEST, &error),
     };
+    if lane_fenced {
+        if !caller.reaches_graph(&graph_id) {
+            return loopback_error(
+                StatusCode::FORBIDDEN,
+                &format!("this token is not for the graph {graph_id}"),
+            );
+        }
+        // Fence the update as sent (so a graph-less write is named as the
+        // default graph's) and the text the store will execute: a graph-less
+        // INSERT/DELETE DATA is rewritten into :user:rdf before it runs.
+        let executed = default_data_into_user_rdf_graph(&graph_id, &sparql);
+        if let Err(reason) = validate_update_within_grapevine_lanes(&graph_id, &sparql)
+            .and_then(|()| validate_update_within_grapevine_lanes(&graph_id, &executed))
+        {
+            return loopback_error(
+                StatusCode::FORBIDDEN,
+                &grapevine_lane_refusal(&graph_id, &reason),
+            );
+        }
+    }
     if input.timeout_ms.is_some() {
         return loopback_error(
             StatusCode::BAD_REQUEST,

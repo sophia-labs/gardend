@@ -9,7 +9,6 @@ use crate::{
         document_tree_triples, materialize_document_record_with_triples, open_graph_store,
     },
     runtime_config::{DOCUMENT_SCHEMA_VERSION, LOCAL_GRAPH_ORIGIN, LOCAL_PROVIDER_ID},
-    storage::display_path,
 };
 
 pub(crate) fn write_geist_projection_document(
@@ -49,7 +48,7 @@ pub(crate) fn write_geist_projection_document(
         body,
         origin: LOCAL_GRAPH_ORIGIN.to_string(),
         provider_id: LOCAL_PROVIDER_ID.to_string(),
-        local_path: display_path(&document_dir),
+        local_path: crate::storage::graph_relative_path(graph_dir, &document_dir),
         rdf_subject: document_subject(document_id),
         created_at: existing
             .as_ref()
@@ -61,7 +60,10 @@ pub(crate) fn write_geist_projection_document(
         tiptap_xml,
         tiptap_json: None,
         ydoc_update_base64: String::new(),
-        ydoc_state_path: display_path(&document_ydoc_state_path(graph_dir, document_id)),
+        ydoc_state_path: crate::storage::graph_relative_path(
+            graph_dir,
+            &document_ydoc_state_path(graph_dir, document_id),
+        ),
         tree: None,
         blocks,
         rdf_triple_count: 0,

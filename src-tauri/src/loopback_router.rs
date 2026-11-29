@@ -120,6 +120,13 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
         .merge(loopback_emporium_router())
         .merge(loopback_service_router())
         .merge(loopback_mcp_router());
+    // SPIKE (local door): the hosted address shapes, never in a hosted cell.
+    let local_door = crate::loopback_door::door_enabled(&state);
+    let router = if local_door {
+        router.merge(crate::loopback_door::door_router())
+    } else {
+        router
+    };
 
     // Self-host: a path no route matches gets `/self-host.json` or the UI
     // (with the SPA fallback for browser navigations). Without self-host the
@@ -149,6 +156,15 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
         cell_graph_state,
         cell_graph_boundary_middleware,
     ));
+
+    let router = if local_door {
+        router.layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::loopback_door::door_bound_rest,
+        ))
+    } else {
+        router
+    };
 
     // Public mode: anonymous visitors and Sophia accounts reach the listed
     // graphs read-only, rate limited per address (`public_mode`). Without

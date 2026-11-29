@@ -4431,3 +4431,319 @@ fn projection_rebuild_accepts_an_untouched_document_but_refuses_unsaved_content(
         });
     });
 }
+
+fn xml_write(
+    graph_id: &str,
+    document_id: &str,
+    id: &str,
+    content: &str,
+    format: Option<&str>,
+) -> CrdtOperation {
+    let mut payload = json!({ "title": "Marks", "content": content });
+    if let Some(format) = format {
+        payload["format"] = json!(format);
+    }
+    CrdtOperation {
+        operation_id: id.to_string(),
+        kind: "document.write".to_string(),
+        graph_id: graph_id.to_string(),
+        document_id: Some(document_id.to_string()),
+        payload,
+        enqueue_timestamp: "1".to_string(),
+        trace_context: Default::default(),
+    }
+}
+
+async fn room_xml(
+    app: &crate::app_runtime::AppHandle,
+    graph_id: &str,
+    document_id: &str,
+) -> String {
+    app.state::<RoomRegistry>()
+        .peek(&format!("doc:{graph_id}:{document_id}"))
+        .await
+        .expect("document room")
+        .with_doc(projection::ydoc_to_tiptap_xml)
+        .await
+}
+
+fn create_test_graph(app: &crate::app_runtime::AppHandle, graph_id: &str) {
+    create_graph_service(
+        app,
+        CreateGraphInput {
+            title: graph_id.to_string(),
+            graph_id: Some(graph_id.to_string()),
+            description: None,
+            operation_id: None,
+        },
+    )
+    .expect("create graph");
+}
+
+#[test]
+fn xml_written_over_other_content_reads_back_with_every_mark_whole() {
+    with_profile("garden-xml-marks", || {
+        crate::app_runtime::async_runtime::block_on(async {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let graph_id = "xml-marks";
+            create_test_graph(&app, graph_id);
+            for (i, mark) in ["bold", "italic", "code", "strike", "underline"]
+                .iter()
+                .enumerate()
+            {
+                let xml = format!(
+                    "<paragraph data-block-id=\"block-m{i}\">Some <{mark}>{mark} text</{mark}> and <{mark}>code</{mark}>.</paragraph>"
+                );
+                for over in [
+                    None,
+                    Some("other words entirely"),
+                    Some("Some code and code."),
+                ] {
+                    let document_id = format!("d-{i}-{}", over.map(str::len).unwrap_or(0));
+                    if let Some(over) = over {
+                        document_write(
+                            &app,
+                            &xml_write(
+                                graph_id,
+                                &document_id,
+                                &format!("{document_id}-seed"),
+                                over,
+                                None,
+                            ),
+                        )
+                        .await
+                        .expect("seed");
+                    }
+                    document_write(
+                        &app,
+                        &xml_write(
+                            graph_id,
+                            &document_id,
+                            &format!("{document_id}-xml"),
+                            &xml,
+                            Some("xml"),
+                        ),
+                    )
+                    .await
+                    .expect("xml write");
+                    let back = room_xml(&app, graph_id, &document_id).await;
+                    assert!(
+                        back.contains(&xml),
+                        "{mark} over {over:?} reads back as {back}, wanted {xml}"
+                    );
+                }
+            }
+        });
+    });
+}
+
+#[test]
+fn full_xml_write_replaces_a_note_whose_only_block_is_empty() {
+    with_profile("garden-xml-replace-empty", || {
+        crate::app_runtime::async_runtime::block_on(async {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let graph_id = "xml-replace-empty";
+            create_test_graph(&app, graph_id);
+            let desired = "<paragraph data-block-id=\"block-keep\">First</paragraph><paragraph data-block-id=\"block-two\">Second</paragraph>";
+            for (document_id, empty_id) in [("same-id", "block-keep"), ("other-id", "block-empty")]
+            {
+                let seed = CrdtOperation {
+                    operation_id: format!("{document_id}-seed"),
+                    kind: "document.write".to_string(),
+                    graph_id: graph_id.to_string(),
+                    document_id: Some(document_id.to_string()),
+                    payload: json!({
+                        "title": "Empty",
+                        "tiptapJson": { "type": "doc", "content": [
+                            { "type": "paragraph", "attrs": { "data-block-id": empty_id } }
+                        ]}
+                    }),
+                    enqueue_timestamp: "1".to_string(),
+                    trace_context: Default::default(),
+                };
+                document_write(&app, &seed).await.expect("seed empty block");
+                document_write(
+                    &app,
+                    &xml_write(
+                        graph_id,
+                        document_id,
+                        &format!("{document_id}-xml"),
+                        desired,
+                        Some("xml"),
+                    ),
+                )
+                .await
+                .expect("xml write");
+                let back = room_xml(&app, graph_id, document_id).await;
+                assert!(back.contains(desired), "{document_id}: {back}");
+                let ids: Vec<&str> = back
+                    .match_indices("data-block-id=\"")
+                    .map(|(at, _)| {
+                        let rest = &back[at + 15..];
+                        &rest[..rest.find('"').unwrap()]
+                    })
+                    .collect();
+                assert_eq!(ids, ["block-keep", "block-two"], "{document_id}: {back}");
+            }
+            // A write naming one id twice stores it once; the later block gets a fresh id.
+            let twice = "<paragraph data-block-id=\"block-twice\">a</paragraph><paragraph data-block-id=\"block-twice\">b</paragraph>";
+            let receipt = document_write(
+                &app,
+                &xml_write(graph_id, "twice", "twice-xml", twice, Some("xml")),
+            )
+            .await
+            .expect("xml write naming an id twice");
+            let back = room_xml(&app, graph_id, "twice").await;
+            assert_eq!(back.matches("block-twice").count(), 1, "{back}");
+            assert!(
+                back.contains(">a</paragraph>") && back.contains(">b</paragraph>"),
+                "{back}"
+            );
+            assert!(receipt.to_string().contains("duplicate id"), "{receipt}");
+        });
+    });
+}
+
+#[test]
+fn delete_blocks_honours_expected_revision() {
+    with_profile("garden-delete-revision", || {
+        crate::app_runtime::async_runtime::block_on(async {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let graph_id = "delete-revision";
+            let document_id = "delete-revision-doc";
+            create_test_graph(&app, graph_id);
+            document_write(
+                &app,
+                &xml_write(
+                    graph_id,
+                    document_id,
+                    "seed",
+                    "<paragraph data-block-id=\"block-a\">A</paragraph><paragraph data-block-id=\"block-b\">B</paragraph>",
+                    Some("xml"),
+                ),
+            )
+            .await
+            .expect("seed");
+            let graph_dir = existing_graph_dir(&app, graph_id).expect("graph dir");
+            let manifest = document_dir(&graph_dir, document_id)
+                .unwrap()
+                .join("document.json");
+            let revision = || {
+                read_document_record(&graph_dir, &manifest)
+                    .expect("record")
+                    .revision
+            };
+            let seeded = revision();
+            let delete = |id: &str, expected: u64| CrdtOperation {
+                operation_id: id.to_string(),
+                kind: "block.delete".to_string(),
+                graph_id: graph_id.to_string(),
+                document_id: Some(document_id.to_string()),
+                payload: json!({ "blockIds": ["block-b"], "expectedRevision": expected }),
+                enqueue_timestamp: "1".to_string(),
+                trace_context: Default::default(),
+            };
+
+            let stale =
+                super::block_ops::apply_with_lease(&app, &delete("stale", seeded + 5), None)
+                    .await
+                    .expect_err("stale revision is refused");
+            assert!(stale.message().contains("revision conflict"), "{stale}");
+            assert!(room_xml(&app, graph_id, document_id)
+                .await
+                .contains("block-b"));
+            assert_eq!(revision(), seeded);
+
+            let applied =
+                super::block_ops::apply_with_lease(&app, &delete("current", seeded), None)
+                    .await
+                    .expect("current revision applies");
+            assert_eq!(applied["deleted"], json!(["block-b"]));
+            assert!(!room_xml(&app, graph_id, document_id)
+                .await
+                .contains("block-b"));
+            assert_eq!(revision(), seeded + 1);
+
+            let replay = super::block_ops::apply_with_lease(&app, &delete("current", seeded), None)
+                .await
+                .expect("its own replay is a no-op");
+            assert_eq!(replay["replay"], json!(true));
+            assert_eq!(revision(), seeded + 1);
+
+            // Two behind is a conflict even though the block is already gone.
+            let two_behind = super::block_ops::apply_with_lease(
+                &app,
+                &delete("two-behind", seeded.saturating_sub(1)),
+                None,
+            )
+            .await
+            .expect_err("two behind conflicts");
+            assert!(
+                two_behind.message().contains("revision conflict"),
+                "{two_behind}"
+            );
+        });
+    });
+}
+
+#[test]
+fn insert_onto_an_id_the_document_holds_says_so_or_refuses() {
+    with_profile("garden-insert-existing-id", || {
+        crate::app_runtime::async_runtime::block_on(async {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let graph_id = "insert-existing";
+            let document_id = "insert-existing-doc";
+            create_test_graph(&app, graph_id);
+            document_write(
+                &app,
+                &xml_write(
+                    graph_id,
+                    document_id,
+                    "seed",
+                    "<paragraph data-block-id=\"block-have\">held text</paragraph>",
+                    Some("xml"),
+                ),
+            )
+            .await
+            .expect("seed");
+            let insert = |id: &str, text: &str| CrdtOperation {
+                operation_id: id.to_string(),
+                kind: "block.insert".to_string(),
+                graph_id: graph_id.to_string(),
+                document_id: Some(document_id.to_string()),
+                payload: json!({
+                    "content": format!("<paragraph data-block-id=\"block-have\">{text}</paragraph>"),
+                    "format": "xml"
+                }),
+                enqueue_timestamp: "1".to_string(),
+                trace_context: Default::default(),
+            };
+            // The same block again under another operation id: already applied, with a receipt.
+            let same = super::block_ops::apply_with_lease(&app, &insert("same", "held text"), None)
+                .await
+                .expect("same text counts as applied");
+            assert_eq!(same["blocks_inserted"], json!(0));
+            assert!(
+                same["warnings"].to_string().contains("block-have"),
+                "{same}"
+            );
+            // Other text under that id: refused, naming the id; nothing changes.
+            let other =
+                super::block_ops::apply_with_lease(&app, &insert("other", "new text"), None)
+                    .await
+                    .expect_err("other text under a held id is refused");
+            assert!(other.message().contains("block-have"), "{other}");
+            let stored = crate::document_service::read_document(
+                app.clone(),
+                graph_id.to_string(),
+                document_id.to_string(),
+            )
+            .expect("read document");
+            let stored = serde_json::to_string(&stored).unwrap();
+            assert!(
+                stored.contains("held text") && !stored.contains("new text"),
+                "{stored}"
+            );
+        });
+    });
+}

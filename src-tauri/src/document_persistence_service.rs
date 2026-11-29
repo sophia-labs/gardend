@@ -459,8 +459,15 @@ fn save_document_with_tombstone_fence(
         document.document_kind = Some(kind);
     }
     document.ydoc_update_base64 = input.ydoc_update_base64.unwrap_or_default();
-    document.ydoc_state_path =
-        display_path(&document_ydoc_state_path(&graph_dir, &document.document_id));
+    document.ydoc_state_path = crate::storage::graph_relative_path(
+        &graph_dir,
+        &document_ydoc_state_path(&graph_dir, &document.document_id),
+    );
+    // Where the graph is now, relative to its folder: an absolute path an
+    // older engine wrote is replaced on the first save.
+    if let Ok(dir) = document_dir(&graph_dir, &document.document_id) {
+        document.local_path = crate::storage::graph_relative_path(&graph_dir, &dir);
+    }
     document.tree = input.tree;
     document.blocks = input.blocks.unwrap_or_default();
     let tree_triples = document_tree_triples(&document);
@@ -541,7 +548,7 @@ fn read_or_initialize_document_record(
         body: String::new(),
         origin: LOCAL_GRAPH_ORIGIN.to_string(),
         provider_id: LOCAL_PROVIDER_ID.to_string(),
-        local_path: display_path(&document_dir),
+        local_path: crate::storage::graph_relative_path(graph_dir, &document_dir),
         rdf_subject: document_subject(document_id),
         created_at: now.clone(),
         updated_at: now,

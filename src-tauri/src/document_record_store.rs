@@ -102,6 +102,19 @@ impl From<DocumentRecord> for DocumentInventoryRecord {
     }
 }
 
+/// A record's paths as the graph keeps them at rest: relative to the graph
+/// folder it was read from (`storage::graph_relative_path`), whatever an
+/// older engine wrote, so a moved or restored home reads right.
+fn relocate_document_paths(graph_dir: &Path, document: &mut DocumentRecord) {
+    document.ydoc_state_path = crate::storage::graph_relative_path(
+        graph_dir,
+        &document_ydoc_state_path(graph_dir, &document.document_id),
+    );
+    if let Ok(dir) = crate::document_paths::document_dir(graph_dir, &document.document_id) {
+        document.local_path = crate::storage::graph_relative_path(graph_dir, &dir);
+    }
+}
+
 /// COLD read of one document record: everything `read_document_record` yields
 /// EXCEPT the Y.Doc update payload. Same manifest parse, same embedded-ID
 /// validation, same tombstone fence, same schema stamp and derived
@@ -136,8 +149,7 @@ pub(super) fn read_document_record_cold(
         &document.document_id,
     )?;
     document.schema_version = DOCUMENT_SCHEMA_VERSION;
-    document.ydoc_state_path =
-        display_path(&document_ydoc_state_path(graph_dir, &document.document_id));
+    relocate_document_paths(graph_dir, &mut document);
     // Drop the inline history payload NOW: the transient parse cost is
     // unavoidable while manifests carry it, but no cold caller may retain it.
     document.ydoc_update_base64 = String::new();
@@ -201,8 +213,7 @@ fn hydrate_document_record(
         counts.set((cold, hydration + 1));
     });
     document.schema_version = DOCUMENT_SCHEMA_VERSION;
-    document.ydoc_state_path =
-        display_path(&document_ydoc_state_path(graph_dir, &document.document_id));
+    relocate_document_paths(graph_dir, &mut document);
 
     let state_path = document_ydoc_state_path(graph_dir, &document.document_id);
     if let Some(ydoc_update_base64) = read_ydoc_update_base64(&state_path)? {
@@ -463,6 +474,26 @@ fn write_document_record_inner(
     }
     // The manifest is parsed by every reader; compact, and untouched when nothing in
     // the record changed (an identical re-save keeps the file, and its mtime).
+    // Its paths go to disk relative to the graph folder, whatever the caller
+    // built (`relocate_document_paths`); a copy only when they differ.
+    let relocated;
+    let document = {
+        let mut probe_paths = (String::new(), String::new());
+        probe_paths.0 = crate::storage::graph_relative_path(
+            graph_dir,
+            &document_ydoc_state_path(graph_dir, &document.document_id),
+        );
+        probe_paths.1 = crate::storage::graph_relative_path(graph_dir, &document_dir);
+        if document.ydoc_state_path == probe_paths.0 && document.local_path == probe_paths.1 {
+            document
+        } else {
+            let mut copy = document.clone();
+            copy.ydoc_state_path = probe_paths.0;
+            copy.local_path = probe_paths.1;
+            relocated = copy;
+            &relocated
+        }
+    };
     crate::storage::write_json_compact_if_changed_ordered(
         &document_dir.join("document.json"),
         document,
@@ -938,7 +969,10 @@ mod tests {
             record.ydoc_update_base64,
             BASE64_STANDARD.encode(b"sidecar-state")
         );
-        assert_eq!(record.ydoc_state_path, display_path(&state_path));
+        assert_eq!(
+            record.ydoc_state_path,
+            crate::storage::graph_relative_path(&graph_dir, &state_path)
+        );
         fs::remove_dir_all(graph_dir).unwrap();
     }
 
@@ -986,7 +1020,10 @@ mod tests {
         assert_eq!(record.title, "Document A");
         assert_eq!(record.body, "Cold body");
         assert_eq!(record.ydoc_update_base64, "");
-        assert_eq!(record.ydoc_state_path, display_path(&state_path));
+        assert_eq!(
+            record.ydoc_state_path,
+            crate::storage::graph_relative_path(&graph_dir, &state_path)
+        );
         assert!(
             !state_path.exists(),
             "a cold read must never write the sidecar as a side effect"

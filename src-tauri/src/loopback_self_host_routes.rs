@@ -676,9 +676,10 @@ mod tests {
 
     /// `gardend token create --grant member` is what a local agent gets: it
     /// reaches the MCP tools with no self-host knob set, and each tool still
-    /// checks its own scopes. `authoring` cannot call tools at all.
+    /// checks its own scopes. `authoring` and `read-only` enter as a delegated
+    /// viewer does: they see and call only the tools whose scopes they hold.
     #[test]
-    fn a_member_token_calls_mcp_tools_and_an_authoring_token_cannot() {
+    fn a_member_token_calls_mcp_tools_and_narrow_grants_call_only_their_own() {
         with_profile("selfhost-member-token", |root| {
             crate::app_runtime::async_runtime::block_on(async {
                 let app = crate::tauri_runtime::build_mock_app_for_tests(true);
@@ -698,6 +699,7 @@ mod tests {
                 };
                 let member = issue("member");
                 let authoring = issue("authoring");
+                let read_only = issue("read-only");
                 let mcp = |token: &str, call: serde_json::Value| {
                     let headers = vec![
                         ("authorization", format!("Bearer {token}")),
@@ -732,10 +734,49 @@ mod tests {
                 assert_eq!(status, StatusCode::OK, "{body}");
                 assert!(body.contains("missing required scope rdf.update"), "{body}");
 
-                let (status, body) = mcp(authoring.as_str(), list).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-                let (status, body) = mcp(authoring.as_str(), update).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+                let names = |body: &str| -> Vec<String> {
+                    let listed: serde_json::Value = serde_json::from_str(body).unwrap();
+                    listed["result"]["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+                        .collect()
+                };
+                let (status, body) = mcp(member.as_str(), list.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let member_tools = names(&body);
+                assert!(
+                    member_tools.contains(&"sparql_update".to_string()),
+                    "a member's list is not narrowed (it marks what it cannot call)"
+                );
+
+                let (status, body) = mcp(authoring.as_str(), list.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let authoring_tools = names(&body);
+                assert!(authoring_tools.contains(&"write_document".to_string()));
+                assert!(!authoring_tools.contains(&"sparql_update".to_string()));
+                assert!(!authoring_tools.contains(&"delete_document".to_string()));
+                assert!(authoring_tools.len() < member_tools.len());
+                let (status, body) = mcp(authoring.as_str(), update.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert!(body.contains("missing required scope rdf.update"), "{body}");
+
+                let (status, body) = mcp(read_only.as_str(), list).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let read_only_tools = names(&body);
+                assert!(read_only_tools.contains(&"read_document".to_string()));
+                assert!(!read_only_tools.contains(&"write_document".to_string()));
+                let write = serde_json::json!({
+                    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": { "name": "write_document", "arguments": { "graph_id": "g", "document_id": "d", "content": "x" } },
+                });
+                let (status, body) = mcp(read_only.as_str(), write).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert!(
+                    body.contains("missing required scope documents.write.crdt"),
+                    "{body}"
+                );
             });
         });
     }

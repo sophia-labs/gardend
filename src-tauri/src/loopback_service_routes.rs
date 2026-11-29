@@ -28,6 +28,7 @@ use uuid::Uuid;
 const SERVICES_READ_SCOPE: &str = "services.read";
 const SERVICES_MANAGE_SCOPE: &str = "services.manage";
 const SERVICES_PROXY_SCOPE: &str = "services.proxy";
+const OPERATIONS_INVOKE_SCOPE: &str = "operations.invoke";
 /// The proxy's 503 when a service cannot start on this computer (it lacks
 /// what the service's `service.json` requires); its message is the reason.
 pub(crate) const SERVICE_UNAVAILABLE_CODE: &str = "service_unavailable";
@@ -71,7 +72,7 @@ const VISITOR_ACCOUNT_HEADER: &str = "x-sophia-visitor-account";
 /// master key is minted as (`X-User-ID: owner`). A member or an Access login
 /// acts on the owner's graph with its own `actorRef`, as an editor acts on a
 /// hosted owner's graph.
-const GRAPH_OWNER: &str = "user:owner";
+pub(crate) const GRAPH_OWNER: &str = "user:owner";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +130,7 @@ pub(crate) fn loopback_service_router() -> Router<Arc<LoopbackState>> {
             "/g/{graph_id}/operations/{operation_id}/invoke",
             post(loopback_invoke_graph_operation),
         )
+        .merge(crate::loopback_session_door::loopback_session_door_router())
         .route("/api/kg-ultra/intuition", post(loopback_kg_ultra_intuition))
         .route(
             "/api/kg-ultra/graph-intuition",
@@ -405,21 +407,26 @@ async fn loopback_invoke_graph_operation(
     if let Err(response) = require_loopback_scope(&headers, &state, "rdf.query") {
         return response;
     }
-    if let Err(response) = require_loopback_scope(&headers, &state, SERVICES_PROXY_SCOPE) {
-        return response;
-    }
     let caller = match loopback_caller(&headers, &state) {
         Ok(caller) => caller,
         Err(response) => return response,
     };
     // A graph operation runs a workflow; with no sandbox around a local
-    // Choreograph that is an admin's act, not a member's (members chat).
-    if !caller.holds(SERVICES_MANAGE_SCOPE) {
-        return operation_error(
-            StatusCode::FORBIDDEN,
-            "admin_required",
-            "running a graph operation needs an admin (services.manage); members may use chat",
-        );
+    // Choreograph that is an admin's act, not a member's (members chat):
+    // `services.manage` with `services.proxy`, as before, or
+    // `operations.invoke` alone, which runs a graph's Operations without
+    // being able to start or stop a service.
+    if !caller.holds(OPERATIONS_INVOKE_SCOPE) {
+        if let Err(response) = require_loopback_scope(&headers, &state, SERVICES_PROXY_SCOPE) {
+            return response;
+        }
+        if !caller.holds(SERVICES_MANAGE_SCOPE) {
+            return operation_error(
+                StatusCode::FORBIDDEN,
+                "admin_required",
+                "running a graph operation needs an admin (services.manage) or operations.invoke; members may use chat",
+            );
+        }
     }
     let input = if body.is_empty() {
         json!({})
@@ -576,16 +583,6 @@ async fn invoke_operation_upstream(
     caller: &LoopbackCaller,
     graph_id: &str,
 ) -> Response {
-    let target = match state.services.target(CHOREOGRAPH_SERVICE_ID) {
-        Ok(target) => target,
-        Err(error) => {
-            return operation_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "service_unavailable",
-                &error,
-            )
-        }
-    };
     let client = match local_service_client() {
         Ok(client) => client,
         Err(error) => {
@@ -596,28 +593,53 @@ async fn invoke_operation_upstream(
             )
         }
     };
-    let url = build_upstream_url(&target.base_url, "/api/invocations", None);
-    let mut request = client
-        .post(url)
-        .header("Accept", "application/json")
-        .header("X-Internal-Service", target.internal_secret)
-        .header("X-User-ID", caller.principal.user_id())
-        .header(CALLER_ROLE_HEADER, graph_role(caller))
-        .header(GRAPH_ID_HEADER, graph_id)
-        .header(GRAPH_OWNER_HEADER, GRAPH_OWNER)
-        .header(GRAPH_ROLE_HEADER, graph_role(caller))
-        .json(envelope);
-    if let Some(prefer) = headers.get("prefer") {
-        request = request.header("prefer", prefer);
-    }
-    let upstream = match request.send().await {
-        Ok(upstream) => upstream,
-        Err(error) => {
-            return operation_error(
-                StatusCode::BAD_GATEWAY,
-                "invocation_transport_failed",
-                &error.to_string(),
-            )
+    let running = || {
+        state
+            .services
+            .status(CHOREOGRAPH_SERVICE_ID, &state.app)
+            .state
+            == LocalServiceState::Running
+    };
+    // A refused connection never delivered the invocation, so it is sent
+    // once more, a second later, when the supervisor still has Compute
+    // running (it may have just restarted on a new port). Any other failure
+    // is not retried here.
+    let mut retried = false;
+    let upstream = loop {
+        let target = match state.services.target(CHOREOGRAPH_SERVICE_ID) {
+            Ok(target) => target,
+            Err(_) => return operation_unreachable(state, CHOREOGRAPH_SERVICE_ID),
+        };
+        let url = build_upstream_url(&target.base_url, "/api/invocations", None);
+        let mut request = client
+            .post(url)
+            .header("Accept", "application/json")
+            .header("X-Internal-Service", target.internal_secret)
+            .header("X-User-ID", caller.principal.user_id())
+            .header(CALLER_ROLE_HEADER, operation_role(caller))
+            .header(GRAPH_ID_HEADER, graph_id)
+            .header(GRAPH_OWNER_HEADER, GRAPH_OWNER)
+            .header(GRAPH_ROLE_HEADER, operation_role(caller))
+            .json(envelope);
+        if let Some(prefer) = headers.get("prefer") {
+            request = request.header("prefer", prefer);
+        }
+        match request.send().await {
+            Ok(upstream) => break upstream,
+            Err(error) if error.is_connect() && !retried && running() => {
+                retried = true;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error) if error.is_connect() || !running() => {
+                return operation_not_ready(CHOREOGRAPH_SERVICE_ID)
+            }
+            Err(error) => {
+                return operation_error(
+                    StatusCode::BAD_GATEWAY,
+                    "invocation_transport_failed",
+                    &format!("Sophia Compute did not answer: {}", error.without_url()),
+                )
+            }
         }
     };
     let status =
@@ -628,7 +650,7 @@ async fn invoke_operation_upstream(
             return operation_error(
                 StatusCode::BAD_GATEWAY,
                 "invocation_transport_failed",
-                &format!("read Choreograph response: {error}"),
+                &format!("read Choreograph response: {}", error.without_url()),
             )
         }
     };
@@ -656,17 +678,21 @@ async fn invoke_operation_upstream(
         }
     };
     if response.pointer("/receipt/status").and_then(Value::as_str) == Some("failed") {
-        return operation_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            response
-                .pointer("/receipt/error/code")
-                .and_then(Value::as_str)
-                .unwrap_or("execution_error"),
-            response
-                .pointer("/receipt/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("workflow execution failed"),
-        );
+        // The receipt says only that a node failed; the run's own result
+        // (`result`: the workflow's output, or the last step's) and `note`
+        // say why. Passed on, bounded, as `error.cause`.
+        let body = failure_body(&response);
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap_or_else(|_| {
+                operation_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "execution_error",
+                    "workflow execution failed",
+                )
+            });
     }
     let Some(result) = response.get("result") else {
         return operation_error(
@@ -704,6 +730,135 @@ async fn invoke_operation_upstream(
             "build operation response",
         )
     })
+}
+
+/// The error body for a run Compute reports failed: the receipt's code, the
+/// first line of its message, the run's cause and its id.
+fn failure_body(response: &Value) -> Value {
+    let message = response
+        .pointer("/receipt/error/message")
+        .and_then(Value::as_str)
+        .and_then(first_line)
+        .unwrap_or_else(|| "workflow execution failed".to_string());
+    let mut body = json!({ "error": {
+        "code": response
+            .pointer("/receipt/error/code")
+            .and_then(Value::as_str)
+            .unwrap_or("execution_error"),
+        "message": message,
+    } });
+    if let Some(cause) = failure_cause(response) {
+        body["error"]["cause"] = cause;
+    }
+    if let Some(run_id) = response.get("runId").and_then(Value::as_str) {
+        body["error"]["runId"] = json!(run_id);
+    }
+    body
+}
+
+/// The first non-empty line of a message, trimmed and bounded: the reason a
+/// person can act on. What follows it (a stack trace, with the paths of the
+/// machine the run happened on) is not passed on.
+fn first_line(text: &str) -> Option<String> {
+    const MAX_CHARS: usize = 500;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(if line.chars().count() > MAX_CHARS {
+        format!(
+            "{}… (cut)",
+            line.chars().take(MAX_CHARS).collect::<String>()
+        )
+    } else {
+        line.to_string()
+    })
+}
+
+/// What a failed run says about why, bounded: its `result`, the first line
+/// of its `note`, and each step's state. A string longer than the bound is
+/// cut, marked.
+fn failure_cause(response: &Value) -> Option<Value> {
+    const MAX_CHARS: usize = 2000;
+    fn bounded(value: &Value) -> Value {
+        match value {
+            Value::String(text) if text.chars().count() > MAX_CHARS => Value::String(format!(
+                "{}… (cut)",
+                text.chars().take(MAX_CHARS).collect::<String>()
+            )),
+            Value::String(_) | Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+            other => {
+                let text = other.to_string();
+                if text.chars().count() > MAX_CHARS {
+                    Value::String(format!(
+                        "{}… (cut)",
+                        text.chars().take(MAX_CHARS).collect::<String>()
+                    ))
+                } else {
+                    other.clone()
+                }
+            }
+        }
+    }
+    let mut cause = serde_json::Map::new();
+    if let Some(value) = response.get("result").filter(|value| !value.is_null()) {
+        cause.insert("result".to_string(), bounded(value));
+    }
+    match response.get("note") {
+        Some(Value::String(note)) => {
+            if let Some(line) = first_line(note) {
+                cause.insert("note".to_string(), Value::String(line));
+            }
+        }
+        Some(value) if !value.is_null() => {
+            cause.insert("note".to_string(), bounded(value));
+        }
+        _ => {}
+    }
+    if let Some(agents) = response.get("agents").and_then(Value::as_array) {
+        let steps: Vec<Value> = agents
+            .iter()
+            .take(20)
+            .map(|agent| json!({ "label": agent.get("label"), "state": agent.get("state") }))
+            .collect();
+        if !steps.is_empty() {
+            cause.insert("steps".to_string(), Value::Array(steps));
+        }
+    }
+    (!cause.is_empty()).then_some(Value::Object(cause))
+}
+
+/// The invoke route's answer for a Compute gardend could not reach, in its
+/// own error shape (`{"error": {"code", "message"}}`): not installed, not
+/// runnable here, or not ready (503 with `Retry-After`).
+fn operation_unreachable(state: &LoopbackState, service_id: &str) -> Response {
+    if let Some(reason) = state.services.unavailable_reason(service_id) {
+        return operation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVICE_UNAVAILABLE_CODE,
+            &reason,
+        );
+    }
+    if !state.services.configured(service_id, &state.app) {
+        return operation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVICE_NOT_INSTALLED_CODE,
+            &format!("the service {service_id} is not installed here"),
+        );
+    }
+    operation_not_ready(service_id)
+}
+
+fn operation_not_ready(service_id: &str) -> Response {
+    let mut response = operation_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        SERVICE_NOT_READY_CODE,
+        &format!(
+            "the service {service_id} is not ready yet (starting or restarting); try again shortly"
+        ),
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("2"),
+    );
+    response
 }
 
 fn operation_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -915,21 +1070,11 @@ async fn proxy_service_path(
         }
     };
     let upstream_path = upstream_path.as_str();
-    let target = match state.services.target(service_id) {
-        Ok(target) => target,
-        Err(error) => {
-            return match state.services.unavailable_reason(service_id) {
-                // The computer lacks what the service needs (Node.js): say so,
-                // in the words /self-host.json uses, with a code a client can
-                // tell from "not running yet".
-                Some(reason) => loopback_error_coded(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &reason,
-                    Some(SERVICE_UNAVAILABLE_CODE),
-                ),
-                None => loopback_error(StatusCode::SERVICE_UNAVAILABLE, &error),
-            };
-        }
+    // The computer lacks what the service needs (Node.js), it is not
+    // installed, or it is not ready yet: each with a code a client can tell
+    // apart (`service_unreachable`).
+    let Ok(target) = state.services.target(service_id) else {
+        return service_unreachable(&state, service_id);
     };
     let url = build_upstream_url(&target.base_url, upstream_path, query);
     let client = match local_service_client() {
@@ -1025,17 +1170,97 @@ async fn proxy_service_path(
     }
     match request.body(body).send().await {
         Ok(response) => upstream_response(response),
-        Err(error) => loopback_error(
-            StatusCode::BAD_GATEWAY,
-            &format!("local service proxy failed: {error}"),
-        ),
+        Err(error) => service_transport_failure(&state, service_id, error),
     }
+}
+
+/// A supervised service that is starting, restarting or not running answers
+/// 503 with this code and `Retry-After`: try again shortly.
+pub(crate) const SERVICE_NOT_READY_CODE: &str = "service_not_ready";
+/// No such service is installed here (503, not retryable by waiting).
+pub(crate) const SERVICE_NOT_INSTALLED_CODE: &str = "service_not_installed";
+/// The service is running and the request to it failed, or it answered with
+/// something gardend could not pass on (502).
+pub(crate) const SERVICE_TRANSPORT_FAILED_CODE: &str = "service_transport_failed";
+
+/// The answer for a service gardend could not reach: not installed, not
+/// runnable on this computer, or not ready (starting, restarting, exited).
+pub(crate) fn service_unreachable(state: &LoopbackState, service_id: &str) -> Response {
+    if let Some(reason) = state.services.unavailable_reason(service_id) {
+        return loopback_error_coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &reason,
+            Some(SERVICE_UNAVAILABLE_CODE),
+        );
+    }
+    if !state.services.configured(service_id, &state.app) {
+        return loopback_error_coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("the service {service_id} is not installed here"),
+            Some(SERVICE_NOT_INSTALLED_CODE),
+        );
+    }
+    service_not_ready(service_id)
+}
+
+pub(crate) fn service_not_ready(service_id: &str) -> Response {
+    let mut response = loopback_error_coded(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &format!(
+            "the service {service_id} is not ready yet (starting or restarting); try again shortly"
+        ),
+        Some(SERVICE_NOT_READY_CODE),
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("2"),
+    );
+    response
+}
+
+/// A request to a service that failed in transport: when the service could
+/// not be connected to, or the supervisor no longer has it running, it is
+/// not ready (503, retryable); otherwise 502. The message never names the
+/// service's internal address.
+pub(crate) fn service_transport_failure(
+    state: &LoopbackState,
+    service_id: &str,
+    error: reqwest::Error,
+) -> Response {
+    let running = state.services.status(service_id, &state.app).state == LocalServiceState::Running;
+    if error.is_connect() || !running {
+        return service_not_ready(service_id);
+    }
+    loopback_error_coded(
+        StatusCode::BAD_GATEWAY,
+        &format!(
+            "the service {service_id} did not answer: {}",
+            error.without_url()
+        ),
+        Some(SERVICE_TRANSPORT_FAILED_CODE),
+    )
 }
 
 /// The caller's role on a graph, from its grant, as Choreograph reads it
 /// (`x-sophia-graph-role`): an admin (the master key, `session-all`, a listed
 /// Access admin) is the owner; anyone who may write documents (a member) an
 /// editor; anyone else a viewer.
+/// The role Compute is told for a published Operation's invocation. As
+/// [`graph_role`], except that a caller holding `operations.invoke` (and no
+/// document writes) is admitted as an `editor`, never more: Compute uses the
+/// role only to admit a run (a viewer may start the workspace chat and
+/// nothing else), while what a run may do on the graph is the binding's
+/// (`minimumRole`, capabilities), and a binding is published only by the
+/// owner (`services.manage`, `emporium::ingest_routes`). So this lets such a
+/// caller start what the owner published, as published, and nothing it could
+/// not otherwise reach: it opens no other Compute route (no `services.proxy`).
+fn operation_role(caller: &LoopbackCaller) -> &'static str {
+    match graph_role(caller) {
+        "viewer" if caller.holds(OPERATIONS_INVOKE_SCOPE) => "editor",
+        role => role,
+    }
+}
+
 fn graph_role(caller: &LoopbackCaller) -> &'static str {
     if caller.holds(SERVICES_MANAGE_SCOPE) {
         "owner"
@@ -1151,7 +1376,17 @@ fn member_door(
             !run.is_empty()
         }
         (&Method::POST, ["api", "invocations"]) => true,
-        (_, ["api", "agent-sessions", session, ..]) => !session.is_empty(),
+        // A session's own routes, the ones the hosted gateway opens under a
+        // graph (and the chat panel uses): never its schedules, headed close,
+        // session cancel, the thread lookup or anything deeper.
+        (_, ["api", "agent-sessions", session]) => is_member_session_id(session),
+        (
+            _,
+            ["api", "agent-sessions", session, "events" | "document-ops" | "driver" | "steer" | "commands"],
+        ) => is_member_session_id(session),
+        (_, ["api", "agent-sessions", session, "commands", command, "cancel"]) => {
+            is_member_session_id(session) && !command.is_empty()
+        }
         (_, ["api", "chat-seeds", ..]) => true,
         _ => false,
     };
@@ -1160,6 +1395,12 @@ fn member_door(
     } else {
         Err(REFUSED)
     }
+}
+
+/// A session id a member may address through the proxy: not empty, and not
+/// the thread lookup's own path segment.
+fn is_member_session_id(session: &str) -> bool {
+    !session.is_empty() && session != "thread"
 }
 
 /// Bind a canonical invocation as the gateway does
@@ -1329,7 +1570,7 @@ fn should_forward_header(name: &HeaderName) -> bool {
     )
 }
 
-fn local_service_client() -> Result<reqwest::Client, String> {
+pub(crate) fn local_service_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1339,7 +1580,7 @@ fn local_service_client() -> Result<reqwest::Client, String> {
 /// The service's answer, streamed through as it arrives (server-sent events
 /// included): nothing is buffered, and a client that goes away closes the
 /// upstream request.
-fn upstream_response(upstream: reqwest::Response) -> Response {
+pub(crate) fn upstream_response(upstream: reqwest::Response) -> Response {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
@@ -1383,6 +1624,65 @@ fn should_return_header(name: &HeaderName) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_run_answers_the_first_line_of_its_message_and_note_bounded() {
+        let trace = "Error: a model provider key is required for this step\n    at evalmachine.<anonymous>:107:7\n    at Object.execute (file:///machine/path/services/choreograph/app/worker.mjs:237:60)";
+        let long_result = "r".repeat(2500);
+        let response = json!({
+            "runId": "run-1",
+            "receipt": { "status": "failed", "error": { "code": "execution_error", "message": trace } },
+            "result": long_result,
+            "note": trace,
+            "agents": [{ "label": "reply", "state": "failed", "secret": "not passed on" }],
+            "other": "not passed on",
+        });
+        let body = failure_body(&response);
+        let error = &body["error"];
+        assert_eq!(error["code"], "execution_error");
+        assert_eq!(
+            error["message"],
+            "Error: a model provider key is required for this step"
+        );
+        assert_eq!(error["runId"], "run-1");
+        assert_eq!(
+            error["cause"]["note"],
+            "Error: a model provider key is required for this step"
+        );
+        let result = error["cause"]["result"].as_str().unwrap();
+        assert!(result.ends_with("… (cut)"));
+        assert_eq!(result.chars().count(), 2000 + "… (cut)".chars().count());
+        assert_eq!(
+            error["cause"]["steps"],
+            json!([{ "label": "reply", "state": "failed" }])
+        );
+        let text = body.to_string();
+        assert!(
+            !text.contains("file://"),
+            "no machine path passes on: {text}"
+        );
+        assert!(!text.contains("not passed on"));
+    }
+
+    #[test]
+    fn a_failed_run_without_detail_answers_the_generic_reason() {
+        let body = failure_body(&json!({ "receipt": { "status": "failed" } }));
+        assert_eq!(body["error"]["code"], "execution_error");
+        assert_eq!(body["error"]["message"], "workflow execution failed");
+        assert!(body["error"].get("cause").is_none());
+        assert!(body["error"].get("runId").is_none());
+        // A message that is only blank lines, and a note that leads with one.
+        let body = failure_body(&json!({
+            "receipt": { "status": "failed", "error": { "message": "\n  \n" } },
+            "note": "\n  step reply failed: timeout\n    at x",
+        }));
+        assert_eq!(body["error"]["message"], "workflow execution failed");
+        assert_eq!(body["error"]["cause"]["note"], "step reply failed: timeout");
+        assert_eq!(
+            first_line(&"x".repeat(600)).unwrap().chars().count(),
+            500 + "… (cut)".chars().count()
+        );
+    }
 
     #[test]
     fn operation_face_builds_the_canonical_digest_pinned_invocation() {
@@ -1545,6 +1845,13 @@ mod tests {
             (Method::GET, "/api/agent-sessions/ags-1/events"),
             (Method::POST, "/api/agent-sessions/ags-1/driver"),
             (Method::POST, "/api/agent-sessions/ags-1/commands"),
+            (Method::GET, "/api/agent-sessions/ags-1/commands"),
+            (
+                Method::POST,
+                "/api/agent-sessions/ags-1/commands/c-1/cancel",
+            ),
+            (Method::POST, "/api/agent-sessions/ags-1/steer"),
+            (Method::GET, "/api/agent-sessions/ags-1/document-ops"),
             (Method::POST, "/api/chat-seeds"),
         ] {
             assert!(door(method.clone(), path).is_ok(), "{method} {path}");
@@ -1556,6 +1863,16 @@ mod tests {
             (Method::POST, "/api/sandboxes"),
             (Method::GET, "/api/billing/balance"),
             (Method::GET, "/api/agent-sessions/"),
+            (Method::POST, "/api/agent-sessions"),
+            (Method::GET, "/api/agent-sessions/thread"),
+            (Method::POST, "/api/agent-sessions/ags-1/schedules"),
+            (Method::DELETE, "/api/agent-sessions/ags-1/schedules/s-1"),
+            (Method::POST, "/api/agent-sessions/ags-1/headed-close"),
+            (Method::POST, "/api/agent-sessions/ags-1/cancel"),
+            (
+                Method::POST,
+                "/api/agent-sessions/ags-1/commands/c-1/cancel/x",
+            ),
             (Method::DELETE, "/api/workflows"),
         ] {
             assert!(door(method.clone(), path).is_err(), "{method} {path}");
@@ -2402,6 +2719,150 @@ mod proxy_tests {
                 assert_eq!(echoed["userId"], "owner");
                 let (status, _) = get("/services/nothing-here/x", bearer(MASTER)).await;
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            });
+            state.services.shutdown();
+        });
+    }
+
+    /// The session door: the owner and a `grapevine-sessions` token reach
+    /// Compute's session routes as the owner, on the route's graph, with the
+    /// proof of the owner Compute was given; a caller's own identity headers
+    /// never pass. A member, read-only, plain `grapevine` or `compute` token
+    /// never causes the proof to be sent: refused on the door, and without it
+    /// through the generic proxy.
+    #[test]
+    fn only_the_owner_and_sessions_drive_carry_the_owners_proof() {
+        with_profile("session-door", |root| {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let state = state(
+                app,
+                root,
+                SelfHost::from_settings(SelfHostSettings::default()).unwrap(),
+                CellGraphBoundary::for_test(None),
+            );
+            for graph in ["sg", "other"] {
+                crate::graph_service::create_graph_service(
+                    &state.app,
+                    crate::graph_service::CreateGraphInput {
+                        graph_id: Some(graph.into()),
+                        title: graph.into(),
+                        description: None,
+                        operation_id: None,
+                    },
+                )
+                .unwrap();
+            }
+            start_child(&state, root, &[]);
+            let issue = |grant: &str, graphs: Option<Vec<String>>| {
+                crate::loopback_client_token_service::create_limited_client_token_in(
+                    &root.join("profile"),
+                    CreateLoopbackClientTokenInput {
+                        label: Some(format!("{grant} test")),
+                        grant_profile_id: Some(grant.into()),
+                        scopes: None,
+                        expires_in_days: None,
+                    },
+                    crate::loopback_client_token_service::TokenLimits {
+                        graphs,
+                        expires_in_seconds: None,
+                    },
+                    "test",
+                )
+                .unwrap()
+                .token
+            };
+            let sg = Some(vec!["sg".to_string()]);
+            let sessions = issue("grapevine-sessions", sg.clone());
+            let refused = [
+                ("member", issue("member", None)),
+                ("read-only", issue("read-only", None)),
+                ("grapevine", issue("grapevine", sg.clone())),
+                ("compute", issue("compute", sg.clone())),
+            ];
+            crate::app_runtime::async_runtime::block_on(async {
+                let send = |token: String, method: &'static str, path: &'static str| {
+                    let state = state.clone();
+                    async move {
+                        let mut headers = forged();
+                        headers.push(bearer(&token));
+                        headers.push(("content-type", "application/json".into()));
+                        let body = if method == "POST" {
+                            Body::from(r#"{"threadKey":"t","text":"hi"}"#)
+                        } else {
+                            Body::empty()
+                        };
+                        json_of(call(&state, method, path, &headers, body).await).await
+                    }
+                };
+                for token in [MASTER.to_string(), sessions.clone()] {
+                    for (method, path, upstream) in [
+                        ("POST", "/g/sg/agent-sessions", "/api/agent-sessions"),
+                        (
+                            "GET",
+                            "/g/sg/agent-sessions/thread",
+                            "/api/agent-sessions/thread",
+                        ),
+                        (
+                            "GET",
+                            "/g/sg/agent-sessions/ags_1",
+                            "/api/agent-sessions/ags_1",
+                        ),
+                        (
+                            "POST",
+                            "/g/sg/agent-sessions/ags_1/commands",
+                            "/api/agent-sessions/ags_1/commands",
+                        ),
+                    ] {
+                        let (status, echoed) = send(token.clone(), method, path).await;
+                        assert_eq!(status, StatusCode::OK, "{path}: {echoed}");
+                        assert_eq!(echoed["path"], upstream, "{echoed}");
+                        assert_eq!(echoed["humanDelegationOk"], true, "{echoed}");
+                        assert_eq!(echoed["userId"], "owner");
+                        assert_eq!(echoed["graphId"], "sg");
+                        assert_eq!(echoed["graphOwner"], "user:owner");
+                        assert_eq!(echoed["graphRole"], "owner");
+                        assert!(echoed["delegatedToken"].is_null(), "{echoed}");
+                        assert!(echoed["cookie"].is_null(), "{echoed}");
+                        assert!(echoed["authorization"].is_null(), "{echoed}");
+                    }
+                }
+                // The sessions token reaches its graphs only.
+                let (status, _) =
+                    send(sessions.clone(), "GET", "/g/other/agent-sessions/thread").await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                for (grant, token) in &refused {
+                    for (method, path) in [
+                        ("POST", "/g/sg/agent-sessions"),
+                        ("GET", "/g/sg/agent-sessions/ags_1/events"),
+                        ("POST", "/g/sg/agent-sessions/ags_1/commands"),
+                    ] {
+                        let (status, echoed) = send(token.clone(), method, path).await;
+                        assert_eq!(status, StatusCode::FORBIDDEN, "{grant} {path}: {echoed}");
+                        assert!(echoed["humanDelegationOk"].is_null(), "{grant}: {echoed}");
+                    }
+                    // Through the generic proxy: refused, or without the proof.
+                    let (status, echoed) = send(
+                        token.clone(),
+                        "GET",
+                        "/services/choreograph/api/agent-sessions/ags_1/commands",
+                    )
+                    .await;
+                    if status == StatusCode::OK {
+                        assert_eq!(echoed["humanDelegationOk"], false, "{grant}: {echoed}");
+                        assert!(echoed["humanDelegation"].is_null(), "{grant}: {echoed}");
+                    } else {
+                        assert_eq!(status, StatusCode::FORBIDDEN, "{grant}: {echoed}");
+                    }
+                }
+                // Nor does the owner's own call through the generic proxy.
+                let (status, echoed) = send(
+                    MASTER.to_string(),
+                    "GET",
+                    "/services/choreograph/api/agent-sessions/ags_1/commands",
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(echoed["humanDelegation"].is_null(), "{echoed}");
             });
             state.services.shutdown();
         });

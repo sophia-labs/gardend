@@ -117,11 +117,21 @@ impl LoopbackPrincipal {
 pub(crate) struct LoopbackCaller {
     pub(crate) principal: LoopbackPrincipal,
     pub(crate) scopes: Vec<String>,
+    /// The graphs a client token is limited to (`gardend token create
+    /// --graph`); `None`: every graph the grant reaches.
+    pub(crate) graphs: Option<Vec<String>>,
 }
 
 impl LoopbackCaller {
     pub(crate) fn holds(&self, scope: &str) -> bool {
         token_scope_ok(&self.scopes, scope)
+    }
+
+    /// Whether this caller may reach `graph_id` (its token's graph list).
+    pub(crate) fn reaches_graph(&self, graph_id: &str) -> bool {
+        self.graphs
+            .as_ref()
+            .is_none_or(|graphs| graphs.iter().any(|graph| graph == graph_id))
     }
 
     /// A public-mode caller: an anonymous visitor or a Sophia account.
@@ -153,6 +163,7 @@ fn public_visitor_caller(state: &LoopbackState) -> Option<LoopbackCaller> {
             id: request.visitor_id,
         },
         scopes: public_scopes(),
+        graphs: None,
     })
 }
 
@@ -186,6 +197,7 @@ fn public_account_caller(
                     email_verified: account.email_verified,
                 },
                 scopes,
+                graphs: None,
             })
         }
         Err(error) => {
@@ -248,16 +260,28 @@ pub(crate) fn loopback_caller(
                 .iter()
                 .map(|scope| (*scope).to_string())
                 .collect(),
+            graphs: None,
         });
     }
     if let Some(owner) = state.services.service_token(token) {
         // The member grant, and the observed writes when its manifest asks
-        // for agent memory (`loopback_agent_memory`).
+        // for agent memory (`loopback_agent_memory`); or, with the owner's
+        // consent, the named grant on the named graphs instead.
+        if let Some(grant) = owner.grant {
+            return Ok(LoopbackCaller {
+                principal: LoopbackPrincipal::LocalService {
+                    service_id: owner.service_id,
+                },
+                scopes: grant.scopes(),
+                graphs: Some(grant.graphs),
+            });
+        }
         return Ok(LoopbackCaller {
             principal: LoopbackPrincipal::LocalService {
                 service_id: owner.service_id,
             },
             scopes: crate::loopback_agent_memory::service_token_scopes(owner.agent_memory),
+            graphs: None,
         });
     }
     match resolve_loopback_client_token_record(&state.app, token) {
@@ -266,8 +290,15 @@ pub(crate) fn loopback_caller(
                 token_id: record.token_id,
             },
             scopes: record.scopes,
+            graphs: record.graphs,
         }),
         Ok(None) => {
+            if crate::loopback_client_token_service::client_token_expired(&state.app, token) {
+                return Err(loopback_error(
+                    StatusCode::UNAUTHORIZED,
+                    "this token expired; mint a new one (gardend token create)",
+                ));
+            }
             if let Some(result) = public_account_caller(token, state) {
                 return result;
             }
@@ -334,6 +365,7 @@ fn access_caller(grant: &AccessGrant) -> LoopbackCaller {
             },
         },
         scopes: grant.scopes(),
+        graphs: None,
     }
 }
 

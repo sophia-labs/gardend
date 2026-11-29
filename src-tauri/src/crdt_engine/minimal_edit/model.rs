@@ -465,6 +465,9 @@ pub(crate) fn current_node_json(node: &CurrentNode) -> Value {
             CurrentChild::Text(text) => content.extend(text.runs.iter().map(run_json)),
         }
     }
+    // Neighbouring text with the same marks is one text node, as the
+    // projection gives it (`projection::merge_adjacent_text_nodes`).
+    crate::crdt_engine::projection::merge_adjacent_text_nodes(&mut content);
     if !content.is_empty() {
         out.insert("content".into(), Value::Array(content));
     }

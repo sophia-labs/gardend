@@ -42,6 +42,7 @@ mod tests {
             created_at: "1000".to_string(),
             expires_at: "2000".to_string(),
             revoked_at: None,
+            graphs: None,
         };
 
         let event = token_audit_event("tauri", "create", "succeeded", &record);

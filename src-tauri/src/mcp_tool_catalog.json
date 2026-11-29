@@ -1029,6 +1029,13 @@
           },
           "newTitle": {
             "type": "string"
+          },
+          "preserveCreatedAt": {
+            "type": "boolean",
+            "description": "Keep the source's creation time (restoring a graph under a new id) instead of now. Restore points travel either way."
+          },
+          "preserve_created_at": {
+            "type": "boolean"
           }
         }
       }
@@ -2035,6 +2042,14 @@
           },
           "blockId": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The document revision the delete was planned against; any other revision is refused with a revision conflict."
           }
         }
       }
