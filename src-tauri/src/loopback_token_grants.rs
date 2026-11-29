@@ -63,6 +63,27 @@ pub(crate) const GRAPEVINE_SCOPES: &[&str] = &[
     "operations.invoke",
 ];
 
+/// The grapevine grant plus `sessions.drive`: the chat edge may also drive
+/// the owner's agent sessions in Sophia Compute through the engine's session
+/// door (`loopback_session_door`), with the owner's authority, on its graphs
+/// only. Its own profile, never a widening of `grapevine`: a service the
+/// owner consented to under `grapevine` does not gain it; the owner gives it
+/// by name (`--grant grapevine-sessions`) to a service whose manifest
+/// requests `grapevine` ([`grant_answers_request`]).
+pub(crate) const GRAPEVINE_SESSIONS_GRANT_PROFILE: &str = "grapevine-sessions";
+
+/// The scope of the session door: create or continue, look up, read, follow
+/// and command the owner's agent sessions on a graph, as the owner.
+pub(crate) const SESSIONS_DRIVE_SCOPE: &str = "sessions.drive";
+
+/// Whether the owner may give `grant` to a service whose manifest requests
+/// `requested` (`local_service_host::requestable_grant`): the grant itself,
+/// or, for `grapevine`, `grapevine-sessions`.
+pub(crate) fn grant_answers_request(requested: &str, grant: &str) -> bool {
+    grant == requested
+        || (requested == GRAPEVINE_GRANT_PROFILE && grant == GRAPEVINE_SESSIONS_GRANT_PROFILE)
+}
+
 /// The grant Sophia Compute's own token holds once the owner consents
 /// (`gardend service enable choreograph --grant compute --graph <id>`): the
 /// member grant, plus filing its finished runs' records through the ingest
@@ -75,7 +96,9 @@ pub(crate) const INGEST_RUNS_SCOPE: &str = "emporium.ingest.runs";
 
 /// Grants that must name their graphs when minted.
 pub(crate) fn grant_requires_graph_list(profile_id: &str) -> bool {
-    profile_id == GRAPEVINE_GRANT_PROFILE || profile_id == COMPUTE_GRANT_PROFILE
+    profile_id == GRAPEVINE_GRANT_PROFILE
+        || profile_id == GRAPEVINE_SESSIONS_GRANT_PROFILE
+        || profile_id == COMPUTE_GRANT_PROFILE
 }
 
 /// What a member may do with the local services gardend supervises: reach
@@ -163,6 +186,21 @@ fn loopback_grant_profiles(
             label: "Grapevine",
             description: "A chat bridge on named graphs: list and open them, query their RDF, update only its own lanes (its chat testimony, derived conversation and breaker trips), and run their Operations; nothing else. Minted only with a graph list.",
             scopes: selected_scopes(all_scopes, GRAPEVINE_SCOPES),
+            default_grant: false,
+            mutating: true,
+        },
+        LoopbackGrantProfile {
+            id: GRAPEVINE_SESSIONS_GRANT_PROFILE,
+            label: "Grapevine with agent sessions",
+            description: "The grapevine grant, and driving the owner's agent sessions in Sophia Compute on named graphs: people in a chat room may ask the owner's agents to act with the owner's authority, within each agent's mode. Nothing else of Compute. Minted only with a graph list.",
+            scopes: selected_scopes(
+                all_scopes,
+                &GRAPEVINE_SCOPES
+                    .iter()
+                    .copied()
+                    .chain([SESSIONS_DRIVE_SCOPE])
+                    .collect::<Vec<_>>(),
+            ),
             default_grant: false,
             mutating: true,
         },

@@ -255,12 +255,34 @@ pub(crate) fn requestable_grant(
 pub(crate) const INGEST_URL_ENV: &str = "WORKFLOW_EMPORIUM_INGEST_URL";
 pub(crate) const INGEST_BEARER_ENV: &str = "WORKFLOW_EMPORIUM_INGEST_BEARER";
 
+/// Sophia Compute's proof of the owner (`x-sophia-human-delegation`, compared
+/// with this variable in its environment): minted by gardend for each Compute
+/// spawn, given to Compute only here, and sent only by the session door for
+/// the owner or a caller holding `sessions.drive` on the route's graph
+/// (`loopback_session_door`). Never logged, never returned, never settable.
+pub(crate) const HUMAN_DELEGATION_ENV: &str = "CHOREOGRAPH_GATEWAY_HUMAN_DELEGATION_SECRET";
+
+/// A fresh delegation secret: 48 bytes from three v4 UUIDs (366 random bits
+/// from the OS generator), base64url.
+fn mint_human_delegation_secret() -> String {
+    use base64::Engine as _;
+    let mut bytes = Vec::with_capacity(48);
+    for _ in 0..3 {
+        bytes.extend_from_slice(Uuid::new_v4().as_bytes());
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 /// The grant a service's token carries: the one its manifest requests, when
 /// the owner consented to exactly that grant; otherwise none (the member
 /// grant, as before).
 fn consented_grant(requested: Option<&str>, consent: Option<ServiceGrant>) -> Option<ServiceGrant> {
     match (requested, consent) {
-        (Some(requested), Some(consent)) if consent.grant == requested => Some(consent),
+        (Some(requested), Some(consent))
+            if crate::loopback_token_grants::grant_answers_request(requested, &consent.grant) =>
+        {
+            Some(consent)
+        }
         _ => None,
     }
 }
@@ -278,6 +300,8 @@ struct ServiceRuntime {
     child: Option<Child>,
     port: Option<u16>,
     internal_secret: Option<String>,
+    /// Compute only: the proof of the owner it was given ([`HUMAN_DELEGATION_ENV`]).
+    human_delegation: Option<String>,
     mcp_token: Option<String>,
     started_at: Option<String>,
     launched: Option<Instant>,
@@ -422,6 +446,8 @@ pub(crate) struct LocalServiceLogs {
 pub(crate) struct LocalServiceTarget {
     pub(crate) base_url: String,
     pub(crate) internal_secret: String,
+    /// Compute only: the proof of the owner ([`HUMAN_DELEGATION_ENV`]).
+    pub(crate) human_delegation: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1166,11 +1192,17 @@ impl LocalServiceHost {
         for (key, value) in manifest.env.iter().chain(secrets.iter()) {
             command.env(key, value);
         }
+        let human_delegation =
+            (service_id == CHOREOGRAPH_SERVICE_ID).then(mint_human_delegation_secret);
         if service_id == CHOREOGRAPH_SERVICE_ID {
             command
                 .env("CHOREOGRAPH_SANDBOX_MODE", "local-native")
                 .env(CHOREOGRAPH_BIND_HOST_ENV, SERVICE_BIND_HOST);
         }
+        match &human_delegation {
+            Some(secret) => command.env(HUMAN_DELEGATION_ENV, secret),
+            None => command.env_remove(HUMAN_DELEGATION_ENV),
+        };
         command.env(SERVICE_HOST_ENV, SERVICE_BIND_HOST);
         let api_url = api_url.trim_end_matches('/').to_string();
         command
@@ -1242,6 +1274,7 @@ impl LocalServiceHost {
         );
         runtime.port = Some(port);
         runtime.internal_secret = Some(internal_secret);
+        runtime.human_delegation = human_delegation;
         runtime.mcp_token = Some(mcp_token);
         runtime.started_at = Some(timestamp());
         runtime.launched = Some(Instant::now());
@@ -1361,6 +1394,7 @@ impl LocalServiceHost {
         runtime.mcp_token = None;
         runtime.port = None;
         runtime.internal_secret = None;
+        runtime.human_delegation = None;
         runtime.started_at = None;
         if let Some(path) = runtime.record_path.take() {
             let _ = std::fs::remove_file(path);
@@ -1566,6 +1600,7 @@ impl LocalServiceHost {
         Ok(LocalServiceTarget {
             base_url: format!("http://{SERVICE_BIND_HOST}:{port}"),
             internal_secret,
+            human_delegation: runtime.human_delegation.clone(),
         })
     }
 }
@@ -2023,6 +2058,7 @@ pub(crate) fn gardend_owned_env(name: &str) -> bool {
                 | CHOREOGRAPH_BIND_HOST_ENV
                 | INGEST_URL_ENV
                 | INGEST_BEARER_ENV
+                | HUMAN_DELEGATION_ENV
         )
 }
 
@@ -3684,7 +3720,9 @@ pub(crate) mod child {
             "callerRole": header("x-sophia-caller-role"),
             "graphId": header("x-graph-id"),
             "graphOwner": header("x-graph-owner"),
-            "humanDelegation": header("x-sophia-human-delegation"),
+            "humanDelegation": header("x-sophia-human-delegation").map(|_| "present"),
+            "humanDelegationOk": header("x-sophia-human-delegation").is_some()
+                && header("x-sophia-human-delegation") == env(super::HUMAN_DELEGATION_ENV),
             "delegatedToken": header(DELEGATED_TOKEN_HEADER),
             "cfAccess": header("cf-access-jwt-assertion"),
             "callerKind": header("x-sophia-caller-kind"),

@@ -264,6 +264,10 @@ works too); `--profile <grant>` still names a grant, deprecated. Grants (--grant
   grapevine    a chat bridge on named graphs (needs --graph): list and open
                them, query their RDF, update only its own lanes (never
                :user:rdf), run their Operations
+  grapevine-sessions
+               grapevine, and drive the owner's agent sessions on those
+               graphs (people in a chat room may ask the owner's agents to
+               act with the owner's authority); no other part of Compute
   session-all  every scope, like the master key
 On /mcp every grant may call the tools whose own scopes it holds, and
 tools/list shows a read-only, authoring or rdf-admin token only those.

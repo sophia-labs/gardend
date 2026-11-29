@@ -74,6 +74,12 @@ pub(crate) const LOOPBACK_SYSTEM_SCOPES: &[LoopbackScopeDetail] = &[
         "SPARQL updates into Grapevine's own named graphs only (:source:zulip, :source:matrix, :derived:grapevine, :grapevine:conduct): never :user:rdf, a projection, the default graph, or another graph.",
     ),
     scope(
+        "sessions.drive",
+        "services",
+        "write",
+        "Drive the owner's agent sessions in Sophia Compute on a graph, as the owner (/g/{graph}/agent-sessions...): create or continue, look up, read, follow and command them; no other Compute route.",
+    ),
+    scope(
         "emporium.ingest.runs",
         "rdf",
         "write",

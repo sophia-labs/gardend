@@ -72,7 +72,7 @@ const VISITOR_ACCOUNT_HEADER: &str = "x-sophia-visitor-account";
 /// master key is minted as (`X-User-ID: owner`). A member or an Access login
 /// acts on the owner's graph with its own `actorRef`, as an editor acts on a
 /// hosted owner's graph.
-const GRAPH_OWNER: &str = "user:owner";
+pub(crate) const GRAPH_OWNER: &str = "user:owner";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +130,7 @@ pub(crate) fn loopback_service_router() -> Router<Arc<LoopbackState>> {
             "/g/{graph_id}/operations/{operation_id}/invoke",
             post(loopback_invoke_graph_operation),
         )
+        .merge(crate::loopback_session_door::loopback_session_door_router())
         .route("/api/kg-ultra/intuition", post(loopback_kg_ultra_intuition))
         .route(
             "/api/kg-ultra/graph-intuition",
@@ -1135,6 +1136,73 @@ async fn proxy_service_path(
     }
 }
 
+/// A supervised service that is starting, restarting or not running answers
+/// 503 with this code and `Retry-After`: try again shortly.
+pub(crate) const SERVICE_NOT_READY_CODE: &str = "service_not_ready";
+/// No such service is installed here (503, not retryable by waiting).
+pub(crate) const SERVICE_NOT_INSTALLED_CODE: &str = "service_not_installed";
+/// The service is running and the request to it failed, or it answered with
+/// something gardend could not pass on (502).
+pub(crate) const SERVICE_TRANSPORT_FAILED_CODE: &str = "service_transport_failed";
+
+/// The answer for a service gardend could not reach: not installed, not
+/// runnable on this computer, or not ready (starting, restarting, exited).
+pub(crate) fn service_unreachable(state: &LoopbackState, service_id: &str) -> Response {
+    if let Some(reason) = state.services.unavailable_reason(service_id) {
+        return loopback_error_coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &reason,
+            Some(SERVICE_UNAVAILABLE_CODE),
+        );
+    }
+    if !state.services.configured(service_id, &state.app) {
+        return loopback_error_coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("the service {service_id} is not installed here"),
+            Some(SERVICE_NOT_INSTALLED_CODE),
+        );
+    }
+    service_not_ready(service_id)
+}
+
+pub(crate) fn service_not_ready(service_id: &str) -> Response {
+    let mut response = loopback_error_coded(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &format!(
+            "the service {service_id} is not ready yet (starting or restarting); try again shortly"
+        ),
+        Some(SERVICE_NOT_READY_CODE),
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("2"),
+    );
+    response
+}
+
+/// A request to a service that failed in transport: when the service could
+/// not be connected to, or the supervisor no longer has it running, it is
+/// not ready (503, retryable); otherwise 502. The message never names the
+/// service's internal address.
+pub(crate) fn service_transport_failure(
+    state: &LoopbackState,
+    service_id: &str,
+    error: reqwest::Error,
+) -> Response {
+    let running = state.services.status(service_id, &state.app).state == LocalServiceState::Running;
+    if error.is_connect() || !running {
+        return service_not_ready(service_id);
+    }
+    loopback_error_coded(
+        StatusCode::BAD_GATEWAY,
+        &format!(
+            "the service {service_id} did not answer: {}",
+            error.without_url()
+        ),
+        Some(SERVICE_TRANSPORT_FAILED_CODE),
+    )
+}
+
 /// The caller's role on a graph, from its grant, as Choreograph reads it
 /// (`x-sophia-graph-role`): an admin (the master key, `session-all`, a listed
 /// Access admin) is the owner; anyone who may write documents (a member) an
@@ -1270,7 +1338,17 @@ fn member_door(
             !run.is_empty()
         }
         (&Method::POST, ["api", "invocations"]) => true,
-        (_, ["api", "agent-sessions", session, ..]) => !session.is_empty(),
+        // A session's own routes, the ones the hosted gateway opens under a
+        // graph (and the chat panel uses): never its schedules, headed close,
+        // session cancel, the thread lookup or anything deeper.
+        (_, ["api", "agent-sessions", session]) => is_member_session_id(session),
+        (
+            _,
+            ["api", "agent-sessions", session, "events" | "document-ops" | "driver" | "steer" | "commands"],
+        ) => is_member_session_id(session),
+        (_, ["api", "agent-sessions", session, "commands", command, "cancel"]) => {
+            is_member_session_id(session) && !command.is_empty()
+        }
         (_, ["api", "chat-seeds", ..]) => true,
         _ => false,
     };
@@ -1279,6 +1357,12 @@ fn member_door(
     } else {
         Err(REFUSED)
     }
+}
+
+/// A session id a member may address through the proxy: not empty, and not
+/// the thread lookup's own path segment.
+fn is_member_session_id(session: &str) -> bool {
+    !session.is_empty() && session != "thread"
 }
 
 /// Bind a canonical invocation as the gateway does
@@ -1448,7 +1532,7 @@ fn should_forward_header(name: &HeaderName) -> bool {
     )
 }
 
-fn local_service_client() -> Result<reqwest::Client, String> {
+pub(crate) fn local_service_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1458,7 +1542,7 @@ fn local_service_client() -> Result<reqwest::Client, String> {
 /// The service's answer, streamed through as it arrives (server-sent events
 /// included): nothing is buffered, and a client that goes away closes the
 /// upstream request.
-fn upstream_response(upstream: reqwest::Response) -> Response {
+pub(crate) fn upstream_response(upstream: reqwest::Response) -> Response {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
@@ -1723,6 +1807,13 @@ mod tests {
             (Method::GET, "/api/agent-sessions/ags-1/events"),
             (Method::POST, "/api/agent-sessions/ags-1/driver"),
             (Method::POST, "/api/agent-sessions/ags-1/commands"),
+            (Method::GET, "/api/agent-sessions/ags-1/commands"),
+            (
+                Method::POST,
+                "/api/agent-sessions/ags-1/commands/c-1/cancel",
+            ),
+            (Method::POST, "/api/agent-sessions/ags-1/steer"),
+            (Method::GET, "/api/agent-sessions/ags-1/document-ops"),
             (Method::POST, "/api/chat-seeds"),
         ] {
             assert!(door(method.clone(), path).is_ok(), "{method} {path}");
@@ -1734,6 +1825,16 @@ mod tests {
             (Method::POST, "/api/sandboxes"),
             (Method::GET, "/api/billing/balance"),
             (Method::GET, "/api/agent-sessions/"),
+            (Method::POST, "/api/agent-sessions"),
+            (Method::GET, "/api/agent-sessions/thread"),
+            (Method::POST, "/api/agent-sessions/ags-1/schedules"),
+            (Method::DELETE, "/api/agent-sessions/ags-1/schedules/s-1"),
+            (Method::POST, "/api/agent-sessions/ags-1/headed-close"),
+            (Method::POST, "/api/agent-sessions/ags-1/cancel"),
+            (
+                Method::POST,
+                "/api/agent-sessions/ags-1/commands/c-1/cancel/x",
+            ),
             (Method::DELETE, "/api/workflows"),
         ] {
             assert!(door(method.clone(), path).is_err(), "{method} {path}");
@@ -2580,6 +2681,150 @@ mod proxy_tests {
                 assert_eq!(echoed["userId"], "owner");
                 let (status, _) = get("/services/nothing-here/x", bearer(MASTER)).await;
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            });
+            state.services.shutdown();
+        });
+    }
+
+    /// The session door: the owner and a `grapevine-sessions` token reach
+    /// Compute's session routes as the owner, on the route's graph, with the
+    /// proof of the owner Compute was given; a caller's own identity headers
+    /// never pass. A member, read-only, plain `grapevine` or `compute` token
+    /// never causes the proof to be sent: refused on the door, and without it
+    /// through the generic proxy.
+    #[test]
+    fn only_the_owner_and_sessions_drive_carry_the_owners_proof() {
+        with_profile("session-door", |root| {
+            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let state = state(
+                app,
+                root,
+                SelfHost::from_settings(SelfHostSettings::default()).unwrap(),
+                CellGraphBoundary::for_test(None),
+            );
+            for graph in ["sg", "other"] {
+                crate::graph_service::create_graph_service(
+                    &state.app,
+                    crate::graph_service::CreateGraphInput {
+                        graph_id: Some(graph.into()),
+                        title: graph.into(),
+                        description: None,
+                        operation_id: None,
+                    },
+                )
+                .unwrap();
+            }
+            start_child(&state, root, &[]);
+            let issue = |grant: &str, graphs: Option<Vec<String>>| {
+                crate::loopback_client_token_service::create_limited_client_token_in(
+                    &root.join("profile"),
+                    CreateLoopbackClientTokenInput {
+                        label: Some(format!("{grant} test")),
+                        grant_profile_id: Some(grant.into()),
+                        scopes: None,
+                        expires_in_days: None,
+                    },
+                    crate::loopback_client_token_service::TokenLimits {
+                        graphs,
+                        expires_in_seconds: None,
+                    },
+                    "test",
+                )
+                .unwrap()
+                .token
+            };
+            let sg = Some(vec!["sg".to_string()]);
+            let sessions = issue("grapevine-sessions", sg.clone());
+            let refused = [
+                ("member", issue("member", None)),
+                ("read-only", issue("read-only", None)),
+                ("grapevine", issue("grapevine", sg.clone())),
+                ("compute", issue("compute", sg.clone())),
+            ];
+            crate::app_runtime::async_runtime::block_on(async {
+                let send = |token: String, method: &'static str, path: &'static str| {
+                    let state = state.clone();
+                    async move {
+                        let mut headers = forged();
+                        headers.push(bearer(&token));
+                        headers.push(("content-type", "application/json".into()));
+                        let body = if method == "POST" {
+                            Body::from(r#"{"threadKey":"t","text":"hi"}"#)
+                        } else {
+                            Body::empty()
+                        };
+                        json_of(call(&state, method, path, &headers, body).await).await
+                    }
+                };
+                for token in [MASTER.to_string(), sessions.clone()] {
+                    for (method, path, upstream) in [
+                        ("POST", "/g/sg/agent-sessions", "/api/agent-sessions"),
+                        (
+                            "GET",
+                            "/g/sg/agent-sessions/thread",
+                            "/api/agent-sessions/thread",
+                        ),
+                        (
+                            "GET",
+                            "/g/sg/agent-sessions/ags_1",
+                            "/api/agent-sessions/ags_1",
+                        ),
+                        (
+                            "POST",
+                            "/g/sg/agent-sessions/ags_1/commands",
+                            "/api/agent-sessions/ags_1/commands",
+                        ),
+                    ] {
+                        let (status, echoed) = send(token.clone(), method, path).await;
+                        assert_eq!(status, StatusCode::OK, "{path}: {echoed}");
+                        assert_eq!(echoed["path"], upstream, "{echoed}");
+                        assert_eq!(echoed["humanDelegationOk"], true, "{echoed}");
+                        assert_eq!(echoed["userId"], "owner");
+                        assert_eq!(echoed["graphId"], "sg");
+                        assert_eq!(echoed["graphOwner"], "user:owner");
+                        assert_eq!(echoed["graphRole"], "owner");
+                        assert!(echoed["delegatedToken"].is_null(), "{echoed}");
+                        assert!(echoed["cookie"].is_null(), "{echoed}");
+                        assert!(echoed["authorization"].is_null(), "{echoed}");
+                    }
+                }
+                // The sessions token reaches its graphs only.
+                let (status, _) =
+                    send(sessions.clone(), "GET", "/g/other/agent-sessions/thread").await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                for (grant, token) in &refused {
+                    for (method, path) in [
+                        ("POST", "/g/sg/agent-sessions"),
+                        ("GET", "/g/sg/agent-sessions/ags_1/events"),
+                        ("POST", "/g/sg/agent-sessions/ags_1/commands"),
+                    ] {
+                        let (status, echoed) = send(token.clone(), method, path).await;
+                        assert_eq!(status, StatusCode::FORBIDDEN, "{grant} {path}: {echoed}");
+                        assert!(echoed["humanDelegationOk"].is_null(), "{grant}: {echoed}");
+                    }
+                    // Through the generic proxy: refused, or without the proof.
+                    let (status, echoed) = send(
+                        token.clone(),
+                        "GET",
+                        "/services/choreograph/api/agent-sessions/ags_1/commands",
+                    )
+                    .await;
+                    if status == StatusCode::OK {
+                        assert_eq!(echoed["humanDelegationOk"], false, "{grant}: {echoed}");
+                        assert!(echoed["humanDelegation"].is_null(), "{grant}: {echoed}");
+                    } else {
+                        assert_eq!(status, StatusCode::FORBIDDEN, "{grant}: {echoed}");
+                    }
+                }
+                // Nor does the owner's own call through the generic proxy.
+                let (status, echoed) = send(
+                    MASTER.to_string(),
+                    "GET",
+                    "/services/choreograph/api/agent-sessions/ags_1/commands",
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(echoed["humanDelegation"].is_null(), "{echoed}");
             });
             state.services.shutdown();
         });

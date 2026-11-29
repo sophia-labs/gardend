@@ -25,6 +25,7 @@ pub(crate) const GRANT_PROFILES: &[&str] = &[
     "member",
     "rdf-admin",
     "grapevine",
+    "grapevine-sessions",
     "session-all",
 ];
 

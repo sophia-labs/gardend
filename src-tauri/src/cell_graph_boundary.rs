@@ -1780,6 +1780,7 @@ fn minimum_role_for_effect(effect: &EffectEntry) -> Option<CellRole> {
             | "semantic.models.write"
             | "operations.invoke"
             | "emporium.ingest.runs"
+            | "sessions.drive"
             | "services.manage"
             | "services.proxy"
             | "time-travel.restore"

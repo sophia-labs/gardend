@@ -172,7 +172,11 @@ fn require_requested(
             )
         })?;
     match requested {
-        Some(requested) if requested == grant.grant => Ok(()),
+        Some(requested)
+            if crate::loopback_token_grants::grant_answers_request(&requested, &grant.grant) =>
+        {
+            Ok(())
+        }
         Some(requested) => Err(refuse(
             "grant_not_requested",
             format!(

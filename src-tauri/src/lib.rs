@@ -241,6 +241,7 @@ mod loopback_semantic_routes;
 mod loopback_server;
 mod loopback_service_routes;
 mod loopback_service_settings;
+mod loopback_session_door;
 mod loopback_state;
 mod loopback_system_scopes;
 mod loopback_time_travel_routes;

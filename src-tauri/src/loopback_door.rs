@@ -100,7 +100,10 @@ fn graph_route_under_door(path: &str, rest: String) -> String {
         .strip_prefix("/operations/")
         .and_then(|tail| tail.strip_suffix("/invoke"))
         .is_some_and(|id| !id.is_empty() && !id.contains('/'));
-    if !is_invoke {
+    // The session door (`loopback_session_door`): `/agent-sessions...` under
+    // `/o/{owner}/g/{graph}` is the bare `/g/{graph}/agent-sessions...`.
+    let is_session = rest == "/agent-sessions" || rest.starts_with("/agent-sessions/");
+    if !is_invoke && !is_session {
         return rest;
     }
     // The graph segment as it arrived (still encoded), so the bare route
@@ -118,6 +121,8 @@ fn graph_route_under_door(path: &str, rest: String) -> String {
 /// policy class (a cell does not serve it): a local graph operation. Under
 /// the door, and for a token limited to some graphs, it reaches only the
 /// graph its path names; its handler checks its own scopes.
+use crate::loopback_session_door::is_session_route;
+
 const GRAPH_OPERATION_ROUTE: &str = "/g/{graph_id}/operations/{operation_id}/invoke";
 
 fn split_prefix(path: &str) -> Option<(String, String, String)> {
@@ -198,6 +203,11 @@ pub(crate) async fn door_prefix(
     }
     if let Some(graphs) = caller.graphs.as_deref() {
         if !caller.reaches_graph(&graph) {
+            // The session door names its own refusal, so a chat edge can tell
+            // it from Compute's (`loopback_session_door`).
+            if rest.contains("/agent-sessions") && rest.starts_with("/g/") {
+                return crate::loopback_session_door::sessions_grant_required(&graph);
+            }
             return beyond_token_graphs(graphs, &format!("it may not reach \"{graph}\""));
         }
     }
@@ -304,7 +314,7 @@ fn door_rest(
             )),
         };
     }
-    if matched == GRAPH_OPERATION_ROUTE {
+    if matched == GRAPH_OPERATION_ROUTE || is_session_route(matched) {
         let named =
             crate::cell_graph_boundary::path_parameter(matched, request.uri().path(), "{graph_id}");
         return match named {
@@ -312,7 +322,7 @@ fn door_rest(
             _ => Err(loopback_error(
                 StatusCode::FORBIDDEN,
                 &format!(
-                    "this address is bound to the graph \"{graph}\"; the operation names another graph"
+                    "this address is bound to the graph \"{graph}\"; the route names another graph"
                 ),
             )),
         };
@@ -369,12 +379,15 @@ fn token_graphs_rest(
     let named = crate::cell_graph_boundary::path_parameter(matched, path, "{graph_id}");
     if let Some(graph) = named {
         if !graphs.iter().any(|allowed| allowed == graph) {
+            if is_session_route(matched) {
+                return Err(crate::loopback_session_door::sessions_grant_required(graph));
+            }
             return Err(beyond_token_graphs(
                 graphs,
                 &format!("it may not reach \"{graph}\""),
             ));
         }
-        if matched == GRAPH_OPERATION_ROUTE {
+        if matched == GRAPH_OPERATION_ROUTE || is_session_route(matched) {
             return Ok(());
         }
     }
