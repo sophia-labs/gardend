@@ -56,7 +56,7 @@ pub(crate) fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "service_enable",
-            "description": "Owner only. What `gardend service enable <id> [--grant <g> --graph <id>...]` does: records the owner's consent to the grant the service's manifest requests (with grant and graphs) or withdraws an earlier one (without), turns the service on at boot, clears a needs-the-owner mark, and starts it now (restarting it first when its consent changed). A grant the manifest does not request is refused.",
+            "description": "Owner only. What `gardend service enable <id> [--grant <g> --graph <id>...]` does: records the owner's consent to the grant the service's manifest requests (with grant and graphs; without them an earlier consent stands: service_grant_withdraw withdraws it), turns the service on at boot, clears a needs-the-owner mark, and starts it now (restarting it first when its consent changed). A grant the manifest does not request is refused.",
             "inputSchema": { "type": "object", "properties": {
                 "serviceId": id, "grant": { "type": "string" },
                 "graphs": { "type": "array", "items": { "type": "string" } } },
@@ -256,8 +256,13 @@ pub(crate) fn call(
             if let Some(grant) = &grant {
                 require_requested(state, &id, grant)?;
             }
-            let write =
-                chat::write_enabled(&profile, &id, true, grant.as_ref()).map_err(classify)?;
+            // Without a grant, enabling leaves the consent as it stands;
+            // service_grant_withdraw (or service_disable) withdraws it.
+            let consent = match &grant {
+                Some(grant) => chat::Consent::Give(grant),
+                None => chat::Consent::Keep,
+            };
+            let write = chat::write_enabled(&profile, &id, true, consent).map_err(classify)?;
             if write.grant_changed && is_running(state, &id) {
                 let _ = state.services.stop(&id, &state.app);
             }
@@ -274,7 +279,8 @@ pub(crate) fn call(
         }
         "service_disable" => {
             let id = service_id(arguments, true)?.unwrap_or_default();
-            let write = chat::write_enabled(&profile, &id, false, None).map_err(classify)?;
+            let write = chat::write_enabled(&profile, &id, false, chat::Consent::Withdraw)
+                .map_err(classify)?;
             let _ = state.services.stop(&id, &state.app);
             Ok(json!({
                 "serviceId": id,

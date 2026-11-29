@@ -212,7 +212,7 @@ pub(crate) fn write_service_grant(
         Some(grant) => {
             if !crate::loopback_token_grants::grant_requires_graph_list(&grant.grant) {
                 return Err(format!(
-                    "a service may be given only a graph-limited grant (grapevine), not {:?}",
+                    "a service may be given only a graph-limited grant (grapevine, grapevine-sessions, compute), not {:?}",
                     grant.grant
                 ));
             }
@@ -248,6 +248,30 @@ pub(crate) fn requestable_grant(
         (service_id == CHOREOGRAPH_SERVICE_ID)
             .then(|| crate::loopback_token_grants::COMPUTE_GRANT_PROFILE.to_string())
     })
+}
+
+/// The grant a service's manifest requests, read from disk the way a serving
+/// gardend finds it (`GARDEN_<ID>_MANIFEST`, `GARDEN_SERVICES_DIR`, the
+/// `services/` folder beside this binary), through [`requestable_grant`]:
+/// what the CLI checks a consent against. An error when no such service is
+/// installed.
+pub(crate) fn requested_grant_on_disk(service_id: &str) -> Result<Option<String>, String> {
+    let resource_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| crate::app_runtime::binary_resource_dir(&exe));
+    let dirs = services_dirs_from(
+        std::env::var(SERVICES_DIR_ENV).ok().as_deref(),
+        resource_dir.as_deref(),
+    );
+    let manifest = resolve_service_manifest(service_id, &dirs).map_err(|_| {
+        format!(
+            "no service {service_id} is installed here: its manifest says what grant it requests"
+        )
+    })?;
+    Ok(requestable_grant(
+        service_id,
+        manifest.requests_grant.as_deref(),
+    ))
 }
 
 /// The ingest lane's settings for a service holding the `compute` grant:

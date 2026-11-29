@@ -85,6 +85,9 @@ pub enum Command {
         /// `--grant <g> --graph <id>...`: the owner's consent to the named
         /// narrow grant a service's manifest requests (enable only).
         grant: Option<crate::local_service_host::ServiceGrant>,
+        /// `--no-grant` (enable only): withdraw an earlier consent. Without
+        /// it and without `--grant`, enable leaves the consent as it stands.
+        withdraw: bool,
         profile_dir: Option<String>,
     },
     /// W6: the visitors' folder of a public Sophia.
@@ -288,7 +291,7 @@ gardend service status <id> [--profile <dir>]
 gardend service env set <NAME> [--service <id>] [--profile <dir>]
 gardend service env unset <NAME> [--service <id>] [--profile <dir>]
 gardend service env list [--service <id>] [--profile <dir>]
-gardend service enable <id> [--grant <grant> --graph <id>...] [--profile <dir>]
+gardend service enable <id> [--grant <grant> --graph <id>... | --no-grant] [--profile <dir>]
 gardend service disable <id> [--profile <dir>]
 
 install writes and starts a user service running
@@ -335,8 +338,10 @@ you consent here; the manifest alone never gives it:
 
   gardend service enable grapevine --grant grapevine --graph notes
 
-enable without --grant, and disable, withdraw that consent
-(<profile>/services/<id>.grant.json).
+The consent stays until you withdraw it (<profile>/services/<id>.grant.json):
+enable without --grant leaves it as it stands; `enable <id> --no-grant` and
+disable withdraw it. A grant the service's manifest does not request is
+refused.
 
 status <id>: what the supervisor says of one service. A service that needs
 the owner exits with code 78 after writing one line `needs-owner: <reason>`
@@ -823,9 +828,15 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
             let parsed = split(
                 rest,
                 &["--profile", "--profile-dir", "--grant"],
-                &[],
+                &["--no-grant"],
                 SERVICE_HELP,
             )?;
+            let withdraw = parsed.switches.contains("--no-grant");
+            if withdraw && (action == "disable" || parsed.value("--grant").is_some()) {
+                return Err(format!(
+                    "--no-grant goes with enable alone (disable withdraws a grant already)\n\n{SERVICE_HELP}"
+                ));
+            }
             if parsed.help {
                 return help;
             }
@@ -849,7 +860,7 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
                 Some(grant) => {
                     if !crate::loopback_token_grants::grant_requires_graph_list(&grant) {
                         return Err(format!(
-                            "a service may be given only a graph-limited grant (grapevine), not {grant:?}\n\n{SERVICE_HELP}"
+                            "a service may be given only a graph-limited grant (grapevine, grapevine-sessions, compute), not {grant:?}\n\n{SERVICE_HELP}"
                         ));
                     }
                     if graphs.is_empty() {
@@ -866,6 +877,7 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
                 service: service.clone(),
                 enabled: action == "enable",
                 grant,
+                withdraw,
                 profile_dir: profile_dir_flag(&parsed, SERVICE_HELP)?,
             }))
         }
@@ -1192,9 +1204,17 @@ pub fn run(command: Command) -> i32 {
             service,
             enabled,
             grant,
+            withdraw,
             profile_dir,
         } => resolve_profile_dir(profile_dir.as_deref(), os, env)
-            .and_then(|dir| chat::set_enabled(&dir, &service, enabled, grant.as_ref()))
+            .and_then(|dir| {
+                let consent = match (&grant, enabled, withdraw) {
+                    (Some(grant), _, _) => chat::Consent::Give(grant),
+                    (None, false, _) | (None, true, true) => chat::Consent::Withdraw,
+                    (None, true, false) => chat::Consent::Keep,
+                };
+                chat::set_enabled(&dir, &service, enabled, consent)
+            })
             .map(|text| (text, 0)),
         Command::Visitors {
             action,
@@ -1608,6 +1628,7 @@ mod tests {
                 service: "choreograph".to_string(),
                 enabled: true,
                 grant: None,
+                withdraw: false,
                 profile_dir: None,
             })
         );
@@ -1617,6 +1638,7 @@ mod tests {
                 service: "vehicle".to_string(),
                 enabled: false,
                 grant: None,
+                withdraw: false,
                 profile_dir: Some("/p".to_string()),
             })
         );
@@ -1638,6 +1660,7 @@ mod tests {
                     grant: "grapevine".to_string(),
                     graphs: vec!["a".to_string(), "b".to_string()],
                 }),
+                withdraw: false,
                 profile_dir: None,
             })
         );
@@ -1658,6 +1681,28 @@ mod tests {
         ]))
         .is_err());
         assert!(parse(&argv(&["service", "enable"])).is_err());
+        assert_eq!(
+            parse(&argv(&["service", "enable", "grapevine", "--no-grant"])).unwrap(),
+            Some(Command::ServiceEnable {
+                service: "grapevine".to_string(),
+                enabled: true,
+                grant: None,
+                withdraw: true,
+                profile_dir: None,
+            })
+        );
+        assert!(parse(&argv(&["service", "disable", "grapevine", "--no-grant"])).is_err());
+        assert!(parse(&argv(&[
+            "service",
+            "enable",
+            "g",
+            "--no-grant",
+            "--grant",
+            "grapevine",
+            "--graph",
+            "a"
+        ]))
+        .is_err());
         assert!(parse(&argv(&["service", "enable", "a", "b"])).is_err());
         assert!(help_text(Some("service")).contains("gardend service enable choreograph"));
         assert!(help_text(None).contains("gardend service enable | disable <id>"));

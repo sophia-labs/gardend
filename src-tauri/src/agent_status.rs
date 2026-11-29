@@ -169,7 +169,10 @@ fn graph_id(args: &Value) -> AppResult<String> {
     }
     crate::mcp_utils::mcp_required_graph_id(args).map_err(AppError::validation)
 }
-fn agents(store: &Store) -> AppResult<BTreeMap<String, Value>> {
+/// The agents of this graph as the agent_status tool lists them and `status`
+/// checks a report against: every agt:Agent outside the run-testimony
+/// projections.
+pub(crate) fn agents(store: &Store) -> AppResult<BTreeMap<String, Value>> {
     let mut agents = BTreeMap::new();
     let agent = NamedNode::new_unchecked(AGENT);
     for (index, quad) in store
@@ -179,6 +182,14 @@ fn agents(store: &Store) -> AppResult<BTreeMap<String, Value>> {
             Some(agent.as_ref().into()),
             None,
         )
+        // What a service filed about its runs is testimony, never an agent of
+        // this graph (`rdf_authority::RUN_TESTIMONY_PROJECTIONS`).
+        .filter(|quad| {
+            !quad.as_ref().is_ok_and(|quad| {
+                matches!(&quad.graph_name, oxigraph::model::GraphName::NamedNode(graph)
+                    if crate::rdf_authority::is_run_testimony_graph(graph.as_str()))
+            })
+        })
         .enumerate()
     {
         if index >= MAX_AGENTS {

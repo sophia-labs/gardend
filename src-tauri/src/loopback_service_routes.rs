@@ -583,16 +583,6 @@ async fn invoke_operation_upstream(
     caller: &LoopbackCaller,
     graph_id: &str,
 ) -> Response {
-    let target = match state.services.target(CHOREOGRAPH_SERVICE_ID) {
-        Ok(target) => target,
-        Err(error) => {
-            return operation_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "service_unavailable",
-                &error,
-            )
-        }
-    };
     let client = match local_service_client() {
         Ok(client) => client,
         Err(error) => {
@@ -603,28 +593,53 @@ async fn invoke_operation_upstream(
             )
         }
     };
-    let url = build_upstream_url(&target.base_url, "/api/invocations", None);
-    let mut request = client
-        .post(url)
-        .header("Accept", "application/json")
-        .header("X-Internal-Service", target.internal_secret)
-        .header("X-User-ID", caller.principal.user_id())
-        .header(CALLER_ROLE_HEADER, operation_role(caller))
-        .header(GRAPH_ID_HEADER, graph_id)
-        .header(GRAPH_OWNER_HEADER, GRAPH_OWNER)
-        .header(GRAPH_ROLE_HEADER, operation_role(caller))
-        .json(envelope);
-    if let Some(prefer) = headers.get("prefer") {
-        request = request.header("prefer", prefer);
-    }
-    let upstream = match request.send().await {
-        Ok(upstream) => upstream,
-        Err(error) => {
-            return operation_error(
-                StatusCode::BAD_GATEWAY,
-                "invocation_transport_failed",
-                &error.to_string(),
-            )
+    let running = || {
+        state
+            .services
+            .status(CHOREOGRAPH_SERVICE_ID, &state.app)
+            .state
+            == LocalServiceState::Running
+    };
+    // A refused connection never delivered the invocation, so it is sent
+    // once more, a second later, when the supervisor still has Compute
+    // running (it may have just restarted on a new port). Any other failure
+    // is not retried here.
+    let mut retried = false;
+    let upstream = loop {
+        let target = match state.services.target(CHOREOGRAPH_SERVICE_ID) {
+            Ok(target) => target,
+            Err(_) => return operation_unreachable(state, CHOREOGRAPH_SERVICE_ID),
+        };
+        let url = build_upstream_url(&target.base_url, "/api/invocations", None);
+        let mut request = client
+            .post(url)
+            .header("Accept", "application/json")
+            .header("X-Internal-Service", target.internal_secret)
+            .header("X-User-ID", caller.principal.user_id())
+            .header(CALLER_ROLE_HEADER, operation_role(caller))
+            .header(GRAPH_ID_HEADER, graph_id)
+            .header(GRAPH_OWNER_HEADER, GRAPH_OWNER)
+            .header(GRAPH_ROLE_HEADER, operation_role(caller))
+            .json(envelope);
+        if let Some(prefer) = headers.get("prefer") {
+            request = request.header("prefer", prefer);
+        }
+        match request.send().await {
+            Ok(upstream) => break upstream,
+            Err(error) if error.is_connect() && !retried && running() => {
+                retried = true;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error) if error.is_connect() || !running() => {
+                return operation_not_ready(CHOREOGRAPH_SERVICE_ID)
+            }
+            Err(error) => {
+                return operation_error(
+                    StatusCode::BAD_GATEWAY,
+                    "invocation_transport_failed",
+                    &format!("Sophia Compute did not answer: {}", error.without_url()),
+                )
+            }
         }
     };
     let status =
@@ -635,7 +650,7 @@ async fn invoke_operation_upstream(
             return operation_error(
                 StatusCode::BAD_GATEWAY,
                 "invocation_transport_failed",
-                &format!("read Choreograph response: {error}"),
+                &format!("read Choreograph response: {}", error.without_url()),
             )
         }
     };
@@ -808,6 +823,42 @@ fn failure_cause(response: &Value) -> Option<Value> {
         }
     }
     (!cause.is_empty()).then_some(Value::Object(cause))
+}
+
+/// The invoke route's answer for a Compute gardend could not reach, in its
+/// own error shape (`{"error": {"code", "message"}}`): not installed, not
+/// runnable here, or not ready (503 with `Retry-After`).
+fn operation_unreachable(state: &LoopbackState, service_id: &str) -> Response {
+    if let Some(reason) = state.services.unavailable_reason(service_id) {
+        return operation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVICE_UNAVAILABLE_CODE,
+            &reason,
+        );
+    }
+    if !state.services.configured(service_id, &state.app) {
+        return operation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVICE_NOT_INSTALLED_CODE,
+            &format!("the service {service_id} is not installed here"),
+        );
+    }
+    operation_not_ready(service_id)
+}
+
+fn operation_not_ready(service_id: &str) -> Response {
+    let mut response = operation_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        SERVICE_NOT_READY_CODE,
+        &format!(
+            "the service {service_id} is not ready yet (starting or restarting); try again shortly"
+        ),
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("2"),
+    );
+    response
 }
 
 fn operation_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -1019,21 +1070,11 @@ async fn proxy_service_path(
         }
     };
     let upstream_path = upstream_path.as_str();
-    let target = match state.services.target(service_id) {
-        Ok(target) => target,
-        Err(error) => {
-            return match state.services.unavailable_reason(service_id) {
-                // The computer lacks what the service needs (Node.js): say so,
-                // in the words /self-host.json uses, with a code a client can
-                // tell from "not running yet".
-                Some(reason) => loopback_error_coded(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &reason,
-                    Some(SERVICE_UNAVAILABLE_CODE),
-                ),
-                None => loopback_error(StatusCode::SERVICE_UNAVAILABLE, &error),
-            };
-        }
+    // The computer lacks what the service needs (Node.js), it is not
+    // installed, or it is not ready yet: each with a code a client can tell
+    // apart (`service_unreachable`).
+    let Ok(target) = state.services.target(service_id) else {
+        return service_unreachable(&state, service_id);
     };
     let url = build_upstream_url(&target.base_url, upstream_path, query);
     let client = match local_service_client() {
@@ -1129,10 +1170,7 @@ async fn proxy_service_path(
     }
     match request.body(body).send().await {
         Ok(response) => upstream_response(response),
-        Err(error) => loopback_error(
-            StatusCode::BAD_GATEWAY,
-            &format!("local service proxy failed: {error}"),
-        ),
+        Err(error) => service_transport_failure(&state, service_id, error),
     }
 }
 

@@ -244,6 +244,18 @@ pub(crate) fn clear_key(profile_dir: &Path) -> Result<String, String> {
 /// when it boots, for this profile (`<profile>/services/<id>.autostart`, over
 /// the service's `autostart`). When a gardend serves the profile, the service
 /// starts or stops now, through its API.
+/// What `enable|disable` does to the owner's consent: enable leaves it as it
+/// stands unless told otherwise; disable withdraws it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Consent<'a> {
+    /// Leave the recorded consent (or its absence) as it is.
+    Keep,
+    /// Record the owner's consent to this grant on these graphs.
+    Give(&'a crate::local_service_host::ServiceGrant),
+    /// Withdraw an earlier consent.
+    Withdraw,
+}
+
 /// What `enable|disable` wrote.
 pub(crate) struct EnabledWrite {
     pub(crate) autostart_path: PathBuf,
@@ -253,7 +265,7 @@ pub(crate) struct EnabledWrite {
 }
 
 /// `enable|disable`'s writes, shared by the CLI and the control plane: the
-/// consent first (recorded with `grant`, else withdrawn), so a service
+/// consent first (recorded, withdrawn, or left as it stands), so a service
 /// started after already holds what the owner gave it and no more; then the
 /// profile's autostart choice; and an enable clears a service's
 /// needs-the-owner mark.
@@ -261,7 +273,7 @@ pub(crate) fn write_enabled(
     profile_dir: &Path,
     service_id: &str,
     enabled: bool,
-    grant: Option<&crate::local_service_host::ServiceGrant>,
+    consent: Consent<'_>,
 ) -> Result<EnabledWrite, String> {
     if !is_service_id(service_id) {
         return Err(format!(
@@ -269,7 +281,16 @@ pub(crate) fn write_enabled(
         ));
     }
     require_profile(profile_dir)?;
-    let granted = crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?;
+    let grant_changed = match consent {
+        Consent::Keep => false,
+        Consent::Give(grant) => {
+            crate::local_service_host::write_service_grant(profile_dir, service_id, Some(grant))?;
+            true
+        }
+        Consent::Withdraw => {
+            crate::local_service_host::write_service_grant(profile_dir, service_id, None)?.is_some()
+        }
+    };
     let autostart_path = write_service_autostart(profile_dir, service_id, enabled)?;
     if enabled {
         // Enabling is the owner's answer to a service that stopped for them.
@@ -277,7 +298,7 @@ pub(crate) fn write_enabled(
     }
     Ok(EnabledWrite {
         autostart_path,
-        grant_changed: grant.is_some() || granted.is_some(),
+        grant_changed,
     })
 }
 
@@ -297,42 +318,85 @@ pub(crate) fn write_consent(
     Ok(crate::local_service_host::write_service_grant(profile_dir, service_id, grant)?.is_some())
 }
 
+/// Why the owner may not give `grant` to a service whose manifest requests
+/// `requested` (the same rule and words as the control plane's
+/// `grant_not_requested`), or `None` when it may.
+fn grant_refusal(
+    service_id: &str,
+    requested: Option<&str>,
+    grant: &crate::local_service_host::ServiceGrant,
+) -> Option<String> {
+    match requested {
+        Some(requested)
+            if crate::loopback_token_grants::grant_answers_request(requested, &grant.grant) =>
+        {
+            None
+        }
+        Some(requested) => Some(format!(
+            "{service_id}'s manifest requests the {requested} grant, not {} (grant_not_requested)",
+            grant.grant
+        )),
+        None => Some(format!(
+            "{service_id}'s manifest requests no grant (grant_not_requested)"
+        )),
+    }
+}
+
 pub(crate) fn set_enabled(
     profile_dir: &Path,
     service_id: &str,
     enabled: bool,
-    grant: Option<&crate::local_service_host::ServiceGrant>,
+    consent: Consent<'_>,
 ) -> Result<String, String> {
     if !is_service_id(service_id) {
         return Err(format!(
             "{service_id:?} is not a service id (lowercase letters, digits and dashes)"
         ));
     }
+    // A grant is given only to a service whose manifest requests it (the
+    // supervisor would ignore any other, so the owner is never told it
+    // worked when it did not).
+    if let Consent::Give(grant) = consent {
+        let requested = crate::local_service_host::requested_grant_on_disk(service_id)?;
+        if let Some(refusal) = grant_refusal(service_id, requested.as_deref(), grant) {
+            return Err(refusal);
+        }
+    }
     let EnabledWrite {
         autostart_path: path,
         grant_changed,
-    } = write_enabled(profile_dir, service_id, enabled, grant)?;
-    let granted = grant_changed.then_some(());
+    } = write_enabled(profile_dir, service_id, enabled, consent)?;
     let mut out = format!(
         "{service_id} is {} for this profile: gardend {} it when it starts ({}).\n",
         if enabled { "enabled" } else { "disabled" },
         if enabled { "starts" } else { "does not start" },
         path.display()
     );
-    match (grant, granted.as_ref()) {
-        (Some(grant), _) => out.push_str(&format!(
-            "Its own token holds the {} grant, limited to {}, if its service.json requests that grant; otherwise the member grant.\n",
+    match consent {
+        Consent::Give(grant) => out.push_str(&format!(
+            "Its own token holds the {} grant, limited to {}.\n",
             grant.grant,
             grant.graphs.join(", ")
         )),
-        (None, Some(_)) => out.push_str(
-            "Its earlier grant is withdrawn: its own token holds the member grant.\n",
-        ),
-        (None, None) => {}
+        Consent::Withdraw if grant_changed => {
+            out.push_str("Its earlier grant is withdrawn: its own token holds the member grant.\n")
+        }
+        Consent::Withdraw => {}
+        Consent::Keep => {
+            if let Ok(Some(kept)) =
+                crate::local_service_host::read_service_grant(profile_dir, service_id)
+            {
+                out.push_str(&format!(
+                    "Its grant stands: {} on {} (`gardend service enable {service_id} --no-grant` withdraws it).\n",
+                    kept.grant,
+                    kept.graphs.join(", ")
+                ));
+            }
+        }
     }
     // A running service holds the token it started with: when its consent
     // changed, it restarts so the token it holds is what the owner said.
-    if enabled && (grant.is_some() || granted.is_some()) {
+    if enabled && grant_changed {
         if let Some(stopped) = stop_if_serving(profile_dir, service_id) {
             out.push_str(&stopped);
         }
@@ -684,13 +748,99 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_is_given_only_to_a_service_whose_manifest_requests_it() {
+        let grant = |name: &str| crate::local_service_host::ServiceGrant {
+            grant: name.to_string(),
+            graphs: vec!["g".to_string()],
+        };
+        let requested = |id: &str, manifest: Option<&str>| {
+            crate::local_service_host::requestable_grant(id, manifest)
+        };
+        // A service that is not choreograph, whose manifest requests nothing.
+        let said = grant_refusal(
+            "probe",
+            requested("probe", None).as_deref(),
+            &grant("compute"),
+        )
+        .expect("refused");
+        assert!(
+            said.contains("requests no grant (grant_not_requested)"),
+            "{said}"
+        );
+        let said = grant_refusal(
+            "probe",
+            requested("probe", Some("grapevine")).as_deref(),
+            &grant("compute"),
+        )
+        .expect("refused");
+        assert!(
+            said.contains("requests the grapevine grant, not compute"),
+            "{said}"
+        );
+        for (id, manifest, given) in [
+            ("choreograph", None, "compute"),
+            ("probe", Some("grapevine"), "grapevine"),
+            ("probe", Some("grapevine"), "grapevine-sessions"),
+        ] {
+            assert_eq!(
+                grant_refusal(id, requested(id, manifest).as_deref(), &grant(given)),
+                None,
+                "{id} {given}"
+            );
+        }
+        assert!(grant_refusal(
+            "probe",
+            requested("probe", Some("grapevine-sessions")).as_deref(),
+            &grant("grapevine")
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn enable_keeps_a_consent_and_only_a_withdrawal_removes_it() {
+        let profile = tempdir("service-consent").join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let given = crate::local_service_host::ServiceGrant {
+            grant: "grapevine".to_string(),
+            graphs: vec!["g".to_string()],
+        };
+        let held = || crate::local_service_host::read_service_grant(&profile, "grapevine").unwrap();
+        assert!(
+            write_enabled(&profile, "grapevine", true, Consent::Give(&given))
+                .unwrap()
+                .grant_changed
+        );
+        assert_eq!(held(), Some(given.clone()));
+        let again = write_enabled(&profile, "grapevine", true, Consent::Keep).unwrap();
+        assert!(!again.grant_changed);
+        assert_eq!(
+            held(),
+            Some(given.clone()),
+            "enable without a grant keeps it"
+        );
+        assert!(
+            write_enabled(&profile, "grapevine", true, Consent::Withdraw)
+                .unwrap()
+                .grant_changed
+        );
+        assert_eq!(held(), None);
+        write_enabled(&profile, "grapevine", true, Consent::Give(&given)).unwrap();
+        assert!(
+            write_enabled(&profile, "grapevine", false, Consent::Withdraw)
+                .unwrap()
+                .grant_changed
+        );
+        assert_eq!(held(), None, "disable withdraws it");
+    }
+
+    #[test]
     fn enable_and_disable_record_the_profile_choice_owner_only() {
         let profile = tempdir("service-enable").join("profile");
-        assert!(set_enabled(&profile, "choreograph", true, None)
+        assert!(set_enabled(&profile, "choreograph", true, Consent::Keep)
             .unwrap_err()
             .contains("no profile"));
         std::fs::create_dir_all(&profile).unwrap();
-        let said = set_enabled(&profile, "choreograph", true, None).unwrap();
+        let said = set_enabled(&profile, "choreograph", true, Consent::Keep).unwrap();
         assert!(said.contains("choreograph is enabled"), "{said}");
         assert!(said.contains("when `gardend serve` starts"), "{said}");
         let path = crate::local_service_host::service_autostart_file(&profile, "choreograph");
@@ -701,13 +851,13 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(set_enabled(&profile, "vehicle", false, None)
+        assert!(set_enabled(&profile, "vehicle", false, Consent::Withdraw)
             .unwrap()
             .contains("vehicle is disabled"));
         assert_eq!(
             crate::local_service_host::read_service_autostart(&profile, "vehicle").unwrap(),
             Some(false)
         );
-        assert!(set_enabled(&profile, "Not/An-Id", true, None).is_err());
+        assert!(set_enabled(&profile, "Not/An-Id", true, Consent::Keep).is_err());
     }
 }

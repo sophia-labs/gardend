@@ -641,6 +641,22 @@ fn run_testimony_projections_are_never_read_as_agents_or_modes() {
                 subject_fields(&baseline, &agent_iri(AGENT)).unwrap(),
                 "{sink}"
             );
+            // The agent_status tool lists (and `status` accepts a report for)
+            // the same agents: never one filed in a run-testimony projection.
+            let listed = crate::agent_status::agents(store).unwrap();
+            assert!(
+                !listed.contains_key(ghost),
+                "{sink}: agent_status lists a planted agent"
+            );
+            assert_eq!(
+                listed.keys().collect::<Vec<_>>(),
+                crate::agent_status::agents(&baseline)
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                "{sink}"
+            );
+            assert!(listed.contains_key(AGENT), "{sink}: {listed:?}");
         }
     }
 }
