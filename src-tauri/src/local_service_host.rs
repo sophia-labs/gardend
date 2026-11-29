@@ -2749,12 +2749,14 @@ mod tests {
             "mcp.tools.read",
             "graphs.read",
             "rdf.query",
-            "rdf.update",
+            "rdf.update.grapevine",
             "operations.invoke",
         ] {
             assert!(scopes.iter().any(|held| held == scope), "{scope}");
         }
         for scope in [
+            "rdf.update",
+            "rdf.load",
             "services.manage",
             "services.proxy",
             "mcp.tools.call",

@@ -68,6 +68,12 @@ pub(crate) const LOOPBACK_SYSTEM_SCOPES: &[LoopbackScopeDetail] = &[
         "Run a graph's Operations (/g/{graph}/operations/{id}/invoke) without starting or stopping services.",
     ),
     scope(
+        "rdf.update.grapevine",
+        "rdf",
+        "write",
+        "SPARQL updates into Grapevine's own named graphs only (:source:zulip, :source:matrix, :derived:grapevine, :grapevine:conduct): never :user:rdf, a projection, the default graph, or another graph.",
+    ),
+    scope(
         "emporium.ingest.runs",
         "rdf",
         "write",

@@ -91,6 +91,9 @@ opentelemetry = { version = "0.31", default-features = false, features = ["trace
 opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 oxigraph = { version = "0.5.9", features = ["rdf-12"] }
+# The SPARQL algebra oxigraph parses with (same version, so the same parse):
+# the grapevine lane fence inspects every graph an update names.
+spargebra = "=0.4.6"
 # rudof SHACL toolkit — the EA-1 validation face. shacl_validation 0.2.12 (native
 # engine, NO "sparql" feature → no SPARQL-endpoint tree) compiles vocab-derived
 # SHACL shapes and validates the desired graph just before the store write.

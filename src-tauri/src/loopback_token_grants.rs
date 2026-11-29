@@ -47,16 +47,19 @@ pub(crate) fn session_all_token_grant() -> LoopbackTokenGrant {
 pub(crate) const MEMBER_GRANT_PROFILE: &str = "member";
 
 /// The grant a bundled Grapevine (chat bridge) needs and nothing more: bind
-/// its graph (`list_graphs` on `/control/mcp`, `activate`), read and publish
-/// RDF, and run the graph's Operations. Minted only with a graph list
-/// (`loopback_client_token_service`): never a token for every graph.
+/// its graph (`list_graphs` on `/control/mcp`, `activate`), read its RDF
+/// (the owner's conduct rules in `:user:rdf` among it), publish into its own
+/// lanes only (`rdf.update.grapevine`, `rdf_lane_fence`: never `:user:rdf`,
+/// a projection, or another graph), and run the graph's Operations. Minted
+/// only with a graph list (`loopback_client_token_service`): never a token
+/// for every graph.
 pub(crate) const GRAPEVINE_GRANT_PROFILE: &str = "grapevine";
 
 pub(crate) const GRAPEVINE_SCOPES: &[&str] = &[
     "mcp.tools.read",
     "graphs.read",
     "rdf.query",
-    "rdf.update",
+    crate::rdf_lane_fence::GRAPEVINE_UPDATE_SCOPE,
     "operations.invoke",
 ];
 
@@ -158,7 +161,7 @@ fn loopback_grant_profiles(
         LoopbackGrantProfile {
             id: GRAPEVINE_GRANT_PROFILE,
             label: "Grapevine",
-            description: "A chat bridge on named graphs: list and open them, query and update their RDF, and run their Operations; nothing else. Minted only with a graph list.",
+            description: "A chat bridge on named graphs: list and open them, query their RDF, update only its own lanes (its chat testimony, derived conversation and breaker trips), and run their Operations; nothing else. Minted only with a graph list.",
             scopes: selected_scopes(all_scopes, GRAPEVINE_SCOPES),
             default_grant: false,
             mutating: true,

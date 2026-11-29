@@ -262,7 +262,8 @@ works too); `--profile <grant>` still names a grant, deprecated. Grants (--grant
                the grant Cloudflare Access members get
   rdf-admin    query, load, update and dump RDF
   grapevine    a chat bridge on named graphs (needs --graph): list and open
-               them, query and update their RDF, run their Operations
+               them, query their RDF, update only its own lanes (never
+               :user:rdf), run their Operations
   session-all  every scope, like the master key
 On /mcp every grant may call the tools whose own scopes it holds, and
 tools/list shows a read-only, authoring or rdf-admin token only those.

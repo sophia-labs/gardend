@@ -1773,6 +1773,7 @@ fn minimum_role_for_effect(effect: &EffectEntry) -> Option<CellRole> {
             | "memory.write"
             | "rdf.load"
             | "rdf.update"
+            | "rdf.update.grapevine"
             | "salience.write"
             | "semantic.index.cancel"
             | "semantic.index.write"

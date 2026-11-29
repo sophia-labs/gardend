@@ -352,6 +352,7 @@ mod rdf_document_tree;
 mod rdf_document_tree_terms;
 mod rdf_document_tree_text;
 mod rdf_import_service;
+mod rdf_lane_fence;
 mod rdf_mcp_inputs;
 mod rdf_query_service;
 mod rdf_record_materializer;
