@@ -14,6 +14,7 @@
 //! * [`residency`]: the cold seam's map (everything is resident in the first
 //!   ship).
 //! * [`gc`]: garbage collection and repack, for a scheduled job.
+//! * [`import`]: an existing profile as checkpoint 1 (`gardend import-object`, the move).
 //!
 //! # A checkpoint
 //!
@@ -59,6 +60,8 @@
 pub(crate) mod chunk;
 pub(crate) mod gc;
 pub(crate) mod hydrate;
+// cloud4: IMPORT (`gardend import-object`, storage design section 5 row 15)
+pub(crate) mod import;
 pub(crate) mod layout;
 pub(crate) mod manifest;
 pub(crate) mod pack;
