@@ -220,7 +220,9 @@ fn classify_graph(parts: &[&str]) -> Option<PathClass> {
         | "values"
         | "narrative"
         | "file-views"
-        | "artifact-text-operations" => Some(Authority),
+        | "artifact-text-operations"
+        // Swarm analysis: its saved queries are authored (`swarm_store::write_json`).
+        | "swarm" => Some(Authority),
         _ => None,
     }
 }

@@ -100,6 +100,8 @@ fn authority_is_journaled_and_checkpointed() {
         format!("{G}/emporium/applied/000000000000-1.json"),
         format!("{G}/values/block-values.json"),
         format!("{G}/narrative/song.json"),
+        format!("{G}/swarm/0a1b/queries.json"),
+        format!("{G}/.migration/archive-restore-v1.json"),
         "profile.json".to_string(),
         "identity.json".to_string(),
         "loopback-client-tokens.json".to_string(),

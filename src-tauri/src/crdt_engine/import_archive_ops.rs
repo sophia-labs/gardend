@@ -2539,6 +2539,12 @@ fn create_or_read_restore_marker(
             let _ = fs::remove_file(&temporary_path);
             crate::storage_atomic::sync_parent_dir(marker_dir)
                 .map_err(|error| format!("{CELL_RESTORE_MARKER_STORAGE_ERROR} {error}"))?;
+            // The marker claims the graph for this restore: on a journaled plane it travels as a
+            // put of its bytes (the link has no record of its own).
+            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+                path: &marker_path,
+                bytes: &bytes,
+            });
             Ok(false)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

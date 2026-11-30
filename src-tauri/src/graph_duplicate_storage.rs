@@ -245,6 +245,14 @@ impl GraphPublicationReservation {
                         "remove manifest from unpublished layout {}: {error}",
                         display_path(&manifest_path)
                     ));
+                } else {
+                    // At the canonical path, the tombstone above went through the journal: so
+                    // must its removal, or replay brings back a manifest of a failed create.
+                    crate::durable_plane::hooks::journal(
+                        crate::durable_plane::JournalRecord::FileRemove {
+                            path: &manifest_path,
+                        },
+                    );
                 }
             }
             return errors;

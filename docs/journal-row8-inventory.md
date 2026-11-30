@@ -38,17 +38,18 @@ journal has no record for an empty directory, and a put creates its parents.
 | `src/self_update.rs` (21 sites), `src/selfhost/service.rs:453`, `:546`, `:551`, `src/selfhost/visitors.rs:33`, `src/local_service_host.rs:1069`, `:1538` | not graph state (the binary, the self-host shell, local services) |
 | `src/meaningful_objects_fixture.rs:155`, `:897`, `:1101` | fixture tooling |
 
-## For the row 8 lane to decide
+## Decided by the RDF journal lane (2026-11-30)
 
-| Site | What it writes | Note |
+| Site | What it writes | Now |
 |---|---|---|
-| `src/graph_duplicate_storage.rs:212`, `:228`, `:342` | manifest removals of a duplicate | still to decide |
-| `src/graph_duplicate_storage.rs:145` (publication rename) | a staged graph renamed into `graphs/` | **journaled since the LEAN lane**: `hooks::journal_tree` puts every file at its final path; a new graph's store is left out (the seed walk rebuilds its record's triples), a duplicate's store stands in a barrier (strict) |
-| `src/crdt_engine/import_archive_ops.rs:2511`, `:2529`, `:2537`, `:2539`, `:2545`, `:2557` | the archive-restore marker, by hard link | a put of the marker; the restore itself is strict (it rewrites stores) |
-| `src/crdt_engine/preservation_v2.rs:3797` | custody files under `.migration/` (create-new) | cold class (design section 2.1): journal, or route through the cold seam |
-| `src/pending_upload_paths.rs:62` | an upload being streamed into `pending-uploads/` | a streamed file: journal it when it is complete (a put), or treat uploads in flight as lost on a crash |
-| `src/swarm_store.rs:201`, `:208` | swarm analysis snapshots (temp file, rename) | check whether they live under the profile |
-| `src/entity_index.rs:504`, `:511` | `indexes/entities/` (temp file, rename) | a derived index: the journal leaves `graphs/*/indexes/` out; hosted cells never enable it |
+| `src/graph_duplicate_storage.rs` (`cleanup_failed_stage`, an adopted layout) | the canonical `graph.json` of a create that failed, removed after its tombstone | a remove record after the removal: the tombstone went through the journal, so must the removal, or replay brings back the manifest of a failed create |
+| `src/graph_duplicate_storage.rs` (`cleanup_failed_stage`, a staged graph; `remove_stale_graph_manifest_temps`) | the staged tree, temp manifests | safe: `.graph-staging` is process-local and `*.tmp-*` names are temp files (`durable_plane::classes`) |
+| `src/graph_duplicate_storage.rs:145` (publication rename) | a staged graph renamed into `graphs/` | journaled since the LEAN lane (`hooks::journal_tree`); a duplicate's store stands in a barrier; a new graph's store is derived, and replay that has to create it clears its seed marker so the walk rebuilds the staged triples ([rdf-journal.md](rdf-journal.md)) |
+| `src/crdt_engine/import_archive_ops.rs` (`create_or_read_restore_marker`) | the archive-restore marker, by hard link | a put of the marker's bytes after the link |
+| `src/crdt_engine/preservation_v2.rs` (`write_new`) | custody files under `.migration/` (create-new) | a put after the write; a file above 32 MiB (an archive) stands in a barrier, so the import is durable once a checkpoint holds it |
+| `src/pending_upload_paths.rs:62` | an upload being streamed into `pending-uploads/` | safe: process-local (`classes`); an upload in flight is never confirmed, and the completed file reaches its graph through the file helpers |
+| `src/swarm_store.rs` (`write_json`) | swarm metadata: saved queries, the source pointer | a put after the rename (`graphs/{g}/swarm/` is now classified authority). The source pointer names files on this machine; it is rebuilt by the next swarm load |
+| `src/entity_index.rs:504`, `:511` | `indexes/entities/` (temp file, rename) | safe: derived (`indexes/` is rebuilt, never journaled); hosted cells never enable it |
 
 ## Outside this grep
 
