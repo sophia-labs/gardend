@@ -100,7 +100,11 @@ fn stop(guard: &mut ChildGuard, root: &ScratchDir) {
     assert_eq!(status.code(), Some(0), "{}", all_logs(root));
 }
 
-async fn sparql(api: &LoopbackEndpoint, route: &str, text: &str) -> (StatusCode, serde_json::Value) {
+async fn sparql(
+    api: &LoopbackEndpoint,
+    route: &str,
+    text: &str,
+) -> (StatusCode, serde_json::Value) {
     let response = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}{route}", api.port))
         .bearer_auth(&api.token)
@@ -123,7 +127,10 @@ async fn sparql(api: &LoopbackEndpoint, route: &str, text: &str) -> (StatusCode,
 fn first_number(body: &serde_json::Value) -> u64 {
     let rows = body
         .get("rows")
-        .or_else(|| body.get("results").and_then(|results| results.get("bindings")))
+        .or_else(|| {
+            body.get("results")
+                .and_then(|results| results.get("bindings"))
+        })
         .and_then(|rows| rows.as_array())
         .unwrap_or_else(|| panic!("no solution rows in {body}"));
     let row = rows.first().unwrap_or_else(|| panic!("no rows in {body}"));
@@ -281,7 +288,11 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
     // ---- Sirin's backup: the snapshot staged with its manifest, as restic restores it.
     let restore = root.child("restore").join("staging");
     copy_tree(&durable.join(&current), &restore);
-    std::fs::write(restore.join("manifest.json"), br#"{"manifestVersion":1,"made":"up"}"#).unwrap();
+    std::fs::write(
+        restore.join("manifest.json"),
+        br#"{"manifestVersion":1,"made":"up"}"#,
+    )
+    .unwrap();
     std::fs::write(restore.join("manifest.json.sha256"), b"00\n").unwrap();
 
     // ---- the import, by the real binary.
@@ -326,8 +337,15 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
     assert_eq!(report["source"], report["hydrated"], "{report}");
     assert_eq!(report["pointer"]["seq"], 1);
     assert_eq!(report["pointer"]["journal_watermark"], 0);
-    assert!(report["leftOut"]["processLocalFiles"].as_u64() >= Some(1), "{report}");
-    assert_eq!(report["source"]["documentRecords"], documents.len() as u64, "{report}");
+    assert!(
+        report["leftOut"]["processLocalFiles"].as_u64() >= Some(1),
+        "{report}"
+    );
+    assert_eq!(
+        report["source"]["documentRecords"],
+        documents.len() as u64,
+        "{report}"
+    );
     // The importer's own count of the graph's store agrees with what the running cell answered.
     let store = report["source"]["stores"]
         .as_array()
@@ -337,13 +355,28 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
         .unwrap_or_else(|| panic!("the graph's store is not counted: {report}"))
         .clone();
     let reported = vec![
-        ("documents".to_string(), store["documents"].as_u64().unwrap()),
-        ("quads".to_string(), store["namedGraphQuads"].as_u64().unwrap()),
-        ("subjects".to_string(), store["distinctSubjects"].as_u64().unwrap()),
-        ("predicates".to_string(), store["distinctPredicates"].as_u64().unwrap()),
+        (
+            "documents".to_string(),
+            store["documents"].as_u64().unwrap(),
+        ),
+        (
+            "quads".to_string(),
+            store["namedGraphQuads"].as_u64().unwrap(),
+        ),
+        (
+            "subjects".to_string(),
+            store["distinctSubjects"].as_u64().unwrap(),
+        ),
+        (
+            "predicates".to_string(),
+            store["distinctPredicates"].as_u64().unwrap(),
+        ),
         ("graphs".to_string(), store["namedGraphs"].as_u64().unwrap()),
     ];
-    assert_eq!(reported, source_drill, "importer vs the source cell's SPARQL");
+    assert_eq!(
+        reported, source_drill,
+        "importer vs the source cell's SPARQL"
+    );
 
     // ---- the move's wake: a real gardend on the object plane, an empty disk.
     let disk = root.child("cloud4-disk").join("profile");
@@ -353,7 +386,10 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
         ("GARDEN_DURABLE_DIR", ""),
         ("GARDEN_OBJECT_STORE", objects.to_str().unwrap()),
         ("GARDEN_CHECKPOINT_POINTER", pointer_file.to_str().unwrap()),
-        ("GARDEN_JOURNAL_SINK", cloud.join("journal").to_str().unwrap()),
+        (
+            "GARDEN_JOURNAL_SINK",
+            cloud.join("journal").to_str().unwrap(),
+        ),
         ("GARDEN_CELL_OWNER", OWNER),
         ("GARDEN_CELL_GRAPH_GENERATION", GENERATION),
         ("GARDEN_NO_UPDATE_CHECK", "1"),
@@ -377,7 +413,8 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
     assert_eq!(drill(&runtime, &api), source_drill, "the woken cell's RDF");
 
     // It writes on top and its stop checkpoints as sequence 2.
-    let (status, reply) = runtime.block_on(api.put_document(GRAPH, "made-up-new", "New", "after the move"));
+    let (status, reply) =
+        runtime.block_on(api.put_document(GRAPH, "made-up-new", "New", "after the move"));
     assert_eq!(status, StatusCode::OK, "{reply}");
     stop(&mut cell, &root);
     let after = pointer(&cloud);

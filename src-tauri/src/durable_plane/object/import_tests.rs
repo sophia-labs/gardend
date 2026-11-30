@@ -138,12 +138,18 @@ fn sirin_profile(root: &Root, label: &str) -> PathBuf {
         &profile.join("graphs/g1/ydocs/documents/d1/update-v1.bin"),
         &noise(1, 3 * 1024 * 1024 + 17),
     );
-    write(&profile.join("graphs/g1/emporium/applied/000000000000.json"), b"{}");
+    write(
+        &profile.join("graphs/g1/emporium/applied/000000000000.json"),
+        b"{}",
+    );
     write(&profile.join("graphs/g1/empty-made-up.txt"), b"");
     write(&profile.join("profile.json"), br#"{"made":"up"}"#);
     write(&profile.join("worklog/crdt-operations.jsonl"), b"");
     // Process-local: the dead process's port and master token.
-    write(&profile.join("loopback.json"), br#"{"port":1,"token":"made-up"}"#);
+    write(
+        &profile.join("loopback.json"),
+        br#"{"port":1,"token":"made-up"}"#,
+    );
     write(&profile.join(".graph-staging/locks/g1.lock"), b"");
     // A local secret.
     write(&profile.join("provider-keys.json"), br#"{"made":"up"}"#);
@@ -220,7 +226,10 @@ fn import_a_profile_round_trips_files_documents_and_quads() {
     assert_eq!(report.pointer.journal_watermark, Some(IMPORT_WATERMARK));
     assert_eq!(
         report.left_out.excluded_root,
-        vec!["manifest.json".to_string(), "manifest.json.sha256".to_string()]
+        vec![
+            "manifest.json".to_string(),
+            "manifest.json.sha256".to_string()
+        ]
     );
     assert_eq!(report.left_out.process_local_files, 2);
     assert_eq!(report.left_out.local_secret_files, 1);
@@ -254,15 +263,22 @@ fn import_a_profile_round_trips_files_documents_and_quads() {
         "manifest.json.sha256",
         ".graph-staging/locks/g1.lock",
     ] {
-        assert!(manifest.entry(left_out).is_none(), "{left_out} was uploaded");
+        assert!(
+            manifest.entry(left_out).is_none(),
+            "{left_out} was uploaded"
+        );
     }
     assert!(manifest.stores.iter().any(|record| record.path == STORE));
     assert!(matches!(
-        manifest.entry("graphs/g1/ydocs/documents/d1/update-v1.bin").map(|entry| &entry.loc),
+        manifest
+            .entry("graphs/g1/ydocs/documents/d1/update-v1.bin")
+            .map(|entry| &entry.loc),
         Some(Location::Chunks(_))
     ));
     assert!(matches!(
-        manifest.entry("graphs/g1/empty-made-up.txt").map(|entry| &entry.loc),
+        manifest
+            .entry("graphs/g1/empty-made-up.txt")
+            .map(|entry| &entry.loc),
         Some(Location::Empty)
     ));
 
@@ -368,7 +384,10 @@ fn import_refuses_a_profile_that_is_not_the_graphs() {
 
     let mut inside = spec(&root, &profile);
     inside.work = profile.join("work");
-    assert_eq!(import_profile(&inside).expect_err("work inside").code(), exit::USAGE);
+    assert_eq!(
+        import_profile(&inside).expect_err("work inside").code(),
+        exit::USAGE
+    );
 }
 
 /// `verify` hydrates what the pointer names and compares it with the report;

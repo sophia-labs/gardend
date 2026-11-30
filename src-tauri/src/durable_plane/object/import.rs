@@ -154,7 +154,11 @@ impl ImportError {
 
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Usage(m) | Self::Epoch(m) | Self::Occupied(m) | Self::Verify(m) | Self::Failed(m) => m,
+            Self::Usage(m)
+            | Self::Epoch(m)
+            | Self::Occupied(m)
+            | Self::Verify(m)
+            | Self::Failed(m) => m,
         }
     }
 }
@@ -357,7 +361,11 @@ fn stage(profile: &Path, staging: &Path, exclude: &BTreeSet<String>) -> Result<S
             }
             if fs::hard_link(&path, &target).is_err() {
                 fs::copy(&path, &target).map_err(|error| {
-                    format!("stage {} into {}: {error}", path.display(), target.display())
+                    format!(
+                        "stage {} into {}: {error}",
+                        path.display(),
+                        target.display()
+                    )
                 })?;
                 // A copy keeps the bytes; give it the source's time too, so the
                 // manifest records the time the profile had.
@@ -372,12 +380,10 @@ fn stage(profile: &Path, staging: &Path, exclude: &BTreeSet<String>) -> Result<S
                         .map_err(|error| format!("time {}: {error}", target.display()))?;
                 }
             }
-            let meta =
-                fs::metadata(&target).map_err(|error| format!("stat {}: {error}", target.display()))?;
+            let meta = fs::metadata(&target)
+                .map_err(|error| format!("stat {}: {error}", target.display()))?;
             out.files += 1;
-            out.newest_mtime_ms = out
-                .newest_mtime_ms
-                .max(upload::mtime_ns(&meta) / 1_000_000);
+            out.newest_mtime_ms = out.newest_mtime_ms.max(upload::mtime_ns(&meta) / 1_000_000);
         }
         Ok(())
     }
@@ -577,7 +583,10 @@ fn profile_stats(
         if parts.len() >= 3 && parts[0] == "graphs" {
             graphs.insert(parts[1]);
         }
-        if parts.len() == 5 && parts[0] == "graphs" && parts[2] == "documents" && parts[4] == "document.json"
+        if parts.len() == 5
+            && parts[0] == "graphs"
+            && parts[2] == "documents"
+            && parts[4] == "document.json"
         {
             document_records += 1;
         }
@@ -625,7 +634,11 @@ pub(crate) fn compare(expected: &ProfileStats, actual: &ProfileStats) -> Vec<Str
     };
     field("files", expected.files, actual.files);
     field("bytes", expected.bytes, actual.bytes);
-    field("documentRecords", expected.document_records, actual.document_records);
+    field(
+        "documentRecords",
+        expected.document_records,
+        actual.document_records,
+    );
     field("ydocSidecars", expected.ydoc_sidecars, actual.ydoc_sidecars);
     field("graphs", expected.graphs, actual.graphs);
     if expected.tree_b3 != actual.tree_b3 {
@@ -743,7 +756,8 @@ fn hydrate_checkpoint(
     profile: &Path,
     state_dir: &Path,
 ) -> Result<PointerRecord, String> {
-    fs::create_dir_all(profile).map_err(|error| format!("create {}: {error}", profile.display()))?;
+    fs::create_dir_all(profile)
+        .map_err(|error| format!("create {}: {error}", profile.display()))?;
     let config = ObjectPlaneConfig {
         store: store.clone(),
         store_token,
@@ -775,7 +789,10 @@ fn hydrate_checkpoint(
 fn check_spec(spec: &ImportSpec) -> Result<(), ImportError> {
     let usage = |message: String| Err(ImportError::Usage(message));
     if !spec.profile.is_dir() {
-        return usage(format!("--profile {} is not a directory", spec.profile.display()));
+        return usage(format!(
+            "--profile {} is not a directory",
+            spec.profile.display()
+        ));
     }
     if !spec.profile.is_absolute() || !spec.work.is_absolute() {
         return usage("--profile and --work must be absolute paths".into());
@@ -815,7 +832,11 @@ fn check_spec(spec: &ImportSpec) -> Result<(), ImportError> {
             ids.len()
         ));
     }
-    if !graphs.join(&spec.graph.graph_id).join("graph.json").is_file() {
+    if !graphs
+        .join(&spec.graph.graph_id)
+        .join("graph.json")
+        .is_file()
+    {
         return usage(format!(
             "graphs/{}/graph.json is missing: not a graph folder",
             spec.graph.graph_id
@@ -1206,7 +1227,8 @@ impl Args {
     }
 
     fn required(&self, name: &str) -> Result<&str, String> {
-        self.one(name).ok_or_else(|| format!("--{name} is required"))
+        self.one(name)
+            .ok_or_else(|| format!("--{name} is required"))
     }
 
     fn number(&self, name: &str, default: u64) -> Result<u64, String> {
@@ -1258,8 +1280,8 @@ fn write_report(path: Option<&str>, value: &impl Serialize) -> Result<String, St
                 .map_err(|error| format!("create {}: {error}", parent.display()))?;
         }
         let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-        let mut file =
-            fs::File::create(&temp).map_err(|error| format!("create {}: {error}", temp.display()))?;
+        let mut file = fs::File::create(&temp)
+            .map_err(|error| format!("create {}: {error}", temp.display()))?;
         file.write_all(text.as_bytes())
             .and_then(|()| file.write_all(b"\n"))
             .and_then(|()| file.sync_all())
