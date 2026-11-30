@@ -45,7 +45,7 @@ journaled too, so the journal grows by about 574 bytes per quad written (E1); a 
 | Registration on every store a cell opens, once a joined plane exists in the process | `durable_plane/store_tap.rs`; `rdf_store_service.rs:232`, `profile_rdf_store_service.rs:55`, `omphalos.rs:249`; `want_taps` in `JoinedPlane::build_with` (`joined/mod.rs:359`) |
 | Routing to the plane activated for the store's path | `hooks::store_tap_event` (`hooks.rs:198`), `JoinedPlane::store_tap_event` (`joined/mod.rs:495`) |
 | What an event becomes | `JournaledPlane::store_tap_event` (`journal/plane.rs:251`) |
-| Replay | `ProfileStores` (`journal/replay.rs:798`) |
+| Replay | `ProfileStores` (`journal/replay.rs`), which also clears the seed marker of a graph store it had to create |
 | The checkpoint guard | `JournaledPlane::checkpoint` (`journal/plane.rs:663`), retried by `checkpoint_forced_through` (`cell_durability.rs:948`) |
 | Replies | `mcp_tool_dispatch.rs:121`, `loopback_router.rs:202`, `loopback_scopes.rs:205-230` |
 
@@ -137,7 +137,7 @@ journaled, rebuilt. Line numbers as of this lane.
 | datasheet import's bulk load | `datasheet_import.rs:1891` (+ `hooks::ingest_barrier`, `:1901`) | covered: barrier, strict reply |
 | the ledger fold's generation rebuild (bulk) | `emporium/ledger_fold/tail.rs:844` (+ `:857`) | covered: barrier, checkpoint requested |
 | the profile catalogue store | `profile_rdf_store_service.rs:47` (`metadata.oxigraph`) | derived: rebuilt from `graph.json`; marked dirty, not journaled |
-| a staged graph's store, then its publication by rename | `graph_duplicate_storage.rs:145` | process-local while staged; at publication `hooks::journal_tree`: a new graph's store is derived (seed walk), a duplicate's stands in a barrier |
+| a staged graph's store, then its publication by rename | `graph_service.rs:462-468`, `graph_duplicate_storage.rs:145` | process-local while staged (the new graph's record triples); its later batches are journaled. A duplicate's store stands in a barrier. A new graph's store is derived: replay that has to create it clears its seed marker so the walk rebuilds the staged triples (`ProfileStores::finish`) |
 | the constitution's `constitution.ttl` inside `omphalos/` | `omphalos.rs` | a file inside a store directory: a barrier (unchanged) |
 | `selfhost load`, `selfhost index` | `selfhost/load.rs:149`, `selfhost/index.rs:90` | not covered: an offline CLI on a stopped cell's profile (RocksDB's lock refuses it while a gardend runs, and its error says so, `selfhost/load.rs:150-155`); such a profile enters the object plane as a checkpoint or an owed barrier |
 | swarm analysis | `swarm_store.rs:251` | not graph state: an in-memory store (`Store::new`) |
