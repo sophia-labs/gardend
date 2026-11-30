@@ -119,6 +119,7 @@ mod engine_tests;
 pub(crate) mod hooks;
 pub(crate) mod joined;
 pub(crate) mod object;
+pub(crate) mod store_tap;
 #[cfg(test)]
 mod tests;
 

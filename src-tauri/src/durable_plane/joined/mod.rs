@@ -354,6 +354,9 @@ impl JoinedPlane {
         let journal = Journal::start(sink.clone(), config.fence(), journal_config)
             .map_err(|error| format!("start the journal: {error}"))?;
         let plane = JournaledPlane::unbound(object, journal, sink);
+        // From now on every RDF store this process opens carries the write tap, whose batches
+        // reach this plane once it has hydrated (`durable_plane::store_tap`).
+        super::store_tap::want_taps();
         let reply_timeout = hooks::default_reply_timeout();
         Ok(Self {
             inner: Arc::new(Joined {
@@ -484,6 +487,27 @@ impl JoinedPlane {
     /// capture. The plane refuses to checkpoint until they are registered.
     pub(crate) fn register_rooms(&self, rooms: Arc<dyn DirtyRooms>) {
         self.inner.plane.register_rooms(rooms);
+    }
+
+    /// One event of the write tap of the store whose directory is `store` (from
+    /// `hooks::store_tap_event`, under the store's tap lock): see
+    /// `JournaledPlane::store_tap_event`. A barrier owes a checkpoint, requested here.
+    pub(crate) fn store_tap_event(
+        &self,
+        store: &Path,
+        event: oxigraph::store::WriteTapEvent<'_>,
+    ) -> Result<(), String> {
+        let outcome = self.inner.plane.store_tap_event(store, event)?;
+        if outcome == crate::journal::plane::StoreTapOutcome::Barrier {
+            hooks::request_checkpoint(self);
+        }
+        Ok(())
+    }
+
+    /// The largest RDF store batch the journal carries as a record; a larger one stands in a
+    /// barrier (default `GARDEN_JOURNAL_STORE_BATCH_LIMIT`, 32 MiB).
+    pub(crate) fn set_store_batch_limit(&self, limit: usize) {
+        self.inner.plane.set_store_batch_limit(limit);
     }
 
     /// The journal itself (status, admission, waits). Not `journal`: that is

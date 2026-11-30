@@ -793,7 +793,11 @@ fn quads(count: usize) -> impl Iterator<Item = Quad> {
 }
 
 /// A bulk load into the real store of `graphs/g1`, then the seam's barrier,
-/// as the write path does (`datasheet_import::import_into_store`).
+/// as the write path does (`datasheet_import::import_into_store`). The store
+/// carries the write tap (`durable_plane::store_tap`), which raises a barrier
+/// of its own at the ingest and requests the checkpoint it owes: the callers
+/// here hold the plane's one checkpoint request first, so that they decide
+/// when (and whether) the covering checkpoint runs.
 fn bulk_load(process: &Process, count: usize) -> Arc<oxigraph::store::Store> {
     let graph_dir = process.path("graphs/g1");
     fs::create_dir_all(&graph_dir).unwrap();
@@ -830,6 +834,7 @@ fn e2e_f_the_ingest_barrier_holds_later_writes_until_a_covering_checkpoint() {
         let (writer, _) = Process::boot(&cloud, 1, "one");
         let before = writer.put("graphs/g1/graph.json", b"{\"before\":true}");
         writer.confirm(before);
+        assert!(writer.plane.claim_checkpoint_request());
         let store = bulk_load(&writer, 50);
         let barrier = writer
             .plane
@@ -870,6 +875,7 @@ fn e2e_f_the_ingest_barrier_holds_later_writes_until_a_covering_checkpoint() {
         let (writer, _) = Process::boot(&cloud, 1, "one");
         let before = writer.put("graphs/g1/graph.json", b"{\"before\":true}");
         writer.confirm(before);
+        assert!(writer.plane.claim_checkpoint_request());
         let store = bulk_load(&writer, 50);
         let barrier = writer.plane.journal_handle().status().barrier.unwrap();
         let mut strict = writer.plane.journal_handle().covered(JournalSeq(barrier));

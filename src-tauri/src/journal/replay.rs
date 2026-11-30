@@ -60,7 +60,7 @@ pub(crate) trait LedgerApplier: Send + Sync {
 /// Applies one tapped RocksDB batch to the store at `store`
 /// (`rocksdb_writebatch_create_from` + `rocksdb_write`). It may skip a batch whose
 /// `counter` the restored store already holds; applying it again is harmless on the same
-/// side of the last ingest. Plugged in with the store patch (design row 9).
+/// side of the last ingest. [`ProfileStores`] is the one replay uses (design row 9).
 pub(crate) trait StoreApplier: Send + Sync {
     fn apply_store_batch(
         &self,
@@ -69,6 +69,15 @@ pub(crate) trait StoreApplier: Send + Sync {
         ingest_epoch: u64,
         batch: &[u8],
     ) -> Result<(), String>;
+
+    /// A file record is about to change `path` (profile-relative): let go of any store held open
+    /// at, under or above it, so a removed (or recreated) store is reopened from the disk.
+    fn release(&self, _path: &str) {}
+
+    /// Replay reached the end of the journal: let go of every store, so the engine opens them.
+    fn finish(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Sees every record after its applier ran: telemetry, and the tests' witness.
@@ -105,6 +114,9 @@ impl Appliers {
         if self.ledger.is_none() {
             self.ledger = Some(Arc::new(ProfileLedgers::new(profile_dir)));
         }
+        if self.store.is_none() {
+            self.store = Some(Arc::new(ProfileStores::new(profile_dir)));
+        }
         self
     }
 
@@ -115,6 +127,9 @@ impl Appliers {
             Record::File(op) => {
                 if let Some(ledger) = &self.ledger {
                     ledger.release(op.path());
+                }
+                if let Some(store) = &self.store {
+                    store.release(op.path());
                 }
                 self.files.as_ref().ok_or_else(missing)?.apply_file(op)
             }
@@ -477,6 +492,13 @@ pub(crate) fn replay(
             detail,
         })?;
     }
+    if let Some(store) = &appliers.store {
+        store.finish().map_err(|detail| ReplayError::Apply {
+            seq: cursor,
+            kind: RecordKind::StoreBatch,
+            detail,
+        })?;
+    }
     if report.head.0 > cursor {
         return Err(ReplayError::HeadBeyondBatches {
             head: report.head.0,
@@ -758,6 +780,84 @@ impl LedgerApplier for ProfileLedgers {
                 || dir.starts_with(&format!("{path}/"))
                 || path.starts_with(&format!("{dir}/")))
         });
+    }
+}
+
+/// Tapped RocksDB batches replayed into the profile's stores with `Store::apply_batch` (design
+/// row 9; `docs/rdf-journal.md`). A batch is blind puts, deletes and range deletes on
+/// content-addressed keys, so applying an ordered suffix onto a store that already holds some of
+/// it gives the end state (`oxigraph-tap-experiment.md` cases A to H). Each store is opened once
+/// per replay with a plain `Store::open` (no tap: replay's own writes are already in the journal;
+/// a store the checkpoint did not hold is created, which a fresh store accepts, case G), and let go
+/// before a file record touches it and when the replay ends, so the engine opens it afresh.
+///
+/// Every batch applied marks its store written (`cell_durability::mark_rdf_store_path_written`):
+/// the hydrated-clean proof the boot took covers the checkpoint's copy of the store, which no
+/// longer holds what replay added, so the first checkpoint must back the store up rather than
+/// carry the old copy forward.
+pub(crate) struct ProfileStores {
+    root: PathBuf,
+    open: std::sync::Mutex<std::collections::BTreeMap<String, oxigraph::store::Store>>,
+}
+
+impl ProfileStores {
+    pub(crate) fn new(root: &Path) -> ProfileStores {
+        ProfileStores {
+            root: root.to_path_buf(),
+            open: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+}
+
+impl StoreApplier for ProfileStores {
+    fn apply_store_batch(
+        &self,
+        store: &str,
+        _counter: u64,
+        _ingest_epoch: u64,
+        batch: &[u8],
+    ) -> Result<(), String> {
+        let path = resolve(&self.root, store)?;
+        {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let handle = match open.entry(store.to_string()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    ensure_parent(&path)?;
+                    let opened = oxigraph::store::Store::open(&path)
+                        .map_err(|error| format!("open the store {store}: {error}"))?;
+                    entry.insert(opened)
+                }
+            };
+            handle
+                .apply_batch(batch)
+                .map_err(|error| format!("{store}: {error}"))?;
+        }
+        crate::cell_durability::mark_rdf_store_path_written(&path);
+        Ok(())
+    }
+
+    fn release(&self, path: &str) {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        open.retain(|store, _| {
+            !(store == path
+                || store.starts_with(&format!("{path}/"))
+                || path.starts_with(&format!("{store}/")))
+        });
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        self.open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        Ok(())
     }
 }
 

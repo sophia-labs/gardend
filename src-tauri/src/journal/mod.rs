@@ -812,6 +812,19 @@ impl Journal {
         self.shared.lock().barriers.front().copied()
     }
 
+    /// The first ingest barrier above `seq` that no checkpoint covers yet. A checkpoint whose
+    /// watermark is `seq` asks this after its capture: such a barrier stands for a change the
+    /// journal does not carry, and the capture may hold it (`plane::JournaledPlane::checkpoint`).
+    pub(crate) fn barrier_above(&self, seq: JournalSeq) -> Option<JournalSeq> {
+        self.shared
+            .lock()
+            .barriers
+            .iter()
+            .copied()
+            .find(|barrier| *barrier > seq.0)
+            .map(JournalSeq)
+    }
+
     /// The last sequence issued. A reply that awaits `durable(last_issued())` after its
     /// write's records were appended covers them.
     pub(crate) fn last_issued(&self) -> JournalSeq {

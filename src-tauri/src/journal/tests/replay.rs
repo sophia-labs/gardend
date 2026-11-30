@@ -380,9 +380,10 @@ fn replay_refuses_a_checkpoint_older_than_the_truncation() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// A kind with no applier stops replay. That is the store kind until the patched store lands
-/// (the ledger kind had none either until the write-path lane gave the profile its ledger
-/// applier; a ledger record whose frames do not decode now stops replay in that applier).
+/// A kind with no applier stops replay (here the store kind, with its applier taken away). The
+/// profile has an applier for every kind now: the store applier (the RDF journal lane) refuses
+/// an 8-byte batch, shorter than a write batch's header, and the ledger applier a ledger record
+/// whose frames do not decode; either stops replay in that applier.
 #[test]
 fn replay_without_an_applier_for_a_kind_stops() {
     let dir = temp_dir("replay-applier");
@@ -398,9 +399,15 @@ fn replay_without_an_applier_for_a_kind_stops() {
     )
     .unwrap();
     let root = temp_dir("replay-applier-root");
+    let mut without_stores = Appliers::for_profile(&root);
+    without_stores.store = None;
+    assert!(matches!(
+        replay(&*sink, JournalSeq(0), &without_stores, PAGE),
+        Err(ReplayError::NoApplier { seq: 1, .. })
+    ));
     assert!(matches!(
         replay(&*sink, JournalSeq(0), &Appliers::for_profile(&root), PAGE),
-        Err(ReplayError::NoApplier { seq: 1, .. })
+        Err(ReplayError::Apply { seq: 1, .. })
     ));
     let ledger_dir = temp_dir("replay-applier-ledger");
     let ledger_sink = open_sink(&ledger_dir);

@@ -45,22 +45,91 @@
 //! * a record the journal cannot hold (a path that is not UTF-8, a copy whose target cannot be
 //!   read back): an ingest barrier stands in for it, so the write is durable only once a
 //!   checkpoint covers the disk.
+//!
+//! # The RDF stores (storage change 9, `docs/rdf-journal.md`)
+//!
+//! Every store gardend opens carries the patched Oxigraph's write tap (`durable_plane::store_tap`),
+//! which hands [`JournaledPlane::store_tap_event`] each batch the store commits, under the store's
+//! own lock, so the journal holds a store's batches in its commit order. A batch becomes a
+//! `journal.store` record; a batch larger than the store batch limit (32 MiB by default,
+//! `GARDEN_JOURNAL_STORE_BATCH_LIMIT`) and a bulk load's ingest, which bypasses the write-ahead
+//! log, become an ingest barrier, so the write is durable once a checkpoint covers it. Process-local
+//! and derived stores (`durable_plane::classes`: staging, the profile catalogue) are not journaled.
+//!
+//! Replaying store batches over a checkpoint is sound only if no batch from before such a
+//! barrier's change is replayed over a capture that holds the change (`oxigraph-tap-experiment.md`
+//! case I). So the tap reports the change before it happens ([`JournaledPlane::store_tap_event`]
+//! counts it), and [`JournaledPlane::checkpoint`] abandons an attempt (with
+//! [`CHECKPOINT_RACED_STORE_REWRITE`]; the funnel takes it again) when one began after its cut, or
+//! when a barrier no checkpoint covers lies above the watermark it would claim.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::record::{check_relative, Record};
+use oxigraph::store::WriteTapEvent;
+
+use super::record::{check_relative, Record, MAX_RECORD_PAYLOAD};
 use super::replay::{self, Appliers};
 use super::sink::JournalSink;
-use super::{Journal, JournalError, ResumePoint};
+use super::{Admission, Journal, JournalError, ResumePoint};
 use crate::cell_durability::{Capture, HydrateMode, HydrateOutcome};
 use crate::cell_durability_trace::FlushTrace;
 use crate::durable_plane::{
     CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, DirtyRooms, DurablePlane,
     DurableWait, JournalCut, JournalRecord, JournalSeq, LedgerChange, PlaneKind,
 };
+
+/// How an abandoned checkpoint attempt's error starts when a store changed outside its
+/// write-ahead log (a bulk load, an oversized batch) during the capture, or such a change no
+/// checkpoint covers lies above the watermark the attempt would claim. The forced checkpoint
+/// funnel takes the attempt again (`cell_durability::checkpoint_forced_through`).
+pub(crate) const CHECKPOINT_RACED_STORE_REWRITE: &str =
+    "checkpoint abandoned: a store changed outside its write-ahead log during the capture";
+
+/// The largest store batch the journal carries as a record (bytes); a larger one stands in an
+/// ingest barrier. Default [`MAX_RECORD_PAYLOAD`] (32 MiB, about 58,000 quads at the 574 bytes a
+/// quad measured in `oxigraph-tap-experiment.md`).
+pub(crate) const STORE_BATCH_LIMIT_ENV: &str = "GARDEN_JOURNAL_STORE_BATCH_LIMIT";
+
+/// [`STORE_BATCH_LIMIT_ENV`], clamped to `1..=MAX_RECORD_PAYLOAD`.
+pub(crate) fn store_batch_limit_from_env() -> usize {
+    std::env::var(STORE_BATCH_LIMIT_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|limit| limit.clamp(1, MAX_RECORD_PAYLOAD))
+        .unwrap_or(MAX_RECORD_PAYLOAD)
+}
+
+/// Whether the store whose directory is `rel` (profile-relative) is journaled: its files are
+/// authority (`durable_plane::classes`). A staged graph's store is process-local and the profile
+/// catalogue's (`metadata.oxigraph`) is derived; their batches are not journaled.
+pub(crate) fn store_journaled(rel: &str) -> bool {
+    crate::durable_plane::classes::journaled(&format!("{rel}/CURRENT"))
+}
+
+/// What [`JournaledPlane::store_tap_event`] did with one event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreTapOutcome {
+    /// Nothing for the journal: not under the profile, not a journaled store, or a write too
+    /// small to need a mark.
+    Ignored,
+    /// A `journal.store` record holds the batch.
+    Journaled,
+    /// An ingest barrier stands for the change: a checkpoint is owed.
+    Barrier,
+}
+
+/// What a checkpoint attempt remembers between its cut and its publication.
+#[derive(Debug, Clone, Copy)]
+struct CaptureGuard {
+    /// [`JournaledPlane::store_rewrites`] read before the cut.
+    rewrites: u64,
+    /// The watermark the attempt claims (the bounded cut's `sealed`).
+    watermark: JournalSeq,
+}
 
 /// What a plane that pairs with a journal must offer: the checkpoint half of a journaled
 /// plane. The object plane implements it (`durable_plane::object`).
@@ -113,6 +182,13 @@ pub(crate) struct JournaledPlane<P> {
     appliers: Appliers,
     seal_timeout: Duration,
     replay_page_bytes: usize,
+    /// Store changes the journal does not carry (a bulk load's ingest, an oversized batch), counted
+    /// when the store's tap reports one about to happen.
+    store_rewrites: AtomicU64,
+    /// The checkpoint attempt in progress (checkpoints are serialized by the flush funnel).
+    capture_guard: Mutex<Option<CaptureGuard>>,
+    /// See [`STORE_BATCH_LIMIT_ENV`].
+    store_batch_limit: AtomicUsize,
 }
 
 impl<P: CheckpointLog> JournaledPlane<P> {
@@ -146,6 +222,120 @@ impl<P: CheckpointLog> JournaledPlane<P> {
             appliers: Appliers::default(),
             seal_timeout: Duration::from_secs(30),
             replay_page_bytes: 8 * 1024 * 1024,
+            store_rewrites: AtomicU64::new(0),
+            capture_guard: Mutex::new(None),
+            store_batch_limit: AtomicUsize::new(store_batch_limit_from_env()),
+        }
+    }
+
+    /// Set the largest store batch carried as a record (see [`STORE_BATCH_LIMIT_ENV`]), clamped
+    /// to `1..=MAX_RECORD_PAYLOAD`.
+    pub(crate) fn set_store_batch_limit(&self, limit: usize) {
+        self.store_batch_limit
+            .store(limit.clamp(1, MAX_RECORD_PAYLOAD), Ordering::Relaxed);
+    }
+
+    /// One event of the write tap of the store whose directory is `store`, delivered under the
+    /// store's tap lock (so in the store's commit order). See the module documentation.
+    ///
+    /// * `Before`: a batch above the limit, which the journal will not carry, is about to be
+    ///   written: counted as a store change (before it happens, so a checkpoint whose capture
+    ///   could hold it sees the count move).
+    /// * `Written`: the store is marked dirty (before its record, so a checkpoint that cuts the
+    ///   journal after the record backs the store up), then the batch is journaled, or an ingest
+    ///   barrier stands for it above the limit.
+    /// * `IngestBefore`: counted as a store change. `Ingested`: marked dirty, then a barrier.
+    ///
+    /// An error (the journal stopped) is returned to the store's committer: before a write it
+    /// refuses the write, after one the write is on disk with no record and the process stops.
+    pub(crate) fn store_tap_event(
+        &self,
+        store: &Path,
+        event: WriteTapEvent<'_>,
+    ) -> Result<StoreTapOutcome, String> {
+        let Some(profile_dir) = lock(&self.profile_dir).clone() else {
+            return Ok(StoreTapOutcome::Ignored);
+        };
+        // `None`: under the profile, but a path the journal cannot carry (not UTF-8).
+        let rel = match relative(&profile_dir, store) {
+            Ok(Some(rel)) => Some(rel),
+            Ok(None) => return Ok(StoreTapOutcome::Ignored),
+            Err(reason) => {
+                log::warn!("journal: a store at {reason}; its writes stand in barriers");
+                None
+            }
+        };
+        if !rel.as_deref().map_or(true, store_journaled) {
+            if matches!(
+                event,
+                WriteTapEvent::Written { .. } | WriteTapEvent::Ingested { .. }
+            ) {
+                crate::cell_durability::mark_rdf_store_path_written(store);
+            }
+            return Ok(StoreTapOutcome::Ignored);
+        }
+        let limit = self.store_batch_limit.load(Ordering::Relaxed);
+        let carried = |len: usize| rel.is_some() && len <= limit;
+        match event {
+            WriteTapEvent::Before { len } => {
+                // A journal that has stopped for good refuses the write before its effect: nothing
+                // this process writes can become durable any more.
+                if let Admission::Failed(reason) = self.journal.admission() {
+                    return Err(format!("the journal stopped: {reason}"));
+                }
+                if !carried(len) {
+                    self.store_rewrites.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(StoreTapOutcome::Ignored)
+            }
+            WriteTapEvent::Written {
+                counter,
+                ingest_epoch,
+                batch,
+            } => {
+                crate::cell_durability::mark_rdf_store_path_written(store);
+                match rel.as_deref().filter(|_| carried(batch.len())) {
+                    Some(rel) => {
+                        self.journal
+                            .append_store_batch(rel, counter, ingest_epoch, batch)
+                            .map_err(|error| error.to_string())?;
+                        // A record the journal could not encode stood in a barrier.
+                        Ok(if self.journal.pending_barrier().is_some() {
+                            StoreTapOutcome::Barrier
+                        } else {
+                            StoreTapOutcome::Journaled
+                        })
+                    }
+                    None => {
+                        log::info!(
+                            "journal: a {} byte batch into {} is above the store batch limit \
+                             ({} bytes); an ingest barrier stands for it, a checkpoint makes it \
+                             durable",
+                            batch.len(),
+                            store.display(),
+                            limit
+                        );
+                        self.journal
+                            .ingest_barrier(rel.as_deref(), Some(ingest_epoch))
+                            .map_err(|error| error.to_string())?;
+                        Ok(StoreTapOutcome::Barrier)
+                    }
+                }
+            }
+            WriteTapEvent::IngestBefore { .. } => {
+                if let Admission::Failed(reason) = self.journal.admission() {
+                    return Err(format!("the journal stopped: {reason}"));
+                }
+                self.store_rewrites.fetch_add(1, Ordering::SeqCst);
+                Ok(StoreTapOutcome::Ignored)
+            }
+            WriteTapEvent::Ingested { ingest_epoch } => {
+                crate::cell_durability::mark_rdf_store_path_written(store);
+                self.journal
+                    .ingest_barrier(rel.as_deref(), Some(ingest_epoch))
+                    .map_err(|error| error.to_string())?;
+                Ok(StoreTapOutcome::Barrier)
+            }
         }
     }
 
@@ -414,6 +604,9 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
              memory before the capture"
                 .to_string()
         })?;
+        // Read before the cut: a store change the journal does not carry that the capture could
+        // hold moves it (`checkpoint` compares).
+        let rewrites = self.store_rewrites.load(Ordering::SeqCst);
         let cut = match self.journal.checkpoint_cut() {
             Ok(cut) => cut,
             Err(JournalError::Failed(reason)) => {
@@ -448,11 +641,16 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
                 cut.sealed.0
             );
         }
+        *lock(&self.capture_guard) = Some(CaptureGuard {
+            rewrites,
+            watermark: bounded.sealed,
+        });
         self.inner
             .begin_checkpoint_covering(profile_dir, trace, bounded)
     }
 
     fn abandon_checkpoint(&self, base: CheckpointBase) -> Result<(), String> {
+        lock(&self.capture_guard).take();
         self.inner.abandon_checkpoint(base)
     }
 
@@ -468,6 +666,28 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
         capture: Capture,
         trace: &FlushTrace,
     ) -> Result<CheckpointOutcome, String> {
+        // A store change the journal does not carry (a bulk load's ingest, an oversized batch)
+        // may be in this capture. Replaying a store's batches from before such a change over a
+        // capture that holds it would undo part of it (`oxigraph-tap-experiment.md` case I), so
+        // the capture is published only if every such change it could hold began before the
+        // cut and has its barrier at or below the watermark claimed: then every batch of that
+        // store from before the change lies at or below the watermark and is never replayed.
+        let guard = lock(&self.capture_guard).take();
+        if let Some(guard) = guard {
+            let now = self.store_rewrites.load(Ordering::SeqCst);
+            let barrier = self.journal.barrier_above(guard.watermark);
+            if now != guard.rewrites || barrier.is_some() {
+                drop(capture);
+                self.inner.abandon_checkpoint(base)?;
+                return Err(format!(
+                    "{CHECKPOINT_RACED_STORE_REWRITE} (store changes counted {} at the cut, {now} \
+                     now; first uncovered barrier above the watermark {}: {:?})",
+                    guard.rewrites,
+                    guard.watermark.0,
+                    barrier.map(|seq| seq.0)
+                ));
+            }
+        }
         let outcome = self.inner.checkpoint(base, capture, trace)?;
         if let CheckpointOutcome::Published(commit) = &outcome {
             if let Some(watermark) = commit.covers.journal {

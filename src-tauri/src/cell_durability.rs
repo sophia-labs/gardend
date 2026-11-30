@@ -408,6 +408,30 @@ pub(crate) fn mark_rdf_store_written(store: &oxigraph::store::Store) {
     }
 }
 
+/// The store at `store_path` (its directory, as the store caches key it) was written through a
+/// path no caller marks: the store's write tap saw a batch (or an ingest) commit, or replay
+/// applied a journaled batch to it. Complete by construction where the per-caller marks are
+/// not: every batch a tapped store commits passes here, before its journal record is
+/// appended, so a checkpoint that cuts the journal after that record also finds the store
+/// dirty (`docs/rdf-journal.md`, "Clean stores"). The global epoch advances even when the
+/// store has not been observed yet, which voids a hydrated-clean proof taken before it.
+pub(crate) fn mark_rdf_store_path_written(store_path: &Path) {
+    let Ok(mut bookkeeping) = store_backup_epochs().lock() else {
+        STORE_DIRTY_UNKNOWN.store(true, Ordering::Release);
+        let _ = next_store_write_epoch();
+        return;
+    };
+    let epoch = next_store_write_epoch();
+    if let Some(state) = bookkeeping.stores.get_mut(store_path) {
+        state.dirty = epoch;
+        if tracing_enabled() {
+            state
+                .evidence
+                .record(DirtyReason::RdfDirectHook, DirtyOrigin::Other, None);
+        }
+    }
+}
+
 pub(crate) fn mark_graph_rdf_stores_written_with_context(
     graph_id: &str,
     reason: DirtyReason,
@@ -916,18 +940,37 @@ fn flush_inner(
 /// A forced checkpoint through any plane: the stop sequence's final
 /// checkpoint (`durable_plane::stop_sequence`), and for the snapshot plane
 /// exactly [`flush_forced_detailed_with_trigger`].
+///
+/// A journaled plane abandons an attempt whose capture may hold a store change the journal
+/// cannot carry (a bulk load, an oversized batch) that began after the attempt's cut
+/// (`journal::plane::CHECKPOINT_RACED_STORE_REWRITE`); the attempt is then run again at once,
+/// a few times: the next cut lies after the change.
 pub(crate) fn checkpoint_forced_through(
     plane: &dyn DurablePlane,
     profile_dir: &Path,
     trigger: FlushTrigger,
 ) -> Result<(FlushOutcome, FlushAttemptOutcome), String> {
-    flush_inner_with_trigger_and_gate_wait(
-        plane,
-        profile_dir,
-        true,
-        trigger,
-        FORCED_FLUSH_GATE_WAIT,
-    )
+    let mut retries = 0u64;
+    loop {
+        let result = flush_inner_with_trigger_and_gate_wait(
+            plane,
+            profile_dir,
+            true,
+            trigger,
+            FORCED_FLUSH_GATE_WAIT,
+        );
+        match &result {
+            Err(error)
+                if retries < 5
+                    && error.starts_with(crate::journal::plane::CHECKPOINT_RACED_STORE_REWRITE) =>
+            {
+                retries += 1;
+                log::info!("checkpoint: {error}; taking it again (retry {retries})");
+                std::thread::sleep(Duration::from_millis(10 * retries));
+            }
+            _ => return result,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2260,7 +2303,7 @@ static RDF_STORE_ENUMERATION_PAUSE: OnceLock<Mutex<Option<RdfStoreEnumerationPau
     OnceLock::new();
 
 #[cfg(test)]
-fn install_rdf_store_enumeration_pause_for_test(
+pub(crate) fn install_rdf_store_enumeration_pause_for_test(
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 ) {

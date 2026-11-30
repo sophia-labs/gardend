@@ -50,6 +50,9 @@ pub(crate) fn open_profile_metadata_store(app: &AppHandle) -> Result<Arc<Store>,
             display_path(&store_path)
         )
     })?);
+    // The write tap (`durable_plane::store_tap`); the catalogue is derived, so the journal only
+    // marks it dirty.
+    crate::durable_plane::store_tap::register(&store, &store_path)?;
     stores.insert(store_path, Arc::clone(&store));
     Ok(store)
 }

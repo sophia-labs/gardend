@@ -188,6 +188,37 @@ fn journal_routed(record: JournalRecord<'_>) -> Option<JournalTicket> {
     })
 }
 
+/// One event of the write tap of the RDF store whose directory is `store`
+/// (`durable_plane::store_tap`), delivered under the store's tap lock. Reaches the plane activated
+/// for the store's path (`JoinedPlane::store_tap_event`): a batch becomes a `journal.store`
+/// record, a change the journal cannot carry a barrier. `Ok` at the cost of one atomic load when
+/// no plane is activated or the store lies under none. An error (the journal stopped) is the
+/// committer's: the write is on disk with no record, and the process is stopping.
+#[inline(always)]
+pub(crate) fn store_tap_event(
+    store: &Path,
+    event: oxigraph::store::WriteTapEvent<'_>,
+) -> Result<(), String> {
+    if !active() {
+        return Ok(());
+    }
+    store_tap_event_routed(store, event)
+}
+
+#[inline(never)]
+fn store_tap_event_routed(
+    store: &Path,
+    event: oxigraph::store::WriteTapEvent<'_>,
+) -> Result<(), String> {
+    let Some(plane) = plane_for(store) else {
+        return Ok(());
+    };
+    plane.store_tap_event(store, event).map_err(|reason| {
+        log::error!("journal store tap ({}): {reason}", store.display());
+        format!("{NOT_STORED}: {reason}")
+    })
+}
+
 // ------------------------------------------------- derived document records
 
 thread_local! {
