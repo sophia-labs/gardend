@@ -158,14 +158,25 @@ async fn store_by_graph(
     client: &Client,
     api: &LoopbackEndpoint,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    let dump = mcp(
-        client,
-        api,
-        "rdf_dump",
-        json!({"graphId": GRAPH, "format": "nquads"}),
-    )
-    .await
-    .expect("rdf_dump");
+    // A cell that has just booted may still answer that it is not ready: ask again, for a while.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let dump = loop {
+        match mcp(
+            client,
+            api,
+            "rdf_dump",
+            json!({"graphId": GRAPH, "format": "nquads"}),
+        )
+        .await
+        {
+            Ok(dump) => break dump,
+            Err(error) if tokio::time::Instant::now() < deadline => {
+                eprintln!("rdf_dump not answered yet: {error}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => panic!("rdf_dump: {error}"),
+        }
+    };
     let data = dump["data"].as_str().expect("the dump's data");
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for quad in RdfParser::from_format(RdfFormat::NQuads).for_slice(data.as_bytes()) {
