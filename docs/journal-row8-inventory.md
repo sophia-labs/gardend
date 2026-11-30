@@ -53,8 +53,9 @@ journal has no record for an empty directory, and a put creates its parents.
 ## Outside this grep
 
 - **RocksDB stores** (`store.oxigraph/`, `metadata.oxigraph/`, `omphalos/`): written by RocksDB, not by file calls.
-  Row 9 (the patched store's write tap) journals them; until then a store write is durable only through a
-  checkpoint, and a file helper writing inside a store directory stands in an ingest barrier.
+  Row 9 (the patched store's write tap) journals the authority stores' batches as `journal.store` records
+  ([rdf-journal.md](rdf-journal.md)); the catalogue (`metadata.oxigraph`) is derived. A file helper writing inside a
+  store directory still stands in an ingest barrier.
 - **The ledger crate's own writes** (`garden-ledger`): stream appends and in-place redactions are covered by the
   ledger records (`journal.ledger`), which replay through `Ledger::apply`; a stream's torn-tail cut at open
   happens on the disk being booted, never on graph state the journal holds.

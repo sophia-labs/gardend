@@ -244,13 +244,12 @@ record, replay makes true again exactly what hangs off it:
 | `graph.json` (every document save touches its content revision) | nothing | the RDF seed walk: the store's in-store seed marker no longer matches, so the next query re-materializes the graph record, the workspace and every document record replayed (newer than the marker) |
 | a ledger frame | nothing | the Emporium ledger fold: its watermark lives in the store beside its sink, so after a replay it is the checkpoint's, and the fold folds the replayed frames above it |
 
-**RDF after a replay.** Recovered by projection from journaled files: the graph record's triples and the workspace's (the
-seed walk), every replayed document's faces (Meaningful Object, flow board, PDF source and whiteboard lanes: the seed walk
-and the tail repair), and the Emporium ledger projections (the fold). Only as durable as the last checkpoint, until the
-patched store journals RocksDB batches (row 9): triples a writer puts into the store directly instead of deriving them from
-a journaled file, which are `sparql_update`, `rdf_load` (a bulk load is an ingest barrier, and its reply waits for a
-checkpoint), and the RDF-only writes the seed key names (memory, salience, song, semantic index) unless a file they come
-from is re-applied (not audited in this lane).
+**RDF after a replay.** Every batch an authority store committed is a `journal.store` record (row 9,
+[rdf-journal.md](rdf-journal.md)), so replay puts each store back exactly as it was at the crash's batch boundary:
+`sparql_update`, `rdf_load`, the memory, salience, song and semantic writes, and the derived triples too (the seed walk's,
+the materializers', the fold's). A bulk load, and a batch above the store batch limit, stand in an ingest barrier, and
+their replies wait for a checkpoint. What the engine re-derives after a replay (the seed walk when a replayed `graph.json`
+moved the seed key, the tail repair of replayed documents) is its ordinary recovery from a power cut at that boundary.
 
 ## Replay on boot
 
@@ -282,9 +281,12 @@ The hooks (`durable_plane::hooks`) reach the journaled plane activated for the p
 | `journal(File*)` in `storage_file_ops` | 7 | After the effect: a put (write, deferred-dir write, secret), a put of the target's bytes (copy, link), an append at the offset its descriptor landed at, a remove, a tree removal. Left out: whatever `durable_plane::classes` does not journal (process-local files, local secrets, derived files; [durable-plane.md](durable-plane.md), "What every file is"). A room projection's document record travels stripped of its projected fields (`hooks::derived_record_scope`). A write inside a RocksDB store directory stands in a barrier. Writes outside the helpers: [journal-row8-inventory.md](journal-row8-inventory.md). |
 | `journal_tree` after a graph's publication rename | 8 | A put of every file of the published directory at its final path; a new graph's store (its record's triples, rebuilt by the RDF seed walk) is left out, a duplicated graph's store stands in a barrier. |
 | `ingest_barrier` after a bulk load | 4, 9 | The store's path from the graph store cache, then `DurablePlane::ingest_barrier(path, None)`, then a checkpoint is requested at once (`hooks::request_checkpoint`). |
+| `store_tap_event` from every RDF store's write tap | 9 | Under the store's lock: before a write (or an ingest) that the journal will not carry, the change is counted; after a write, the store is marked dirty and the batch appended as `journal.store` (above the store batch limit: a barrier); after an ingest, a barrier. A barrier requests a checkpoint. See [rdf-journal.md](rdf-journal.md). |
 
 ### Reply rules (row 10)
 
+- **Every surface.** An MCP tool that may write and a loopback write route wait the same way after they succeed
+  (`mcp_tool_dispatch`, the router's journal middleware; [rdf-journal.md](rdf-journal.md), "Replies"). Reads never wait.
 - **Admission.** The CRDT operation queue asks before it queues anything: a write is refused (`storage unavailable:
   ...`) while `admission()` is `Lagging`, `Full` or `Failed`. Websocket frames and ledger appends ask the same.
 - **The wait.** After the operation has run and released the graph's queue, the reply awaits
@@ -344,5 +346,6 @@ is `cargo test --test journal_process_kill`. The cell's life (periodic checkpoin
 readiness through a slow replay, a sync reply in the middle of a commit, reads during a checkpoint's upload) is
 `cargo test --lib durable_plane::engine_tests::boot_` and `cargo test --test cell_life`.
 
-Not yet covered end to end: `journal.store` (no write tap exists until the Oxigraph patch, so an ordinary store write is
-durable only through a checkpoint).
+The RDF stores' batches (`journal.store`, row 9): `cargo test --lib journal::tests::store::`,
+`cargo test --lib durable_plane::store_tap_tests::` and `cargo test --test rdf_journal_process_kill`
+([rdf-journal.md](rdf-journal.md)).
