@@ -236,7 +236,8 @@ epoch refuses the commit (exit 4).
 `ObjectPlane::hydrate`, the path every object boot takes (the pointer, the manifest's hash, the graph binding, the
 storage format, every object's size and hash), and compared with the staged source: every file (path, size, BLAKE3; the
 `treeB3` digest), the document records (`graphs/*/documents/*/document.json`), the Y.Doc sidecars, and each `*.oxigraph`
-store opened read-only: all quads, default-graph quads, named-graph quads, named graphs, `doc:TipTapDocument` documents,
+store opened read-only (or, when an older Oxigraph's store lacks a column family a read-only open needs, a private copy
+opened read-write): all quads, default-graph quads, named-graph quads, named graphs, `doc:TipTapDocument` documents,
 distinct subjects and predicates (the restore drill's five numbers, `deploy/two-box/scripts/restore-drill.sh`), and a
 digest of every named graph's quad count. The report names no path or graph name, only counts and digests.
 

@@ -463,13 +463,53 @@ fn key128(text: &str) -> u128 {
     u128::from_le_bytes(bytes)
 }
 
-/// Open the RocksDB store at `dir` read-only and count it. In memory: one
-/// 16-byte key per distinct subject, predicate and document, and one counter
-/// per named graph.
-pub(crate) fn store_stats(dir: &Path, rel: &str) -> Result<StoreStats, String> {
+/// Count the RDF store at `dir`. It is opened read-only; a store an older
+/// Oxigraph wrote may lack a column family this one names, which only a
+/// read-write open creates, so then a private copy under `scratch` is opened
+/// read-write instead (the profile's own files are never opened for writing).
+/// In memory: one 16-byte key per distinct subject, predicate and document,
+/// and one counter per named graph.
+pub(crate) fn store_stats(dir: &Path, rel: &str, scratch: &Path) -> Result<StoreStats, String> {
+    match oxigraph::store::Store::open_read_only(dir) {
+        Ok(store) => count_store(&store, rel),
+        Err(read_only) => {
+            let copy = scratch.join(format!("rdf-{}", key128(rel)));
+            let _ = fs::remove_dir_all(&copy);
+            copy_dir(dir, &copy)?;
+            let store = oxigraph::store::Store::open(&copy).map_err(|error| {
+                format!(
+                    "open the RDF store {rel}: read-only ({read_only}), and a private copy \
+                     read-write ({error})"
+                )
+            })?;
+            let stats = count_store(&store, rel);
+            drop(store);
+            let _ = fs::remove_dir_all(&copy);
+            stats
+        }
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|error| format!("create {}: {error}", to.display()))?;
+    for entry in fs::read_dir(from).map_err(|error| format!("read {}: {error}", from.display()))? {
+        let entry = entry.map_err(|error| format!("read {}: {error}", from.display()))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("stat {}: {error}", entry.path().display()))?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)
+                .map_err(|error| format!("copy {}: {error}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn count_store(store: &oxigraph::store::Store, rel: &str) -> Result<StoreStats, String> {
     use oxigraph::model::{GraphName, Term};
-    let store = oxigraph::store::Store::open_read_only(dir)
-        .map_err(|error| format!("open the RDF store {rel} read-only: {error}"))?;
     let mut per_graph: BTreeMap<String, u64> = BTreeMap::new();
     let mut quads: u64 = 0;
     let mut default_graph_quads: u64 = 0;
@@ -517,10 +557,12 @@ pub(crate) fn store_stats(dir: &Path, rel: &str) -> Result<StoreStats, String> {
 }
 
 /// The comparison's view of the profile at `root`; `entries` is its tree when
-/// the caller already has it.
+/// the caller already has it; `scratch` takes private store copies when one
+/// must be opened read-write.
 fn profile_stats(
     root: &Path,
     entries: Option<Vec<(String, u64, String)>>,
+    scratch: &Path,
 ) -> Result<ProfileStats, String> {
     let entries = match entries {
         Some(entries) => entries,
@@ -559,7 +601,7 @@ fn profile_stats(
         for part in rel.split('/') {
             dir.push(part);
         }
-        store_stats_list.push(store_stats(&dir, rel)?);
+        store_stats_list.push(store_stats(&dir, rel, scratch)?);
     }
     Ok(ProfileStats {
         files: entries.len() as u64,
@@ -893,8 +935,8 @@ pub(crate) fn import_profile(spec: &ImportSpec) -> Result<ImportReport, ImportEr
                 hydrated_record.manifest_b3, record.manifest_b3
             )));
         }
-        let source = profile_stats(&staging, Some(source_tree)).map_err(failed)?;
-        let after = profile_stats(&target, None).map_err(failed)?;
+        let source = profile_stats(&staging, Some(source_tree), &run).map_err(failed)?;
+        let after = profile_stats(&target, None, &run).map_err(failed)?;
         // A graph that woke and checkpointed since its import hydrates newer
         // content; only the import itself can be compared file for file.
         let verified = hydrated_record.seq == IMPORT_SEQ;
@@ -906,7 +948,7 @@ pub(crate) fn import_profile(spec: &ImportSpec) -> Result<ImportReport, ImportEr
         }
         (source, Some(after), verified, elapsed_ms(started))
     } else {
-        let source = profile_stats(&staging, Some(source_tree)).map_err(failed)?;
+        let source = profile_stats(&staging, Some(source_tree), &run).map_err(failed)?;
         (source, None, false, 0)
     };
     timings.verify_ms = verify_ms;
@@ -1044,7 +1086,7 @@ pub(crate) fn verify_checkpoint(spec: &VerifySpec) -> Result<VerifyReport, Impor
     )
     .map_err(|error| ImportError::Verify(format!("hydrate: {error}")))?;
     let hydrate_ms = elapsed_ms(started);
-    let hydrated = profile_stats(&run.join("profile"), None).map_err(failed)?;
+    let hydrated = profile_stats(&run.join("profile"), None, &run).map_err(failed)?;
     let mut mismatches = Vec::new();
     if let Some(expected) = &spec.expect_manifest_b3 {
         if &record.manifest_b3 != expected {

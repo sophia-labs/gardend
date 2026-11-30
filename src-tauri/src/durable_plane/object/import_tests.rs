@@ -287,7 +287,10 @@ fn import_a_profile_round_trips_files_documents_and_quads() {
     )
     .expect("hydrate as a cell");
     assert_eq!(record, report.pointer);
-    assert_eq!(profile_stats(&fresh, None).unwrap(), report.source);
+    assert_eq!(
+        profile_stats(&fresh, None, &root.join("scratch")).unwrap(),
+        report.source
+    );
 }
 
 /// Run twice: the second run is `already-imported` and stores nothing new. A
