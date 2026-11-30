@@ -1,6 +1,7 @@
 //! Argument parsing and dispatch for the self-host verbs. `parse` answers
-//! `None` for anything that is not one of them, so plain `gardend` (and the
-//! older `--version` / `--check-update` / `update`) keeps its old path.
+//! `None` only for plain `gardend` (the hosted cell, `gardend cell`) and the
+//! older `--version` / `--check-update` / `update`, which keep their old path.
+//! Any other unknown verb is a usage error: it never boots an engine.
 
 use super::chat;
 use super::index::{self, IndexArgs};
@@ -8,7 +9,7 @@ use super::load::{self, LoadArgs};
 use super::service::{self, ServiceArgs};
 use super::tokens::{self, TokenCreateArgs, GRANT_PROFILES};
 use super::{
-    ensure_profile_dir, ensure_profile_key, open_url, process_env, resolve_port,
+    ensure_profile_dir, ensure_profile_key, open_url, process_env, resolve_home, resolve_port,
     resolve_profile_dir, serving_now, Env,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,14 @@ pub struct ServeArgs {
 pub enum Command {
     Help(Option<String>),
     Serve(ServeArgs),
+    /// `gardend cell`: the hosted cell, configured by GARDEN_* variables;
+    /// what plain `gardend` (no verb) does.
+    Cell,
+    /// `gardend home [--json]`: the profile the home rule picks, and why.
+    Home {
+        profile_dir: Option<String>,
+        json: bool,
+    },
     /// `gardend load`: stream an RDF file into a graph (bulk loader).
     Load(LoadArgs),
     /// `gardend index`: turn `find` on (and build its entity index) or off.
@@ -41,6 +50,11 @@ pub enum Command {
     ServiceInstall(ServiceArgs),
     ServiceUninstall,
     ServiceStatus,
+    /// `gardend service status <id>`: one supervised service.
+    ServiceStatusOf {
+        service: String,
+        profile_dir: Option<String>,
+    },
     /// `gardend chat key set`: the model key from standard input.
     ChatKeySet {
         profile_dir: Option<String>,
@@ -68,6 +82,12 @@ pub enum Command {
     ServiceEnable {
         service: String,
         enabled: bool,
+        /// `--grant <g> --graph <id>...`: the owner's consent to the named
+        /// narrow grant a service's manifest requests (enable only).
+        grant: Option<crate::local_service_host::ServiceGrant>,
+        /// `--no-grant` (enable only): withdraw an earlier consent. Without
+        /// it and without `--grant`, enable leaves the consent as it stands.
+        withdraw: bool,
         profile_dir: Option<String>,
     },
     /// W6: the visitors' folder of a public Sophia.
@@ -92,12 +112,15 @@ gardend: the Sophia engine. Run your own Sophia with it.
 
   gardend serve [--profile <dir>] [--port <n>]
       Run Sophia on http://127.0.0.1:7674 and print the link to open.
+  gardend cell
+      Run as a hosted cell (one graph's engine behind a gateway, or the
+      engine sophia-mcp starts), configured by GARDEN_* environment variables.
   gardend url [--profile <dir>] [--port <n>]
       Print that link again (it carries the profile's key).
-  gardend token create --label <name> [--grant read-only|authoring|member|rdf-admin|session-all]
-                       [--expires-days <n>] [--profile-dir <dir>] [--json]
-  gardend token list [--profile-dir <dir>] [--json]
-  gardend token revoke <id> [--profile-dir <dir>]
+  gardend token create --label <name> [--grant read-only|authoring|member|rdf-admin|grapevine|session-all]
+                       [--graph <id>]... [--expires <duration>] [--profile <dir>] [--json]
+  gardend token list [--profile <dir>] [--json]
+  gardend token revoke <id> [--profile <dir>]
       Scoped, expiring tokens for other people, devices and agents
       (give agents --grant member).
   gardend service install [--profile <dir>] [--port <n>] [--print]
@@ -123,11 +146,16 @@ gardend: the Sophia engine. Run your own Sophia with it.
       any language) and build its index; --off turns it off.
   gardend --version [--json] | --check-update | update
 
-The profile directory is --profile (--profile-dir for `token`), else
-GARDEN_PROFILE_DIR, else ~/Library/Application Support/Sophia (macOS),
-~/.local/share/sophia (Linux) or %LOCALAPPDATA%\\Sophia (Windows).
-`gardend <verb> --help` says more. With no verb, gardend runs as a hosted cell,
-configured by GARDEN_* environment variables.
+  gardend home [--profile <dir>] [--json]
+      Print the profile (the Sophia home) the verbs use, and why.
+
+The profile directory (the Sophia home) is --profile (or --profile-dir), else
+SOPHIA_HOME, else SOPHIA_MCP_PROFILE_DIR or GARDEN_PROFILE_DIR, else the first
+that exists of ~/sophia, the application-data profile (~/Library/Application
+Support/Sophia on macOS, ~/.local/share/sophia on Linux, %LOCALAPPDATA%\\Sophia
+on Windows) and ~/.sophia-mcp/profile, else ~/sophia. `sophia home` uses the
+same rule. `gardend <verb> --help` says more. With no verb at all, gardend runs as a
+hosted cell, like `gardend cell`; an unknown verb is an error (exit 2).
 ";
 
 const SERVE_HELP: &str = "\
@@ -137,8 +165,8 @@ Runs Sophia for one profile on 127.0.0.1 and, once it is ready, prints
 
   Open Sophia: http://127.0.0.1:<port>/#key=<key>
 
-  --profile <dir>  the profile (default: GARDEN_PROFILE_DIR, else the per-OS
-                   default; see `gardend --help`). Created if missing. An
+  --profile <dir>  the profile (default: the home rule; `gardend home` names
+                   it, `gardend --help` says the rule). Created if missing. An
                    unpacked \"Download my gardens\" folder is a profile.
   --port <n>       default GARDEN_LOOPBACK_PORT, else 7674.
 
@@ -149,6 +177,47 @@ tokens instead. A `ui/` folder next to the gardend binary is served as the app
 when GARDEN_UI_DIR is unset; without one, Sophia serves its API and MCP only.
 Ctrl-C stops it after a final flush.
 ";
+
+const CELL_HELP: &str = "\
+gardend cell
+
+Runs the engine as a hosted cell: one profile, no link printed, configured
+only by environment variables (container images, a gateway, and sophia-mcp's
+local backend start it this way). Plain `gardend` with no verb does the same.
+
+  GARDEN_PROFILE_DIR     the profile directory (without it, a fresh temporary
+                         directory: nothing is kept)
+  GARDEN_LOOPBACK_HOST   bind host (default 127.0.0.1)
+  GARDEN_LOOPBACK_PORT   bind port (default 0: any free port)
+  GARDEN_LOOPBACK_TOKEN  bearer token (default: random per run)
+  GARDEN_DURABLE_DIR     durable snapshot directory (hydrate and flush)
+
+<profile>/loopback.json names the running cell (port, token, pid, version);
+a clean stop (SIGTERM, Ctrl-C, idle) removes it, a crash leaves it.
+";
+
+const HOME_HELP: &str = "\
+gardend home [--profile <dir>] [--json]
+
+Prints the profile directory (the Sophia home) the verbs use and the rule that
+chose it; --json prints {\"home\", \"reason\", \"rule\"} as `sophia home --json`
+does. Reads only: creates nothing. The order:
+
+  flag                           --profile <dir> (or --profile-dir)
+  env:SOPHIA_HOME                SOPHIA_HOME
+  env:SOPHIA_MCP_PROFILE_DIR     SOPHIA_MCP_PROFILE_DIR (legacy)
+  env:GARDEN_PROFILE_DIR         GARDEN_PROFILE_DIR (legacy)
+  existing:~/sophia              ~/sophia, if it exists
+  existing:app-data              the OS application-data profile, if it exists
+  existing:~/.sophia-mcp/profile ~/.sophia-mcp/profile, if it exists
+  default:~/sophia               otherwise ~/sophia
+
+A hosted cell (no verb, `gardend cell`) reads GARDEN_PROFILE_DIR only.
+";
+
+const USAGE: &str =
+    "usage: gardend serve|cell|home|url|token|service|chat|visitors|load|index|help ... \
+| --version [--json] | --check-update | update  (gardend --help)";
 
 const VISITORS_HELP: &str = "\
 gardend visitors status [--profile <dir>]
@@ -179,22 +248,37 @@ one serves the profile, else the port it would use and the profile's key.
 ";
 
 const TOKEN_HELP: &str = "\
-gardend token create --label <name> [--grant <grant>] [--expires-days <n>]
-                     [--profile-dir <dir>] [--json]
-gardend token list [--profile-dir <dir>] [--json]
-gardend token revoke <id> [--profile-dir <dir>]
+gardend token create --label <name> [--grant <grant>] [--graph <id>]...
+                     [--expires <90s|10m|12h|30d> | --expires-days <n>]
+                     [--profile <dir>] [--json]
+gardend token list [--profile <dir>] [--json]
+gardend token revoke <id> [--profile <dir>]
 
 Client tokens for one profile, sent as \"Authorization: Bearer <token>\" to the
 REST API and /mcp. `create` prints the secret once; the profile keeps only its
-hash. Grants (--grant, also --profile):
+hash. --profile <dir> is the profile directory, as in every verb (--profile-dir
+works too); `--profile <grant>` still names a grant, deprecated. Grants (--grant):
   read-only    read graphs, documents, search, RDF queries (the default)
-  authoring    read and write documents, workspace, artifacts, wires; no MCP tools
+  authoring    read and write documents, workspace, artifacts, wires
   member       every read, authoring's writes and MCP tools; no deletes, graph
                creation, imports or restores, RDF loads or updates. For agents:
                the grant Cloudflare Access members get
   rdf-admin    query, load, update and dump RDF
+  grapevine    a chat bridge on named graphs (needs --graph): list and open
+               them, query their RDF, update only its own lanes (never
+               :user:rdf), run their Operations
+  grapevine-sessions
+               grapevine, and drive the owner's agent sessions on those
+               graphs (people in a chat room may ask the owner's agents to
+               act with the owner's authority); no other part of Compute
   session-all  every scope, like the master key
---expires-days: 1 to 365 (default 30). `revoke` takes the id or the first
+On /mcp every grant may call the tools whose own scopes it holds, and
+tools/list shows a read-only, authoring or rdf-admin token only those.
+--graph (repeatable, or a comma list) limits the token to those graphs: any
+other is 403, and list_graphs and /me/capabilities show only them. Without it
+the token reaches every graph its grant does. --expires takes a duration,
+--expires-days days: 1 second to 365 days (default 30 days); an expired token
+is 401 with \"expired\" in the body. `revoke` takes the id or the first
 characters `list` shows. A running gardend needs no restart: it reads the
 token store on every request.
 ";
@@ -203,10 +287,11 @@ const SERVICE_HELP: &str = "\
 gardend service install [--profile <dir>] [--port <n>] [--print]
 gardend service uninstall
 gardend service status
+gardend service status <id> [--profile <dir>]
 gardend service env set <NAME> [--service <id>] [--profile <dir>]
 gardend service env unset <NAME> [--service <id>] [--profile <dir>]
 gardend service env list [--service <id>] [--profile <dir>]
-gardend service enable <id> [--profile <dir>]
+gardend service enable <id> [--grant <grant> --graph <id>... | --no-grant] [--profile <dir>]
 gardend service disable <id> [--profile <dir>]
 
 install writes and starts a user service running
@@ -245,6 +330,24 @@ When a gardend serves the profile, enable starts the service now and disable
 stops it. GARDEN_<ID>_AUTOSTART=0 in gardend's environment keeps a service
 off whatever the profile says. A workflow run through gardend's MCP
 (`workflow_run_start`) still starts Sophia Compute when it is needed.
+
+--grant: a service's own token holds the member grant. A service whose
+service.json requests a narrow named grant (`\"requestsGrant\": \"grapevine\"`)
+holds it, in place of member and limited to the graphs you name, only once
+you consent here; the manifest alone never gives it:
+
+  gardend service enable grapevine --grant grapevine --graph notes
+
+The consent stays until you withdraw it (<profile>/services/<id>.grant.json):
+enable without --grant leaves it as it stands; `enable <id> --no-grant` and
+disable withdraw it. A grant the service's manifest does not request is
+refused.
+
+status <id>: what the supervisor says of one service. A service that needs
+the owner exits with code 78 after writing one line `needs-owner: <reason>`
+(stdout or stderr); gardend does not restart it, nor start it at boot, and
+status shows the reason (<profile>/services/<id>.needs-owner) until enable,
+or a start, starts it again.
 ";
 
 const CHAT_HELP: &str = "\
@@ -426,13 +529,59 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
             Ok(args) => Ok(Some(Command::Url(args))),
             Err(()) => help("url"),
         },
+        "cell" => {
+            let parsed = split(rest, &[], &[], CELL_HELP)?;
+            if parsed.help {
+                return help("cell");
+            }
+            no_positionals(&parsed, CELL_HELP)?;
+            Ok(Some(Command::Cell))
+        }
+        "home" => {
+            let parsed = split(
+                rest,
+                &["--profile", "--profile-dir"],
+                &["--json"],
+                HOME_HELP,
+            )?;
+            if parsed.help {
+                return help("home");
+            }
+            no_positionals(&parsed, HOME_HELP)?;
+            Ok(Some(Command::Home {
+                profile_dir: profile_dir_flag(&parsed, HOME_HELP)?,
+                json: parsed.switches.contains("--json"),
+            }))
+        }
         "token" => parse_token(rest),
         "service" => parse_service(rest),
         "chat" => parse_chat(rest),
         "load" => parse_load(rest),
         "index" => parse_index(rest),
         "visitors" => parse_visitors(rest),
-        _ => Ok(None),
+        // The older commands, handled in gardend's main.
+        _ if verb == "update" || args.iter().any(|a| is_version_or_check_update(a)) => Ok(None),
+        other => Err(format!("unknown command {other:?}\n{USAGE}")),
+    }
+}
+
+fn is_version_or_check_update(arg: &str) -> bool {
+    matches!(arg, "--version" | "-V" | "--check-update")
+}
+
+/// `token create`'s directory and, deprecated, its grant: `--profile` used to
+/// name the grant. A grant id there keeps that meaning (with a note on
+/// stderr); anything else is the directory, as in every other verb.
+fn token_profile(parsed: &Parsed) -> Result<(Option<String>, Option<String>), String> {
+    match parsed.value("--profile") {
+        Some(grant) if GRANT_PROFILES.contains(&grant.as_str()) => {
+            eprintln!(
+                "gardend: `token create --profile {grant}` is deprecated: use --grant {grant} \
+                 (--profile is the profile directory)"
+            );
+            Ok((parsed.value("--profile-dir"), Some(grant)))
+        }
+        _ => Ok((profile_dir_flag(parsed, TOKEN_HELP)?, None)),
     }
 }
 
@@ -445,6 +594,34 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
     match action {
         "-h" | "--help" | "help" => help,
         "create" => {
+            // `--graph` repeats (or takes a comma list): taken out before the
+            // single-valued flags are split.
+            let mut graphs = Vec::new();
+            let mut others = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                let value = match word.split_once('=') {
+                    Some(("--graph", value)) => Some(value.to_string()),
+                    _ if word == "--graph" => Some(
+                        words
+                            .next()
+                            .cloned()
+                            .ok_or_else(|| format!("--graph needs a value\n\n{TOKEN_HELP}"))?,
+                    ),
+                    _ => None,
+                };
+                match value {
+                    Some(value) => graphs.extend(
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|graph| !graph.is_empty())
+                            .map(str::to_string),
+                    ),
+                    None => others.push(word.clone()),
+                }
+            }
+            let rest = others.as_slice();
             let parsed = split(
                 rest,
                 &[
@@ -452,6 +629,7 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
                     "--profile",
                     "--grant",
                     "--expires-days",
+                    "--expires",
                     "--profile-dir",
                 ],
                 &["--json"],
@@ -468,10 +646,11 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
                 .ok_or_else(|| {
                     format!("token create needs --label <name>, so you can tell tokens apart\n\n{TOKEN_HELP}")
                 })?;
-            let grant = match (parsed.value("--profile"), parsed.value("--grant")) {
+            let (profile_dir, legacy_grant) = token_profile(&parsed)?;
+            let grant = match (legacy_grant, parsed.value("--grant")) {
                 (Some(_), Some(_)) => {
                     return Err(format!(
-                        "give --grant or --profile (the same thing), not both\n\n{TOKEN_HELP}"
+                        "give --grant or --profile <grant>, not both\n\n{TOKEN_HELP}"
                     ))
                 }
                 (one, other) => one.or(other).unwrap_or_else(|| "read-only".to_string()),
@@ -490,27 +669,44 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
                     })
                 })
                 .transpose()?;
+            let expires_seconds = parsed
+                .value("--expires")
+                .map(|value| super::tokens::parse_duration_seconds(&value))
+                .transpose()
+                .map_err(|error| format!("{error}\n\n{TOKEN_HELP}"))?;
+            if expires_seconds.is_some() && expires_days.is_some() {
+                return Err(format!(
+                    "give --expires or --expires-days, not both\n\n{TOKEN_HELP}"
+                ));
+            }
             Ok(Some(Command::TokenCreate(TokenCreateArgs {
                 label,
                 grant,
                 expires_days,
-                profile_dir: parsed.value("--profile-dir"),
+                expires_seconds,
+                graphs,
+                profile_dir,
                 json: parsed.switches.contains("--json"),
             })))
         }
         "list" => {
-            let parsed = split(rest, &["--profile-dir"], &["--json"], TOKEN_HELP)?;
+            let parsed = split(
+                rest,
+                &["--profile", "--profile-dir"],
+                &["--json"],
+                TOKEN_HELP,
+            )?;
             if parsed.help {
                 return help;
             }
             no_positionals(&parsed, TOKEN_HELP)?;
             Ok(Some(Command::TokenList {
-                profile_dir: parsed.value("--profile-dir"),
+                profile_dir: profile_dir_flag(&parsed, TOKEN_HELP)?,
                 json: parsed.switches.contains("--json"),
             }))
         }
         "revoke" => {
-            let parsed = split(rest, &["--profile-dir"], &[], TOKEN_HELP)?;
+            let parsed = split(rest, &["--profile", "--profile-dir"], &[], TOKEN_HELP)?;
             if parsed.help {
                 return help;
             }
@@ -519,7 +715,7 @@ fn parse_token(rest: &[String]) -> Result<Option<Command>, String> {
             };
             Ok(Some(Command::TokenRevoke {
                 id: id.clone(),
-                profile_dir: parsed.value("--profile-dir"),
+                profile_dir: profile_dir_flag(&parsed, TOKEN_HELP)?,
             }))
         }
         other => Err(format!("unknown token action {other:?}\n\n{TOKEN_HELP}")),
@@ -602,7 +798,45 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
             }
         }
         "enable" | "disable" => {
-            let parsed = split(rest, &["--profile", "--profile-dir"], &[], SERVICE_HELP)?;
+            // `--graph` repeats (or takes a comma list), as for tokens.
+            let mut graphs = Vec::new();
+            let mut others = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                let value = match word.split_once('=') {
+                    Some(("--graph", value)) => Some(value.to_string()),
+                    _ if word == "--graph" => Some(
+                        words
+                            .next()
+                            .cloned()
+                            .ok_or_else(|| format!("--graph needs a value\n\n{SERVICE_HELP}"))?,
+                    ),
+                    _ => None,
+                };
+                match value {
+                    Some(value) => graphs.extend(
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|graph| !graph.is_empty())
+                            .map(str::to_string),
+                    ),
+                    None => others.push(word.clone()),
+                }
+            }
+            let rest = others.as_slice();
+            let parsed = split(
+                rest,
+                &["--profile", "--profile-dir", "--grant"],
+                &["--no-grant"],
+                SERVICE_HELP,
+            )?;
+            let withdraw = parsed.switches.contains("--no-grant");
+            if withdraw && (action == "disable" || parsed.value("--grant").is_some()) {
+                return Err(format!(
+                    "--no-grant goes with enable alone (disable withdraws a grant already)\n\n{SERVICE_HELP}"
+                ));
+            }
             if parsed.help {
                 return help;
             }
@@ -611,9 +845,54 @@ fn parse_service(rest: &[String]) -> Result<Option<Command>, String> {
                     "service {action} takes one service id (choreograph, vehicle, ...)\n\n{SERVICE_HELP}"
                 ));
             };
+            let grant = match parsed.value("--grant") {
+                None if graphs.is_empty() => None,
+                None => {
+                    return Err(format!(
+                        "--graph names the graphs of a grant: give --grant <grant> too\n\n{SERVICE_HELP}"
+                    ))
+                }
+                Some(_) if action == "disable" => {
+                    return Err(format!(
+                        "disable withdraws a service's grant; it takes no --grant\n\n{SERVICE_HELP}"
+                    ))
+                }
+                Some(grant) => {
+                    if !crate::loopback_token_grants::grant_requires_graph_list(&grant) {
+                        return Err(format!(
+                            "a service may be given only a graph-limited grant (grapevine, grapevine-sessions, compute), not {grant:?}\n\n{SERVICE_HELP}"
+                        ));
+                    }
+                    if graphs.is_empty() {
+                        return Err(format!(
+                            "the {grant} grant is given only for named graphs: add --graph <id>\n\n{SERVICE_HELP}"
+                        ));
+                    }
+                    graphs.sort();
+                    graphs.dedup();
+                    Some(crate::local_service_host::ServiceGrant { grant, graphs })
+                }
+            };
             Ok(Some(Command::ServiceEnable {
                 service: service.clone(),
                 enabled: action == "enable",
+                grant,
+                withdraw,
+                profile_dir: profile_dir_flag(&parsed, SERVICE_HELP)?,
+            }))
+        }
+        "status" if rest.first().is_some_and(|word| !word.starts_with('-')) => {
+            let parsed = split(rest, &["--profile", "--profile-dir"], &[], SERVICE_HELP)?;
+            if parsed.help {
+                return help;
+            }
+            let [service] = parsed.positionals.as_slice() else {
+                return Err(format!(
+                    "service status takes at most one service id\n\n{SERVICE_HELP}"
+                ));
+            };
+            Ok(Some(Command::ServiceStatusOf {
+                service: service.clone(),
                 profile_dir: profile_dir_flag(&parsed, SERVICE_HELP)?,
             }))
         }
@@ -810,6 +1089,8 @@ fn parse_index(rest: &[String]) -> Result<Option<Command>, String> {
 pub(crate) fn help_text(topic: Option<&str>) -> &'static str {
     match topic {
         Some("serve") => SERVE_HELP,
+        Some("cell") => CELL_HELP,
+        Some("home") => HOME_HELP,
         Some("url") => URL_HELP,
         Some("token") => TOKEN_HELP,
         Some("service") => SERVICE_HELP,
@@ -821,7 +1102,7 @@ pub(crate) fn help_text(topic: Option<&str>) -> &'static str {
     }
 }
 
-/// Run every verb except `serve` (which boots the engine in gardend's own
+/// Run every verb except `serve` and `cell` (which boot the engine in gardend's own
 /// `main`). Returns the process exit code.
 pub fn run(command: Command) -> i32 {
     let env: Env = &process_env;
@@ -829,6 +1110,27 @@ pub fn run(command: Command) -> i32 {
     let outcome: Result<(String, i32), String> = match command {
         Command::Help(topic) => Ok((help_text(topic.as_deref()).to_string(), 0)),
         Command::Serve(_) => Err("serve boots the engine from gardend's main".to_string()),
+        Command::Cell => Err("cell boots the engine from gardend's main".to_string()),
+        Command::Home { profile_dir, json } => {
+            resolve_home(profile_dir.as_deref(), os, env).map(|resolved| {
+                let text = if json {
+                    // Key order and bytes as `sophia home --json` prints them.
+                    let out = serde_json::json!({
+                        "home": resolved.dir.display().to_string(),
+                        "reason": resolved.rule.describe(),
+                        "rule": resolved.rule.id(),
+                    });
+                    format!("{out}\n")
+                } else {
+                    format!(
+                        "{}\n  chosen because: {}\n",
+                        resolved.dir.display(),
+                        resolved.rule.describe()
+                    )
+                };
+                (text, 0)
+            })
+        }
         Command::Load(args) => resolve_profile_dir(args.profile.as_deref(), os, env)
             .and_then(|dir| load::load(&dir, &args))
             .map(|text| (text, 0)),
@@ -854,6 +1156,12 @@ pub fn run(command: Command) -> i32 {
         Command::ServiceStatus => {
             service::status(env).map(|(text, running)| (text, if running { 0 } else { 3 }))
         }
+        Command::ServiceStatusOf {
+            service,
+            profile_dir,
+        } => resolve_profile_dir(profile_dir.as_deref(), os, env)
+            .and_then(|dir| chat::service_status(&dir, &service))
+            .map(|text| (text, 0)),
         Command::ChatKeySet { profile_dir } => resolve_profile_dir(profile_dir.as_deref(), os, env)
             .and_then(|dir| {
                 chat::read_value_from_stdin(
@@ -895,9 +1203,18 @@ pub fn run(command: Command) -> i32 {
         Command::ServiceEnable {
             service,
             enabled,
+            grant,
+            withdraw,
             profile_dir,
         } => resolve_profile_dir(profile_dir.as_deref(), os, env)
-            .and_then(|dir| chat::set_enabled(&dir, &service, enabled))
+            .and_then(|dir| {
+                let consent = match (&grant, enabled, withdraw) {
+                    (Some(grant), _, _) => chat::Consent::Give(grant),
+                    (None, false, _) | (None, true, true) => chat::Consent::Withdraw,
+                    (None, true, false) => chat::Consent::Keep,
+                };
+                chat::set_enabled(&dir, &service, enabled, consent)
+            })
             .map(|text| (text, 0)),
         Command::Visitors {
             action,
@@ -963,7 +1280,41 @@ mod tests {
         assert_eq!(parse(&argv(&["--version"])).unwrap(), None);
         assert_eq!(parse(&argv(&["--check-update"])).unwrap(), None);
         assert_eq!(parse(&argv(&["update", "--check"])).unwrap(), None);
-        assert_eq!(parse(&argv(&["something-else"])).unwrap(), None);
+        assert_eq!(parse(&argv(&["update"])).unwrap(), None);
+        assert_eq!(parse(&argv(&["--version", "--json"])).unwrap(), None);
+        assert_eq!(parse(&argv(&["--json", "--version"])).unwrap(), None);
+        assert_eq!(parse(&argv(&["-V"])).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unknown_verb_is_a_usage_error_and_cell_names_the_hosted_cell() {
+        for bogus in [
+            &["something-else"][..],
+            &["bogus", "--port", "1"],
+            &["--porty"],
+        ] {
+            let error = parse(&argv(bogus)).unwrap_err();
+            assert!(error.contains("unknown command"), "{error}");
+            assert!(error.contains("usage: gardend"), "{error}");
+        }
+        assert_eq!(parse(&argv(&["cell"])).unwrap(), Some(Command::Cell));
+        assert_eq!(
+            parse(&argv(&["cell", "--help"])).unwrap(),
+            Some(Command::Help(Some("cell".to_string())))
+        );
+        assert!(parse(&argv(&["cell", "extra"])).is_err());
+        assert!(parse(&argv(&["cell", "--port", "1"])).is_err());
+        assert!(help_text(Some("cell")).contains("GARDEN_LOOPBACK_PORT"));
+        assert_eq!(
+            parse(&argv(&["home", "--json", "--profile", "/p"])).unwrap(),
+            Some(Command::Home {
+                profile_dir: Some("/p".to_string()),
+                json: true
+            })
+        );
+        assert!(parse(&argv(&["home", "extra"])).is_err());
+        assert!(help_text(Some("home")).contains("existing:~/.sophia-mcp/profile"));
+        assert!(help_text(None).contains("gardend cell"));
     }
 
     #[test]
@@ -1042,6 +1393,8 @@ mod tests {
                 label: "lucy-phone".to_string(),
                 grant: "authoring".to_string(),
                 expires_days: Some(365),
+                expires_seconds: None,
+                graphs: Vec::new(),
                 profile_dir: Some("/data/sophia".to_string()),
                 json: true,
             }))
@@ -1101,13 +1454,51 @@ mod tests {
         assert!(parse(&argv(&["token", "create"]))
             .unwrap_err()
             .contains("--label"));
+        let Some(Command::TokenCreate(by_dir)) = parse(&argv(&[
+            "token",
+            "create",
+            "--label",
+            "a",
+            "--profile",
+            "root",
+        ]))
+        .unwrap() else {
+            panic!("token create --profile <dir>");
+        };
+        assert_eq!(
+            (by_dir.profile_dir.as_deref(), by_dir.grant.as_str()),
+            (Some("root"), "read-only"),
+            "--profile that is not a grant id is the directory, as in every verb"
+        );
+        let Some(Command::TokenCreate(by_dir)) = parse(&argv(&[
+            "token",
+            "create",
+            "--label",
+            "a",
+            "--grant",
+            "member",
+            "--profile",
+            "/data/sophia",
+        ]))
+        .unwrap() else {
+            panic!("token create --grant member --profile <dir>");
+        };
+        assert_eq!(by_dir.profile_dir.as_deref(), Some("/data/sophia"));
+        assert_eq!(by_dir.grant, "member");
         assert!(parse(&argv(&[
             "token",
             "create",
             "--label",
             "a",
             "--profile",
-            "root"
+            "/p",
+            "--profile-dir",
+            "/q"
+        ]))
+        .unwrap_err()
+        .contains("not both"));
+        assert!(parse(&argv(&[
+            "token", "create", "--label", "a", "--grant", "root"
         ]))
         .unwrap_err()
         .contains("unknown grant"));
@@ -1143,6 +1534,20 @@ mod tests {
             .unwrap(),
             Some(Command::TokenRevoke {
                 id: "3f2a9c1e".to_string(),
+                profile_dir: Some("/p".to_string())
+            })
+        );
+        assert_eq!(
+            parse(&argv(&["token", "list", "--profile", "/p"])).unwrap(),
+            Some(Command::TokenList {
+                profile_dir: Some("/p".to_string()),
+                json: false
+            })
+        );
+        assert_eq!(
+            parse(&argv(&["token", "revoke", "3f2a", "--profile=/p"])).unwrap(),
+            Some(Command::TokenRevoke {
+                id: "3f2a".to_string(),
                 profile_dir: Some("/p".to_string())
             })
         );
@@ -1222,6 +1627,8 @@ mod tests {
             Some(Command::ServiceEnable {
                 service: "choreograph".to_string(),
                 enabled: true,
+                grant: None,
+                withdraw: false,
                 profile_dir: None,
             })
         );
@@ -1230,10 +1637,72 @@ mod tests {
             Some(Command::ServiceEnable {
                 service: "vehicle".to_string(),
                 enabled: false,
+                grant: None,
+                withdraw: false,
                 profile_dir: Some("/p".to_string()),
             })
         );
+        assert_eq!(
+            parse(&argv(&[
+                "service",
+                "enable",
+                "grapevine",
+                "--grant",
+                "grapevine",
+                "--graph",
+                "b,a"
+            ]))
+            .unwrap(),
+            Some(Command::ServiceEnable {
+                service: "grapevine".to_string(),
+                enabled: true,
+                grant: Some(crate::local_service_host::ServiceGrant {
+                    grant: "grapevine".to_string(),
+                    graphs: vec!["a".to_string(), "b".to_string()],
+                }),
+                withdraw: false,
+                profile_dir: None,
+            })
+        );
+        assert!(parse(&argv(&["service", "enable", "g", "--grant", "grapevine"])).is_err());
+        assert!(parse(&argv(&[
+            "service", "enable", "g", "--grant", "member", "--graph", "a"
+        ]))
+        .is_err());
+        assert!(parse(&argv(&["service", "enable", "g", "--graph", "a"])).is_err());
+        assert!(parse(&argv(&[
+            "service",
+            "disable",
+            "g",
+            "--grant",
+            "grapevine",
+            "--graph",
+            "a"
+        ]))
+        .is_err());
         assert!(parse(&argv(&["service", "enable"])).is_err());
+        assert_eq!(
+            parse(&argv(&["service", "enable", "grapevine", "--no-grant"])).unwrap(),
+            Some(Command::ServiceEnable {
+                service: "grapevine".to_string(),
+                enabled: true,
+                grant: None,
+                withdraw: true,
+                profile_dir: None,
+            })
+        );
+        assert!(parse(&argv(&["service", "disable", "grapevine", "--no-grant"])).is_err());
+        assert!(parse(&argv(&[
+            "service",
+            "enable",
+            "g",
+            "--no-grant",
+            "--grant",
+            "grapevine",
+            "--graph",
+            "a"
+        ]))
+        .is_err());
         assert!(parse(&argv(&["service", "enable", "a", "b"])).is_err());
         assert!(help_text(Some("service")).contains("gardend service enable choreograph"));
         assert!(help_text(None).contains("gardend service enable | disable <id>"));
@@ -1301,7 +1770,7 @@ mod tests {
             Some(Command::Help(Some("token".to_string())))
         );
         let help = help_text(None);
-        for verb in ["serve", "url", "token", "service", "chat"] {
+        for verb in ["serve", "cell", "home", "url", "token", "service", "chat"] {
             assert!(help.contains(&format!("gardend {verb}")), "{verb}");
         }
         assert!(help.contains(&super::super::DEFAULT_PORT.to_string()));

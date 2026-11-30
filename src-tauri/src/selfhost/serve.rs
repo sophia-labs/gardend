@@ -2,10 +2,9 @@
 //! banner printed once it is ready.
 
 use super::{
-    default_profile_dir, default_ui_dir, ensure_profile_dir, ensure_profile_key, link_host,
-    open_url, process_env, read_running_manifest, resolve_host, resolve_port, resolve_profile_dir,
-    serving_now, Env, KeySource, ServeArgs, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN, ENV_UI_DIR,
-    KEY_FILE,
+    default_ui_dir, ensure_profile_dir, ensure_profile_key, link_host, open_url, process_env,
+    read_running_manifest, resolve_host, resolve_port, resolve_profile_dir, serving_now, Env,
+    KeySource, ServeArgs, ENV_PORT, ENV_PROFILE_DIR, ENV_TOKEN, ENV_UI_DIR, KEY_FILE,
 };
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -128,8 +127,9 @@ pub(crate) fn plan_serve(
 
 /// `gardend url`, with `--profile` only when the profile is not the default.
 fn url_command(profile_dir: &Path, os: &str, env: Env) -> String {
-    let default = default_profile_dir(os, env).ok();
-    if env(ENV_PROFILE_DIR).is_none() && default.as_deref() == Some(profile_dir) {
+    // Plain `gardend url` finds the same profile by the home rule.
+    let default = super::resolve_home(None, os, env).ok().map(|home| home.dir);
+    if default.as_deref() == Some(profile_dir) {
         "gardend url".to_string()
     } else {
         format!("gardend url --profile \"{}\"", profile_dir.display())

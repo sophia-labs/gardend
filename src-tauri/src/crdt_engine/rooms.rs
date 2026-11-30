@@ -2316,6 +2316,11 @@ impl Room {
         Ok(true)
     }
 
+    /// Sockets currently serving this room (editors connected right now).
+    pub(crate) fn connection_count(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
     /// Write the state if the sidecar lags the room (no-op otherwise).
     pub(crate) async fn flush_state_if_dirty(
         &self,

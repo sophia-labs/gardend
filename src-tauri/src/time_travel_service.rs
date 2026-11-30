@@ -844,7 +844,7 @@ fn manifest_to_index_entry(manifest: &RestorePointManifest) -> RestorePointIndex
     }
 }
 
-fn manifest_content_hash(manifest: &RestorePointManifest) -> String {
+pub(crate) fn manifest_content_hash(manifest: &RestorePointManifest) -> String {
     let mut hasher = Sha256::new();
     hasher.update(manifest.graph_id.as_bytes());
     hasher.update(manifest.restore_point_id.as_bytes());

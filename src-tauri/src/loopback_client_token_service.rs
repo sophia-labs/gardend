@@ -4,7 +4,8 @@ use crate::{
     loopback_audit_log::append_loopback_audit_event_to_path,
     loopback_client_token_audit::token_audit_event,
     loopback_client_token_records::{
-        expires_at_from_days, hash_loopback_token, token_record_matches, token_summary,
+        expires_at_from_days, expires_at_from_seconds, hash_loopback_token, token_record_expired,
+        token_record_matches, token_summary,
     },
     loopback_client_token_scope_resolution::resolve_requested_scopes,
     loopback_client_token_store::{read_token_store_in, write_token_store_in},
@@ -50,11 +51,44 @@ pub(crate) fn create_client_token(
     create_client_token_in(&profile_dir(app)?, input, TAURI_ACTOR)
 }
 
+/// What a token may reach beyond its grant: a graph list (`None`: every
+/// graph) and an expiry in seconds (overrides the days).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TokenLimits {
+    pub(crate) graphs: Option<Vec<String>>,
+    pub(crate) expires_in_seconds: Option<u64>,
+}
+
 pub(crate) fn create_client_token_in(
     profile_dir: &Path,
     input: CreateLoopbackClientTokenInput,
     actor: &str,
 ) -> Result<CreateLoopbackClientTokenResponse, String> {
+    create_limited_client_token_in(profile_dir, input, TokenLimits::default(), actor)
+}
+
+pub(crate) fn create_limited_client_token_in(
+    profile_dir: &Path,
+    input: CreateLoopbackClientTokenInput,
+    limits: TokenLimits,
+    actor: &str,
+) -> Result<CreateLoopbackClientTokenResponse, String> {
+    let graphs = match limits.graphs {
+        None => None,
+        Some(graphs) => {
+            let mut graphs: Vec<String> = graphs
+                .into_iter()
+                .map(|graph| graph.trim().to_string())
+                .filter(|graph| !graph.is_empty())
+                .collect();
+            graphs.sort();
+            graphs.dedup();
+            if graphs.is_empty() {
+                return Err("a token's graph list names at least one graph".to_string());
+            }
+            Some(graphs)
+        }
+    };
     let CreateLoopbackClientTokenInput {
         label,
         grant_profile_id,
@@ -66,8 +100,18 @@ pub(crate) fn create_client_token_in(
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "Loopback client".to_string());
     let (grant_profile_id, scopes) = resolve_requested_scopes(grant_profile_id, scopes)?;
+    if let Some(grant) = grant_profile_id.as_deref() {
+        if crate::loopback_token_grants::grant_requires_graph_list(grant) && graphs.is_none() {
+            return Err(format!(
+                "the {grant} grant is minted only for named graphs: give the graphs it may reach (gardend token create --graph <id>)"
+            ));
+        }
+    }
     let now = epoch_millis();
-    let expires_at = expires_at_from_days(now, expires_in_days)?;
+    let expires_at = match limits.expires_in_seconds {
+        Some(seconds) => expires_at_from_seconds(now, seconds)?,
+        None => expires_at_from_days(now, expires_in_days)?,
+    };
     let token = format!("sophia-lb-{}", Uuid::new_v4().simple());
     let record = LoopbackClientTokenRecord {
         token_id: Uuid::new_v4().to_string(),
@@ -78,6 +122,7 @@ pub(crate) fn create_client_token_in(
         created_at: now.to_string(),
         expires_at,
         revoked_at: None,
+        graphs,
     };
 
     let mut store = read_token_store_in(profile_dir)?;
@@ -164,6 +209,8 @@ pub(crate) fn resolve_loopback_client_token_in(
 pub(crate) struct ResolvedClientToken {
     pub(crate) token_id: String,
     pub(crate) scopes: Vec<String>,
+    /// The graphs it may reach; `None`: every graph.
+    pub(crate) graphs: Option<Vec<String>>,
 }
 
 pub(crate) fn resolve_loopback_client_token_record(
@@ -187,5 +234,23 @@ pub(crate) fn resolve_loopback_client_token_record_in(
         .map(|record| ResolvedClientToken {
             token_id: record.token_id.clone(),
             scopes: record.scopes.clone(),
+            graphs: record.graphs.clone(),
         }))
+}
+
+/// This secret names a token whose expiry has passed (not a revoked or an
+/// unknown one): the caller is told it expired.
+pub(crate) fn client_token_expired(app: &AppHandle, token: &str) -> bool {
+    let Ok(dir) = profile_dir(app) else {
+        return false;
+    };
+    let Ok(store) = read_token_store_in(&dir) else {
+        return false;
+    };
+    let token_hash = hash_loopback_token(token);
+    let now = epoch_millis();
+    store
+        .tokens
+        .iter()
+        .any(|record| token_record_expired(record, &token_hash, now))
 }

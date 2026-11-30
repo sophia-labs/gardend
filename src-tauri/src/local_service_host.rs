@@ -156,6 +156,159 @@ pub(crate) struct Delegation {
 pub(crate) struct ServiceTokenOwner {
     pub(crate) service_id: String,
     pub(crate) agent_memory: bool,
+    /// The named grant the owner consented to for this service
+    /// (`gardend service enable <id> --grant <g> --graph <id>`), in place of
+    /// the member grant; none without that consent.
+    pub(crate) grant: Option<ServiceGrant>,
+}
+
+/// A named narrow grant a service's own token carries instead of the member
+/// grant, limited to the graphs the owner named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServiceGrant {
+    pub(crate) grant: String,
+    pub(crate) graphs: Vec<String>,
+}
+
+impl ServiceGrant {
+    pub(crate) fn scopes(&self) -> Vec<String> {
+        crate::loopback_token_grants::grant_profile_scopes(&self.grant)
+    }
+}
+
+/// `<profile>/services/<id>.grant.json`: the owner's consent to give the
+/// service a named grant on named graphs. Written only by
+/// `gardend service enable <id> --grant ...`; a manifest may request a grant
+/// (`requestsGrant`), never take one.
+pub(crate) fn service_grant_file(profile_dir: &Path, service_id: &str) -> PathBuf {
+    profile_dir
+        .join("services")
+        .join(format!("{service_id}.grant.json"))
+}
+
+pub(crate) fn read_service_grant(
+    profile_dir: &Path,
+    service_id: &str,
+) -> Result<Option<ServiceGrant>, String> {
+    let path = service_grant_file(profile_dir, service_id);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| format!("read {}: {error}", display_path(&path))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read {}: {error}", display_path(&path))),
+    }
+}
+
+/// Record (or, with `None`, withdraw) the owner's consent.
+pub(crate) fn write_service_grant(
+    profile_dir: &Path,
+    service_id: &str,
+    grant: Option<&ServiceGrant>,
+) -> Result<Option<PathBuf>, String> {
+    let path = service_grant_file(profile_dir, service_id);
+    match grant {
+        Some(grant) => {
+            if !crate::loopback_token_grants::grant_requires_graph_list(&grant.grant) {
+                return Err(format!(
+                    "a service may be given only a graph-limited grant (grapevine, grapevine-sessions, compute), not {:?}",
+                    grant.grant
+                ));
+            }
+            if grant.graphs.is_empty() {
+                return Err(format!(
+                    "the {} grant is given only for named graphs: add --graph <id>",
+                    grant.grant
+                ));
+            }
+            crate::storage::write_secret_json(&path, grant)
+                .map_err(|error| format!("write {}: {error}", display_path(&path)))?;
+            Ok(Some(path))
+        }
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(Some(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("remove {}: {error}", display_path(&path))),
+        },
+    }
+}
+
+/// The grant a service may be given with the owner's consent: the one its
+/// manifest requests (`requestsGrant`), else, for Sophia Compute
+/// (`choreograph`), the `compute` grant. That is the one place a grant is
+/// requestable without the manifest saying so: a released Compute (0.1.4)
+/// predates the grant, and its folder is not edited. A Compute release that
+/// files its runs through the ingest lane carries `"requestsGrant": "compute"`.
+pub(crate) fn requestable_grant(
+    service_id: &str,
+    manifest_requests: Option<&str>,
+) -> Option<String> {
+    manifest_requests.map(str::to_string).or_else(|| {
+        (service_id == CHOREOGRAPH_SERVICE_ID)
+            .then(|| crate::loopback_token_grants::COMPUTE_GRANT_PROFILE.to_string())
+    })
+}
+
+/// The grant a service's manifest requests, read from disk the way a serving
+/// gardend finds it (`GARDEN_<ID>_MANIFEST`, `GARDEN_SERVICES_DIR`, the
+/// `services/` folder beside this binary), through [`requestable_grant`]:
+/// what the CLI checks a consent against. An error when no such service is
+/// installed.
+pub(crate) fn requested_grant_on_disk(service_id: &str) -> Result<Option<String>, String> {
+    let resource_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| crate::app_runtime::binary_resource_dir(&exe));
+    let dirs = services_dirs_from(
+        std::env::var(SERVICES_DIR_ENV).ok().as_deref(),
+        resource_dir.as_deref(),
+    );
+    let manifest = resolve_service_manifest(service_id, &dirs).map_err(|_| {
+        format!(
+            "no service {service_id} is installed here: its manifest says what grant it requests"
+        )
+    })?;
+    Ok(requestable_grant(
+        service_id,
+        manifest.requests_grant.as_deref(),
+    ))
+}
+
+/// The ingest lane's settings for a service holding the `compute` grant:
+/// its own API and its own token (never a person's to override).
+pub(crate) const INGEST_URL_ENV: &str = "WORKFLOW_EMPORIUM_INGEST_URL";
+pub(crate) const INGEST_BEARER_ENV: &str = "WORKFLOW_EMPORIUM_INGEST_BEARER";
+
+/// Sophia Compute's proof of the owner (`x-sophia-human-delegation`, compared
+/// with this variable in its environment): minted by gardend for each Compute
+/// spawn, given to Compute only here, and sent only by the session door for
+/// the owner or a caller holding `sessions.drive` on the route's graph
+/// (`loopback_session_door`). Never logged, never returned, never settable.
+pub(crate) const HUMAN_DELEGATION_ENV: &str = "CHOREOGRAPH_GATEWAY_HUMAN_DELEGATION_SECRET";
+
+/// A fresh delegation secret: 48 bytes from three v4 UUIDs (366 random bits
+/// from the OS generator), base64url.
+fn mint_human_delegation_secret() -> String {
+    use base64::Engine as _;
+    let mut bytes = Vec::with_capacity(48);
+    for _ in 0..3 {
+        bytes.extend_from_slice(Uuid::new_v4().as_bytes());
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// The grant a service's token carries: the one its manifest requests, when
+/// the owner consented to exactly that grant; otherwise none (the member
+/// grant, as before).
+fn consented_grant(requested: Option<&str>, consent: Option<ServiceGrant>) -> Option<ServiceGrant> {
+    match (requested, consent) {
+        (Some(requested), Some(consent))
+            if crate::loopback_token_grants::grant_answers_request(requested, &consent.grant) =>
+        {
+            Some(consent)
+        }
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -171,6 +324,8 @@ struct ServiceRuntime {
     child: Option<Child>,
     port: Option<u16>,
     internal_secret: Option<String>,
+    /// Compute only: the proof of the owner it was given ([`HUMAN_DELEGATION_ENV`]).
+    human_delegation: Option<String>,
     mcp_token: Option<String>,
     started_at: Option<String>,
     launched: Option<Instant>,
@@ -190,6 +345,58 @@ struct ServiceRuntime {
     /// `service.json` is not met), in words for the person: set instead of
     /// starting it, cleared by the next start that gets through.
     unavailable: Option<String>,
+    /// The service exited saying it needs the owner (exit code
+    /// [`NEEDS_OWNER_EXIT_CODE`]): its one-line reason. It is not restarted,
+    /// and not started at boot, until the owner starts or enables it again.
+    needs_owner: Option<String>,
+}
+
+/// The exit code with which a supervised service says "I need the owner, do
+/// not restart me" (`EX_CONFIG` of sysexits: a configuration the service
+/// cannot fix itself). Its reason is the last line it wrote, to stdout or
+/// stderr, that starts with [`NEEDS_OWNER_PREFIX`].
+pub(crate) const NEEDS_OWNER_EXIT_CODE: i32 = 78;
+pub(crate) const NEEDS_OWNER_PREFIX: &str = "needs-owner:";
+
+/// `<profile>/services/<id>.needs-owner`: the reason a service stopped for
+/// the owner, kept across gardend restarts; removed by a start or an enable.
+pub(crate) fn service_needs_owner_file(profile_dir: &Path, service_id: &str) -> PathBuf {
+    profile_dir
+        .join("services")
+        .join(format!("{service_id}.needs-owner"))
+}
+
+pub(crate) fn read_service_needs_owner(profile_dir: &Path, service_id: &str) -> Option<String> {
+    std::fs::read_to_string(service_needs_owner_file(profile_dir, service_id))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn clear_service_needs_owner(profile_dir: &Path, service_id: &str) {
+    let _ = std::fs::remove_file(service_needs_owner_file(profile_dir, service_id));
+}
+
+/// The reason a service gave for needing the owner: the last
+/// `needs-owner:` line it wrote, its text after the prefix, trimmed and
+/// bounded; else a reason that says where to look.
+fn needs_owner_reason<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> String {
+    const MAX_CHARS: usize = 300;
+    lines
+        .rev()
+        .find_map(|line| line.trim().strip_prefix(NEEDS_OWNER_PREFIX))
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| {
+            if reason.chars().count() > MAX_CHARS {
+                format!("{}…", reason.chars().take(MAX_CHARS).collect::<String>())
+            } else {
+                reason.to_string()
+            }
+        })
+        .unwrap_or_else(|| {
+            format!("it exited with {NEEDS_OWNER_EXIT_CODE} (needs the owner) without saying why; see its log")
+        })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -231,6 +438,9 @@ pub(crate) enum LocalServiceState {
     /// Not started: the computer lacks what its `service.json` requires
     /// (`requires.node`). Starting it again checks again.
     Unavailable,
+    /// It stopped saying it needs the owner (exit code 78, with a reason).
+    /// Not restarted until the owner starts or enables it again.
+    NeedsOwner,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -260,6 +470,8 @@ pub(crate) struct LocalServiceLogs {
 pub(crate) struct LocalServiceTarget {
     pub(crate) base_url: String,
     pub(crate) internal_secret: String,
+    /// Compute only: the proof of the owner ([`HUMAN_DELEGATION_ENV`]).
+    pub(crate) human_delegation: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -274,6 +486,11 @@ struct ResolvedServiceManifest {
     member_access: MemberAccess,
     /// `requires.node`: the oldest Node.js the service runs on.
     requires_node: Option<NodeVersion>,
+    /// `requires.commands`: programs that must be on the service's PATH.
+    requires_commands: Vec<String>,
+    /// `after`: services that must answer their health path before this one
+    /// starts at boot or by hand.
+    after: Vec<String>,
     /// `displayName`: what the person calls the service ("Chat"), for messages.
     display_name: Option<String>,
     delegate_caller: bool,
@@ -285,6 +502,9 @@ struct ResolvedServiceManifest {
     /// `mcp`: the MCP endpoint whose tools gardend lists and forwards on its
     /// own `/mcp` (`service_mcp`).
     mcp: Option<ServiceMcp>,
+    /// `requestsGrant`: a named narrow grant the service asks for; it holds
+    /// it only once the owner consents (`service_grant_file`).
+    requests_grant: Option<String>,
 }
 
 /// What a service lends gardend's own `/mcp` (`"mcp"` in its `service.json`):
@@ -449,18 +669,31 @@ struct ServiceManifestFile {
     /// Lend the service's MCP tools to gardend's `/mcp` (`ServiceMcp`).
     #[serde(default)]
     mcp: Option<ServiceMcpFile>,
+    /// A named grant the service asks for (`grapevine`); held only with the
+    /// owner's consent.
+    #[serde(default)]
+    requests_grant: Option<String>,
+    /// Services that must be healthy before this one starts (`["matrix"]`).
+    #[serde(default)]
+    after: Vec<String>,
 }
 
 /// `requires` in a `service.json`: what must be on the computer before
 /// gardend starts the service. gardend checks it at every start and marks
 /// the service `unavailable`, with the reason, instead of starting it.
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServiceRequirementsFile {
     /// The oldest Node.js the service runs on (`"22.19"`), found as the
     /// manifest's command when that is `node`, else as `node` on the PATH the
     /// service gets.
     node: Option<String>,
+    /// Programs that must be on the PATH the service gets (`["python3",
+    /// "uv"]`), beyond its own command, which is always checked. A missing
+    /// one marks the service `unavailable`, naming it. Any other key in
+    /// `requires` is refused, never ignored.
+    #[serde(default)]
+    commands: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -750,6 +983,7 @@ impl LocalServiceHost {
         previous: Option<&str>,
         next: Option<&str>,
         agent_memory: bool,
+        grant: Option<ServiceGrant>,
     ) {
         let mut tokens = self
             .service_tokens
@@ -764,9 +998,20 @@ impl LocalServiceHost {
                 ServiceTokenOwner {
                     service_id: service_id.to_string(),
                     agent_memory,
+                    grant,
                 },
             );
         }
+    }
+
+    /// The grant a service's manifest requests (`requestsGrant`), if any.
+    pub(crate) fn requested_grant(
+        &self,
+        app: &AppHandle,
+        service_id: &str,
+    ) -> Result<Option<String>, String> {
+        self.resolve_manifest(app, service_id)
+            .map(|manifest| requestable_grant(service_id, manifest.requests_grant.as_deref()))
     }
 
     pub(crate) fn configured(&self, service_id: &str, app: &AppHandle) -> bool {
@@ -807,6 +1052,12 @@ impl LocalServiceHost {
         let mut services = self.services.lock().expect("local service registry lock");
         let runtime = services.entry(service_id.to_string()).or_default();
         self.reap(service_id, runtime, &timing);
+        if runtime.child.is_none() && runtime.needs_owner.is_none() {
+            // Said before this gardend started.
+            runtime.needs_owner = profile_dir(app)
+                .ok()
+                .and_then(|profile| read_service_needs_owner(&profile, service_id));
+        }
         let mut status = runtime.status(service_id, configured || runtime.manifest.is_some());
         status.enabled = enabled;
         status
@@ -840,6 +1091,17 @@ impl LocalServiceHost {
                 return Ok(runtime.status(service_id, true));
             }
         }
+        // `after`: the services this one needs answer their health path
+        // first. (At boot, `autostart_local_services` waits for that.)
+        if let Ok(manifest) = self.resolve_manifest(app, service_id) {
+            for dependency in &manifest.after {
+                if !self.answers_health(app, dependency) {
+                    return Err(format!(
+                        "{service_id} starts after {dependency}, which is not healthy yet: start {dependency} first"
+                    ));
+                }
+            }
+        }
         // Outside the registry lock: ending an orphan can take the grace.
         let profile = profile_dir(app)?;
         if let Some(ended) = end_orphan(&supervisor_record_path(&profile, service_id), &timing) {
@@ -848,6 +1110,9 @@ impl LocalServiceHost {
         let mut services = self.services.lock().expect("local service registry lock");
         let runtime = services.entry(service_id.to_string()).or_default();
         if runtime.child.is_none() {
+            // A start is the owner's answer to a service that needed them.
+            runtime.needs_owner = None;
+            clear_service_needs_owner(&profile, service_id);
             runtime.app = Some(app.clone());
             runtime.wanted = true;
             runtime.restarts = 0;
@@ -880,6 +1145,22 @@ impl LocalServiceHost {
         secrets.extend(read_service_env_file(&service_env_file(
             &profile, service_id,
         ))?);
+        {
+            // The command itself, and every program `requires.commands`
+            // names: a person can install what is missing.
+            let path_var = child_path_var(&manifest.env, &secrets);
+            let label = manifest.display_name.as_deref().unwrap_or(service_id);
+            if let Err((reason, detail)) = check_command_requirements(
+                &manifest.command,
+                &manifest.requires_commands,
+                path_var.as_deref(),
+                label,
+            ) {
+                runtime.unavailable = Some(reason);
+                runtime.manifest = Some(manifest);
+                return Err(detail);
+            }
+        }
         if let Some(required) = manifest.requires_node {
             let path_var = child_path_var(&manifest.env, &secrets);
             let label = manifest.display_name.as_deref().unwrap_or(service_id);
@@ -903,6 +1184,17 @@ impl LocalServiceHost {
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple()
         );
+        let requestable = requestable_grant(service_id, manifest.requests_grant.as_deref());
+        let grant = consented_grant(
+            requestable.as_deref(),
+            read_service_grant(&profile, service_id)?,
+        );
+        if manifest.requests_grant.is_some() && grant.is_none() {
+            log::info!(
+                "local service {service_id}: requests the {} grant; without the owner's consent (gardend service enable {service_id} --grant ... --graph ...) its token holds the member grant",
+                manifest.requests_grant.as_deref().unwrap_or_default()
+            );
+        }
 
         let mut command = Command::new(&manifest.command);
         command.args(&manifest.args);
@@ -924,11 +1216,17 @@ impl LocalServiceHost {
         for (key, value) in manifest.env.iter().chain(secrets.iter()) {
             command.env(key, value);
         }
+        let human_delegation =
+            (service_id == CHOREOGRAPH_SERVICE_ID).then(mint_human_delegation_secret);
         if service_id == CHOREOGRAPH_SERVICE_ID {
             command
                 .env("CHOREOGRAPH_SANDBOX_MODE", "local-native")
                 .env(CHOREOGRAPH_BIND_HOST_ENV, SERVICE_BIND_HOST);
         }
+        match &human_delegation {
+            Some(secret) => command.env(HUMAN_DELEGATION_ENV, secret),
+            None => command.env_remove(HUMAN_DELEGATION_ENV),
+        };
         command.env(SERVICE_HOST_ENV, SERVICE_BIND_HOST);
         let api_url = api_url.trim_end_matches('/').to_string();
         command
@@ -940,6 +1238,23 @@ impl LocalServiceHost {
             .env("GARDEN_LOOPBACK_API_URL", &api_url)
             .env("GARDEN_SERVICE_ID", service_id)
             .env("GARDEN_PROFILE_ID", PROFILE_ID);
+        if let Some(grant) = &grant {
+            // What its token holds, so the service binds its graph.
+            command
+                .env("SOPHIA_SERVICE_GRANT", &grant.grant)
+                .env("SOPHIA_SERVICE_GRAPHS", grant.graphs.join(","));
+            if grant.grant == crate::loopback_token_grants::COMPUTE_GRANT_PROFILE {
+                // Its finished runs' records go through this engine's own
+                // ingest route, with its own token (the runs lane).
+                command
+                    .env(INGEST_URL_ENV, &api_url)
+                    .env(INGEST_BEARER_ENV, &mcp_token);
+            }
+        } else {
+            command
+                .env_remove(INGEST_URL_ENV)
+                .env_remove(INGEST_BEARER_ENV);
+        }
         place_child_in_new_process_group(&mut command);
 
         let mut child = command.spawn().map_err(|error| {
@@ -979,9 +1294,11 @@ impl LocalServiceHost {
             runtime.mcp_token.as_deref(),
             Some(&mcp_token),
             manifest.agent_memory,
+            grant,
         );
         runtime.port = Some(port);
         runtime.internal_secret = Some(internal_secret);
+        runtime.human_delegation = human_delegation;
         runtime.mcp_token = Some(mcp_token);
         runtime.started_at = Some(timestamp());
         runtime.launched = Some(Instant::now());
@@ -1011,6 +1328,43 @@ impl LocalServiceHost {
         self.forget_process(service_id, runtime);
         let ran_for = runtime.launched.take().map(|at| at.elapsed());
         match status {
+            Ok(status) if status.code() == Some(NEEDS_OWNER_EXIT_CODE) => {
+                // The child is gone; its last lines may still be in the pipe
+                // on their way to the log readers.
+                let reason = {
+                    let deadline = Instant::now() + Duration::from_millis(500);
+                    loop {
+                        let found = {
+                            let logs = runtime.logs.lock().expect("local service log lock");
+                            logs.iter()
+                                .any(|line| line.line.trim().starts_with(NEEDS_OWNER_PREFIX))
+                        };
+                        if found || Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    let logs = runtime.logs.lock().expect("local service log lock");
+                    needs_owner_reason(logs.iter().map(|line| line.line.as_str()))
+                };
+                runtime.wanted = false;
+                runtime.restarts = 0;
+                runtime.restart_at = None;
+                runtime.last_error = None;
+                if let Some(profile) = runtime.app.as_ref().and_then(|app| profile_dir(app).ok()) {
+                    let path = service_needs_owner_file(&profile, service_id);
+                    if let Err(error) = crate::storage_file_ops::write_secret_bytes(
+                        &path,
+                        format!("{reason}\n").as_bytes(),
+                    ) {
+                        log::warn!(
+                            "local service {service_id}: record that it needs the owner: {error}"
+                        );
+                    }
+                }
+                log::warn!("local service {service_id}: stopped, needs the owner: {reason}");
+                runtime.needs_owner = Some(reason);
+            }
             Ok(status) if status.success() => {
                 // A clean exit (someone stopped it on purpose) is not a crash.
                 runtime.wanted = false;
@@ -1059,11 +1413,12 @@ impl LocalServiceHost {
 
     /// Clear what identified a child that is gone.
     fn forget_process(&self, service_id: &str, runtime: &mut ServiceRuntime) {
-        self.set_service_token(service_id, runtime.mcp_token.as_deref(), None, false);
+        self.set_service_token(service_id, runtime.mcp_token.as_deref(), None, false, None);
         self.forget_delegations(service_id);
         runtime.mcp_token = None;
         runtime.port = None;
         runtime.internal_secret = None;
+        runtime.human_delegation = None;
         runtime.started_at = None;
         if let Some(path) = runtime.record_path.take() {
             let _ = std::fs::remove_file(path);
@@ -1229,6 +1584,21 @@ impl LocalServiceHost {
             .and_then(|runtime| runtime.unavailable.clone())
     }
 
+    /// Whether `service_id` runs and answers its health path with a 2xx now.
+    pub(crate) fn answers_health(&self, app: &AppHandle, service_id: &str) -> bool {
+        let Ok(target) = self.target(service_id) else {
+            return false;
+        };
+        let health_path = self
+            .resolve_manifest(app, service_id)
+            .map(|manifest| manifest.health_path)
+            .unwrap_or_else(|_| default_health_path(service_id).to_string());
+        let Some(address) = target.base_url.strip_prefix("http://") else {
+            return false;
+        };
+        http_get_is_success(address, &health_path)
+    }
+
     pub(crate) fn target(&self, service_id: &str) -> Result<LocalServiceTarget, String> {
         if !is_supported_service_id(service_id) {
             return Err(format!("unsupported local service: {service_id}"));
@@ -1254,6 +1624,7 @@ impl LocalServiceHost {
         Ok(LocalServiceTarget {
             base_url: format!("http://{SERVICE_BIND_HOST}:{port}"),
             internal_secret,
+            human_delegation: runtime.human_delegation.clone(),
         })
     }
 }
@@ -1276,6 +1647,9 @@ pub(crate) fn autostart_local_services(
     }
     let mut lines = Vec::new();
     let profile = profile_dir(app).ok();
+    // Services with `after` start once what they need answers its health
+    // path, each from its own thread, so the others start at once.
+    let mut deferred: Vec<(String, Vec<String>)> = Vec::new();
     for service_id in host.service_ids(app) {
         let manifest = match host.resolve_manifest(app, &service_id) {
             Ok(manifest) => manifest,
@@ -1284,10 +1658,32 @@ pub(crate) fn autostart_local_services(
                 continue;
             }
         };
+        if let Some(reason) = profile
+            .as_deref()
+            .and_then(|profile| read_service_needs_owner(profile, &service_id))
+        {
+            lines.push(format!(
+                "{service_id}: not started: it needs the owner: {reason} (`gardend service enable {service_id}` starts it again)"
+            ));
+            continue;
+        }
         if !service_autostarts(&service_id, manifest.autostart, profile.as_deref()) {
             lines.push(format!(
                 "{service_id}: configured, not started (off at boot; `gardend service enable {service_id}` turns it on, POST /api/services/{service_id}/start starts it now)"
             ));
+            continue;
+        }
+        if !manifest.after.is_empty() {
+            lines.push(format!(
+                "{service_id}: starts once {} {} healthy",
+                manifest.after.join(", "),
+                if manifest.after.len() == 1 {
+                    "is"
+                } else {
+                    "are"
+                }
+            ));
+            deferred.push((service_id, manifest.after.clone()));
             continue;
         }
         lines.push(match host.start(&service_id, app, loopback_manifest) {
@@ -1298,7 +1694,88 @@ pub(crate) fn autostart_local_services(
             Err(error) => format!("{service_id}: could not start: {error}"),
         });
     }
+    for (service_id, after) in deferred {
+        let host = host.clone();
+        let app = app.clone();
+        let loopback_manifest = loopback_manifest.clone();
+        let _ = thread::Builder::new()
+            .name(format!("gardend-service-after-{service_id}"))
+            .spawn(move || {
+                let deadline = Instant::now() + DEPENDENCY_WAIT;
+                loop {
+                    if host.shutting_down.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let waiting: Vec<&String> = after
+                        .iter()
+                        .filter(|dependency| !host.answers_health(&app, dependency))
+                        .collect();
+                    if waiting.is_empty() {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        log::warn!(
+                            "local service {service_id}: not started: {} did not answer its health path within {} s",
+                            waiting.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(", "),
+                            DEPENDENCY_WAIT.as_secs()
+                        );
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                match host.start(&service_id, &app, &loopback_manifest) {
+                    Ok(status) => log::info!(
+                        "local service {service_id}: started (pid {}) after {}",
+                        status.pid.map(|pid| pid.to_string()).unwrap_or_default(),
+                        after.join(", ")
+                    ),
+                    Err(error) => log::warn!("local service {service_id}: could not start: {error}"),
+                }
+            });
+    }
     lines
+}
+
+/// How long a service with `after` waits at boot for what it needs.
+const DEPENDENCY_WAIT: Duration = Duration::from_secs(120);
+
+/// A plain HTTP/1.0 GET to a loopback `host:port`: whether the status is 2xx.
+fn http_get_is_success(address: &str, path: &str) -> bool {
+    use std::io::Write as _;
+    let Ok(socket) = address.parse::<SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&socket, Duration::from_secs(2))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    if stream
+        .write_all(format!("GET {path} HTTP/1.0\r\nHost: {address}\r\n\r\n").as_bytes())
+        .is_err()
+    {
+        return false;
+    }
+    let mut head = [0u8; 16];
+    let mut read = 0;
+    while read < head.len() {
+        match stream.read(&mut head[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => return false,
+        }
+    }
+    let line = String::from_utf8_lossy(&head[..read]);
+    line.starts_with("HTTP/")
+        && line
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|code| code.starts_with('2'))
 }
 
 /// Whether gardend starts `service_id` when it boots: never when
@@ -1379,6 +1856,8 @@ impl ServiceRuntime {
             LocalServiceState::Running
         } else if self.wanted && self.restart_at.is_some() {
             LocalServiceState::Restarting
+        } else if self.needs_owner.is_some() {
+            LocalServiceState::NeedsOwner
         } else if !configured {
             LocalServiceState::Unconfigured
         } else if self.unavailable.is_some() {
@@ -1405,9 +1884,11 @@ impl ServiceRuntime {
             restarts: self.restarts,
             health: None,
             last_error: self.last_error.clone(),
-            reason: (state == LocalServiceState::Unavailable)
-                .then(|| self.unavailable.clone())
-                .flatten(),
+            reason: match state {
+                LocalServiceState::Unavailable => self.unavailable.clone(),
+                LocalServiceState::NeedsOwner => self.needs_owner.clone(),
+                _ => None,
+            },
             enabled: None,
         }
     }
@@ -1595,7 +2076,13 @@ pub(crate) fn gardend_owned_env(name: &str) -> bool {
         || name.starts_with("MNEMOSYNE_")
         || matches!(
             name,
-            "PORT" | "DATA_DIR" | "CHOREOGRAPH_SANDBOX_MODE" | CHOREOGRAPH_BIND_HOST_ENV
+            "PORT"
+                | "DATA_DIR"
+                | "CHOREOGRAPH_SANDBOX_MODE"
+                | CHOREOGRAPH_BIND_HOST_ENV
+                | INGEST_URL_ENV
+                | INGEST_BEARER_ENV
+                | HUMAN_DELEGATION_ENV
         )
 }
 
@@ -1807,11 +2294,14 @@ fn resolve_service_manifest(
                 autostart: true,
                 member_access: MemberAccess::None,
                 requires_node: None,
+                requires_commands: Vec::new(),
+                after: Vec::new(),
                 display_name: None,
                 delegate_caller: false,
                 accepts_model_key: false,
                 agent_memory: false,
                 mcp: None,
+                requests_grant: None,
             });
         }
     }
@@ -1880,6 +2370,27 @@ fn read_service_manifest(
             .unwrap_or_else(|| default_proxy_mount(expected_service_id)),
         autostart: parsed.autostart.unwrap_or(true),
         member_access: parsed.member_access,
+        requires_commands: parsed
+            .requires
+            .commands
+            .iter()
+            .map(|program| program.trim().to_string())
+            .filter(|program| !program.is_empty())
+            .collect(),
+        after: {
+            let mut after = Vec::new();
+            for id in &parsed.after {
+                let id = id.trim();
+                if !is_service_id(id) || id == expected_service_id {
+                    return Err(format!(
+                        "local service manifest {}: after names {id:?}, which is not another service id",
+                        display_path(path)
+                    ));
+                }
+                after.push(id.to_string());
+            }
+            after
+        },
         requires_node: match parsed.requires.node.as_deref() {
             None => None,
             Some(raw) => Some(NodeVersion::parse(raw).ok_or_else(|| {
@@ -1897,6 +2408,10 @@ fn read_service_manifest(
         accepts_model_key: parsed.accepts_model_key,
         agent_memory: parsed.agent_memory,
         mcp: parsed.mcp.map(|mcp| mcp.resolve(path)).transpose()?,
+        requests_grant: parsed
+            .requests_grant
+            .map(|grant| grant.trim().to_string())
+            .filter(|grant| !grant.is_empty()),
     })
 }
 
@@ -1996,6 +2511,57 @@ fn node_version(program: &Path, path_var: Option<&std::ffi::OsStr>) -> Result<No
 /// Check `requires.node`. Err: (the reason for the person, which
 /// `/self-host.json` and the chat panel show and which names no path; the
 /// same with the path, for gardend's log).
+/// A program as the service's child would find it: a path is checked as is,
+/// a bare name is looked up on `path_var`.
+fn find_program(command: &Path, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if command.components().count() > 1 {
+        return is_executable_file(command).then(|| command.to_path_buf());
+    }
+    let dirs: Vec<PathBuf> = path_var
+        .map(|path| std::env::split_paths(path).collect())
+        .unwrap_or_default();
+    dirs.iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(command))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The manifest's command, and each `requires.commands` entry, must be there
+/// to run: otherwise `unavailable`, naming what is missing.
+fn check_command_requirements(
+    command: &Path,
+    required: &[String],
+    path_var: Option<&std::ffi::OsStr>,
+    label: &str,
+) -> Result<(), (String, String)> {
+    let shown_path = path_var
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if find_program(command, path_var).is_none() {
+        let reason = if command.components().count() > 1 {
+            format!(
+                "{label} runs {}, which is not there or not executable. Reinstall the service, then restart gardend.",
+                display_path(command)
+            )
+        } else {
+            format!(
+                "{label} runs `{}`, which is not on gardend's PATH. Install it, or put it on gardend's PATH, then restart gardend.",
+                command.display()
+            )
+        };
+        return Err((reason.clone(), format!("{reason} (PATH: {shown_path})")));
+    }
+    for program in required {
+        if find_program(Path::new(program), path_var).is_none() {
+            let reason = format!(
+                "{label} needs `{program}`, which is not on gardend's PATH. Install it, or put it on gardend's PATH, then restart gardend."
+            );
+            return Err((reason.clone(), format!("{reason} (PATH: {shown_path})")));
+        }
+    }
+    Ok(())
+}
+
 fn check_node_requirement(
     required: NodeVersion,
     command: &Path,
@@ -2109,6 +2675,160 @@ fn push_log_line(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn requires_names_what_is_missing_and_refuses_what_it_does_not_know() {
+        let dir = std::env::temp_dir().join(format!("garden-requires-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("service.json");
+        std::fs::write(
+            &path,
+            r#"{"serviceId":"bridge","command":"python3","requires":{"python":"9.9"}}"#,
+        )
+        .unwrap();
+        let refused = read_service_manifest(&path, "bridge").unwrap_err();
+        assert!(refused.contains("python"), "{refused}");
+        std::fs::write(
+            &path,
+            r#"{"serviceId":"bridge","command":"python3","after":["bridge"]}"#,
+        )
+        .unwrap();
+        assert!(read_service_manifest(&path, "bridge")
+            .unwrap_err()
+            .contains("after"));
+        std::fs::write(
+            &path,
+            r#"{"serviceId":"bridge","command":"python3","after":["matrix"],"requires":{"commands":["uv"]}}"#,
+        )
+        .unwrap();
+        let manifest = read_service_manifest(&path, "bridge").unwrap();
+        assert_eq!(manifest.after, ["matrix"]);
+        assert_eq!(manifest.requires_commands, ["uv"]);
+
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let python = bin.join("python3");
+        std::fs::write(&python, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path_var = std::ffi::OsString::from(&bin);
+        let (missing_uv, _) = check_command_requirements(
+            Path::new("python3"),
+            &["uv".to_string()],
+            Some(&path_var),
+            "Bridge",
+        )
+        .unwrap_err();
+        assert!(missing_uv.contains("`uv`"), "{missing_uv}");
+        let (missing_cmd, _) =
+            check_command_requirements(Path::new("conduit"), &[], Some(&path_var), "Bridge")
+                .unwrap_err();
+        assert!(missing_cmd.contains("`conduit`"), "{missing_cmd}");
+        assert!(
+            check_command_requirements(Path::new("python3"), &[], Some(&path_var), "Bridge")
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_health_path_answers_only_with_a_2xx() {
+        use std::io::{Read as _, Write as _};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            for status in ["200 OK", "503 Service Unavailable"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 256];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n").as_bytes(),
+                );
+            }
+        });
+        assert!(http_get_is_success(&address, "/health"));
+        assert!(!http_get_is_success(&address, "/health"));
+        server.join().unwrap();
+        assert!(!http_get_is_success("127.0.0.1:1", "/health"));
+    }
+
+    #[test]
+    fn a_service_holds_a_named_grant_only_with_the_owners_consent() {
+        let consent = ServiceGrant {
+            grant: "grapevine".into(),
+            graphs: vec!["notes".into()],
+        };
+        assert_eq!(
+            consented_grant(Some("grapevine"), Some(consent.clone())),
+            Some(consent.clone())
+        );
+        assert_eq!(
+            consented_grant(Some("grapevine"), None),
+            None,
+            "requested, not consented"
+        );
+        assert_eq!(
+            consented_grant(None, Some(consent.clone())),
+            None,
+            "consented, not requested"
+        );
+        assert_eq!(
+            consented_grant(Some("session-all"), Some(consent.clone())),
+            None,
+            "consent names another grant"
+        );
+        let dir = std::env::temp_dir().join(format!("garden-service-grant-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("services")).unwrap();
+        assert!(write_service_grant(
+            &dir,
+            "grapevine",
+            Some(&ServiceGrant {
+                grant: "member".into(),
+                graphs: vec!["notes".into()]
+            })
+        )
+        .is_err());
+        assert!(write_service_grant(
+            &dir,
+            "grapevine",
+            Some(&ServiceGrant {
+                grant: "grapevine".into(),
+                graphs: vec![]
+            })
+        )
+        .is_err());
+        write_service_grant(&dir, "grapevine", Some(&consent)).unwrap();
+        assert_eq!(
+            read_service_grant(&dir, "grapevine").unwrap(),
+            Some(consent.clone())
+        );
+        let scopes = consent.scopes();
+        for scope in [
+            "mcp.tools.read",
+            "graphs.read",
+            "rdf.query",
+            "rdf.update.grapevine",
+            "operations.invoke",
+        ] {
+            assert!(scopes.iter().any(|held| held == scope), "{scope}");
+        }
+        for scope in [
+            "rdf.update",
+            "rdf.load",
+            "services.manage",
+            "services.proxy",
+            "mcp.tools.call",
+            "documents.write.crdt",
+        ] {
+            assert!(!scopes.iter().any(|held| held == scope), "{scope}");
+        }
+        write_service_grant(&dir, "grapevine", None).unwrap();
+        assert_eq!(read_service_grant(&dir, "grapevine").unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn delegation(role: &str, graph_id: &str) -> Delegation {
@@ -2136,7 +2856,7 @@ mod tests {
             None,
             "no running process, nothing to hand a token to"
         );
-        host.set_service_token("vehicle", None, Some("sophia-svc-process"), false);
+        host.set_service_token("vehicle", None, Some("sophia-svc-process"), false, None);
         let t0 = Instant::now();
         let minute = Duration::from_secs(60);
         let first = host.delegate_at(owner.clone(), t0).unwrap();
@@ -2237,8 +2957,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
 
         let host = LocalServiceHost::default();
-        host.set_service_token("vehicle", None, Some("sophia-svc-plain"), false);
-        host.set_service_token("choreograph", None, Some("sophia-svc-compute"), true);
+        host.set_service_token("vehicle", None, Some("sophia-svc-plain"), false, None);
+        host.set_service_token("choreograph", None, Some("sophia-svc-compute"), true, None);
         assert_eq!(
             host.service_token("sophia-svc-plain")
                 .map(|owner| owner.agent_memory),
@@ -2248,7 +2968,8 @@ mod tests {
             host.service_token("sophia-svc-compute"),
             Some(ServiceTokenOwner {
                 service_id: "choreograph".into(),
-                agent_memory: true
+                agent_memory: true,
+                grant: None,
             })
         );
         let plain = crate::loopback_agent_memory::service_token_scopes(false);
@@ -2534,6 +3255,67 @@ mod tests {
         assert_eq!(
             service_env_file(Path::new("/p"), CHOREOGRAPH_SERVICE_ID),
             PathBuf::from("/p/services/choreograph.env")
+        );
+    }
+
+    #[test]
+    fn compute_is_requestable_by_choreograph_alone_and_is_member_plus_the_runs_lane() {
+        assert_eq!(
+            requestable_grant("choreograph", None).as_deref(),
+            Some("compute")
+        );
+        assert_eq!(
+            requestable_grant("choreograph", Some("compute")).as_deref(),
+            Some("compute")
+        );
+        assert_eq!(requestable_grant("grapevine", None), None);
+        assert_eq!(
+            requestable_grant("probe", Some("grapevine")).as_deref(),
+            Some("grapevine")
+        );
+        assert!(crate::loopback_token_grants::grant_requires_graph_list(
+            "compute"
+        ));
+        let compute = crate::loopback_token_grants::grant_profile_scopes("compute");
+        let member = crate::loopback_token_grants::grant_profile_scopes("member");
+        assert!(member.iter().all(|scope| compute.contains(scope)));
+        assert!(compute.iter().any(|scope| scope == "emporium.ingest.runs"));
+        for scope in [
+            "rdf.update",
+            "rdf.load",
+            "services.manage",
+            "operations.invoke",
+        ] {
+            assert!(!compute.iter().any(|held| held == scope), "{scope}");
+        }
+        assert_eq!(compute.len(), member.len() + 1);
+        assert!(gardend_owned_env(INGEST_URL_ENV) && gardend_owned_env(INGEST_BEARER_ENV));
+    }
+
+    #[test]
+    fn a_service_that_needs_the_owner_says_why_in_its_last_needs_owner_line() {
+        let lines = [
+            "starting",
+            "needs-owner: an older reason",
+            "  needs-owner:   set MATRIX_SERVER_NAME with gardend service env set  ",
+            "bye",
+        ];
+        assert_eq!(
+            needs_owner_reason(lines.iter().copied()),
+            "set MATRIX_SERVER_NAME with gardend service env set"
+        );
+        assert!(
+            needs_owner_reason(["just a log line"].iter().copied()).contains("without saying why")
+        );
+        assert!(
+            needs_owner_reason(["needs-owner:   "].iter().copied()).contains("without saying why")
+        );
+        let long = format!("needs-owner: {}", "x".repeat(400));
+        assert_eq!(
+            needs_owner_reason([long.as_str()].iter().copied())
+                .chars()
+                .count(),
+            301
         );
     }
 
@@ -2962,7 +3744,9 @@ pub(crate) mod child {
             "callerRole": header("x-sophia-caller-role"),
             "graphId": header("x-graph-id"),
             "graphOwner": header("x-graph-owner"),
-            "humanDelegation": header("x-sophia-human-delegation"),
+            "humanDelegation": header("x-sophia-human-delegation").map(|_| "present"),
+            "humanDelegationOk": header("x-sophia-human-delegation").is_some()
+                && header("x-sophia-human-delegation") == env(super::HUMAN_DELEGATION_ENV),
             "delegatedToken": header(DELEGATED_TOKEN_HEADER),
             "cfAccess": header("cf-access-jwt-assertion"),
             "callerKind": header("x-sophia-caller-kind"),

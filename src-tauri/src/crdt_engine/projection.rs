@@ -242,24 +242,129 @@ fn write_xml_node<T: ReadTxn>(txn: &T, node: &XmlOut, out: &mut String) {
                 .collect();
             attrs.sort_by(|a, b| a.0.cmp(&b.0));
             push_start_tag(out, &tag, &attrs);
-            for child in element.children(txn) {
-                write_xml_node(txn, &child, out);
-            }
+            write_xml_children(txn, element.children(txn), out);
             push_end_tag(out, &tag);
         }
         XmlOut::Fragment(fragment) => {
-            for child in fragment.children(txn) {
-                write_xml_node(txn, &child, out);
-            }
+            write_xml_children(txn, fragment.children(txn), out);
         }
     }
 }
 
-/// One `XmlText` node is a sequence of runs; each run's formatting attributes
-/// become nested mark elements around the escaped text, exactly as yrs lays
-/// them out, with deterministic order.
-fn write_xml_text_runs<T: ReadTxn>(txn: &T, text: &yrs::XmlTextRef, out: &mut String) {
+/// An element's children, with the runs of neighbouring `XmlText` children
+/// joined where their formatting is the same ([`push_run`]).
+fn write_xml_children<T: ReadTxn>(
+    txn: &T,
+    children: impl Iterator<Item = XmlOut>,
+    out: &mut String,
+) {
+    let mut pending = Vec::new();
+    for child in children {
+        match &child {
+            XmlOut::Text(text) => {
+                for diff in text.diff(txn, yrs::types::text::YChange::identity) {
+                    push_run(&mut pending, diff);
+                }
+            }
+            _ => {
+                write_runs(&pending, out);
+                pending.clear();
+                write_xml_node(txn, &child, out);
+            }
+        }
+    }
+    write_runs(&pending, out);
+}
+
+/// The runs of one `XmlText`, with adjacent text runs that carry the same
+/// formatting merged into one. yrs answers one chunk per stored item, and an
+/// edit that diffs new text into old leaves many items: a word written over
+/// other content came back as `<bold>b</bold><bold>o</bold>…`, and a restored
+/// `<code>code</code>` as `<code>co</code><code>de</code>`. The text and marks
+/// are the same either way; this is the form a reader (and a round trip) sees.
+pub(crate) fn merged_text_runs<T: ReadTxn>(
+    txn: &T,
+    text: &yrs::XmlTextRef,
+) -> Vec<yrs::types::text::Diff<yrs::types::text::YChange>> {
+    let mut runs = Vec::new();
     for diff in text.diff(txn, yrs::types::text::YChange::identity) {
+        push_run(&mut runs, diff);
+    }
+    runs
+}
+
+/// Append a run, joining it to the last one when both are text with the same
+/// formatting (also across neighbouring `XmlText` nodes of one element).
+fn push_run(
+    runs: &mut Vec<yrs::types::text::Diff<yrs::types::text::YChange>>,
+    diff: yrs::types::text::Diff<yrs::types::text::YChange>,
+) {
+    if let (Some(last), yrs::Out::Any(Any::String(next))) = (runs.last_mut(), &diff.insert) {
+        if let yrs::Out::Any(Any::String(previous)) = &last.insert {
+            if same_formatting(last.attributes.as_deref(), diff.attributes.as_deref()) {
+                let joined = format!("{previous}{next}");
+                last.insert = yrs::Out::Any(Any::String(joined.into()));
+                return;
+            }
+        }
+    }
+    runs.push(diff);
+}
+
+/// Merge neighbouring TipTap text nodes that carry the same marks (the JSON
+/// form of [`push_run`]).
+pub(crate) fn merge_adjacent_text_nodes(content: &mut Vec<Value>) {
+    let mut merged: Vec<Value> = Vec::with_capacity(content.len());
+    for node in content.drain(..) {
+        let joinable = node.get("type").and_then(Value::as_str) == Some("text");
+        if joinable {
+            if let Some(last) = merged.last_mut() {
+                if last.get("type").and_then(Value::as_str) == Some("text")
+                    && last.get("marks") == node.get("marks")
+                {
+                    let text = format!(
+                        "{}{}",
+                        last.get("text").and_then(Value::as_str).unwrap_or_default(),
+                        node.get("text").and_then(Value::as_str).unwrap_or_default()
+                    );
+                    last["text"] = Value::String(text);
+                    continue;
+                }
+            }
+        }
+        merged.push(node);
+    }
+    *content = merged;
+}
+
+/// Two runs' formatting, with an absent map, an empty one and attributes set
+/// to null (formatting removed) all meaning "no such mark".
+fn same_formatting(left: Option<&Attrs>, right: Option<&Attrs>) -> bool {
+    let set = |attrs: Option<&Attrs>| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = attrs
+            .map(|attrs| {
+                attrs
+                    .iter()
+                    .filter(|(_, value)| !matches!(value, Any::Null | Any::Undefined))
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    };
+    set(left) == set(right)
+}
+
+/// One `XmlText` node is a sequence of runs; each run's formatting attributes
+/// become nested mark elements around the escaped text, as yrs lays them out
+/// (adjacent equal runs merged: [`merged_text_runs`]), with deterministic order.
+fn write_xml_text_runs<T: ReadTxn>(txn: &T, text: &yrs::XmlTextRef, out: &mut String) {
+    write_runs(&merged_text_runs(txn, text), out);
+}
+
+fn write_runs(runs: &[yrs::types::text::Diff<yrs::types::text::YChange>], out: &mut String) {
+    for diff in runs {
         let mut marks: Vec<(String, Vec<(String, String)>)> = Vec::new();
         if let Some(attrs) = diff.attributes.as_deref() {
             for (name, value) in attrs.iter() {
@@ -383,7 +488,7 @@ fn marks_from_attrs(attrs: &Attrs) -> Vec<Value> {
 
 fn xml_text_to_json<T: ReadTxn>(txn: &T, text: &yrs::XmlTextRef) -> Vec<Value> {
     let mut out = Vec::new();
-    for diff in text.diff(txn, yrs::types::text::YChange::identity) {
+    for diff in merged_text_runs(txn, text) {
         let chunk = match diff.insert {
             yrs::Out::Any(Any::String(s)) => s.to_string(),
             _ => continue, // non-text embeds don't occur in garden documents
@@ -426,6 +531,7 @@ fn xml_node_to_json<T: ReadTxn>(txn: &T, node: &XmlOut) -> Vec<Value> {
             for child in element.children(txn) {
                 content.extend(xml_node_to_json(txn, &child));
             }
+            merge_adjacent_text_nodes(&mut content);
             if !content.is_empty() {
                 obj.insert("content".into(), Value::Array(content));
             }
@@ -436,6 +542,7 @@ fn xml_node_to_json<T: ReadTxn>(txn: &T, node: &XmlOut) -> Vec<Value> {
             for child in fragment.children(txn) {
                 content.extend(xml_node_to_json(txn, &child));
             }
+            merge_adjacent_text_nodes(&mut content);
             content
         }
     }

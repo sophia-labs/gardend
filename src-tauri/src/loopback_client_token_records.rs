@@ -52,7 +52,32 @@ pub(super) fn token_summary(
         expires_at: record.expires_at.clone(),
         revoked_at: record.revoked_at.clone(),
         active: record.revoked_at.is_none() && !token_is_expired(record, now),
+        graphs: record.graphs.clone(),
     }
+}
+
+/// The record names this secret and is not revoked, but its expiry passed.
+pub(super) fn token_record_expired(
+    record: &LoopbackClientTokenRecord,
+    token_hash: &str,
+    now: u128,
+) -> bool {
+    !record.token_hash.is_empty()
+        && record.token_hash == token_hash
+        && record.revoked_at.is_none()
+        && token_is_expired(record, now)
+}
+
+/// The longest expiry a token can carry, in seconds (365 days).
+pub(super) const MAX_TOKEN_TTL_SECONDS: u64 = MAX_TOKEN_TTL_DAYS as u64 * 24 * 60 * 60;
+
+pub(super) fn expires_at_from_seconds(now: u128, seconds: u64) -> Result<String, String> {
+    if !(1..=MAX_TOKEN_TTL_SECONDS).contains(&seconds) {
+        return Err(format!(
+            "loopback client token expiry must be 1 second to {MAX_TOKEN_TTL_DAYS} days"
+        ));
+    }
+    Ok((now + u128::from(seconds) * 1000).to_string())
 }
 
 fn token_is_expired(record: &LoopbackClientTokenRecord, now: u128) -> bool {
@@ -99,6 +124,7 @@ mod tests {
             created_at: "1000".to_string(),
             expires_at: "2000".to_string(),
             revoked_at: None,
+            graphs: None,
         };
 
         assert!(token_record_matches(&record, &token_hash, 1999));
@@ -120,6 +146,7 @@ mod tests {
             created_at: "1000".to_string(),
             expires_at: "2000".to_string(),
             revoked_at: None,
+            graphs: None,
         };
 
         assert!(token_summary(&record, 1999).active);

@@ -15,6 +15,22 @@ pub(crate) fn document_projection_graph_iri(graph_id: &str, document_id: &str) -
     )
 }
 
+/// The projections that hold what a service filed about its own runs
+/// (Sophia Compute's agent sessions through the runs ingest lane, and the
+/// agent-world runtime face). They are testimony, never authority: nothing
+/// in the engine reads an agent, a mode, a conduct rule or a grant from them.
+/// The readers that look for agents and modes across a graph's lanes
+/// (`agent_self_image`) skip these graphs.
+pub(crate) const RUN_TESTIMONY_PROJECTIONS: [&str; 2] =
+    [":projection:session", ":projection:agent-world"];
+
+/// Whether a named graph is one of [`RUN_TESTIMONY_PROJECTIONS`].
+pub(crate) fn is_run_testimony_graph(graph_iri: &str) -> bool {
+    RUN_TESTIMONY_PROJECTIONS
+        .iter()
+        .any(|suffix| graph_iri.ends_with(suffix))
+}
+
 pub(crate) fn user_rdf_graph_iri(graph_id: &str) -> String {
     format!("{}:user:rdf", graph_subject(graph_id))
 }

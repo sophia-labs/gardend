@@ -11,6 +11,28 @@ use crate::storage_file_ops::{
     write_bytes_if_changed_ordered, write_bytes_ordered, write_secret_bytes,
 };
 
+/// A path inside a graph's folder as a graph keeps it at rest and shows it
+/// (`localPath`, `ydocStatePath`, artifact manifests, their RDF): relative to
+/// the graph's folder, with `/` separators, `.` for the folder itself. Never
+/// the machine's absolute path, so a graph folder that is moved, backed up
+/// or restored elsewhere says nothing about where it came from, and stays
+/// right. Readers recompute it from where they find the graph.
+pub(crate) fn graph_relative_path(graph_dir: &Path, path: &Path) -> String {
+    match path.strip_prefix(graph_dir) {
+        Ok(rel) if rel.as_os_str().is_empty() => ".".to_string(),
+        Ok(rel) => rel
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+        // Not inside the graph folder: only its file name, never the path.
+        Err(_) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    }
+}
+
 pub fn read_json<T>(path: &Path) -> AppResult<T>
 where
     T: for<'de> Deserialize<'de>,

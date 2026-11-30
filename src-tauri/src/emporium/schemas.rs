@@ -461,15 +461,12 @@ impl IngestRequest {
             // vocab-INDEPENDENT shape check (non-empty batch + every record naming a
             // kind + a non-empty localId) — which needs no contract.
             if let Some(contract) = get_vocabulary(&self.vocab) {
-                let target = contract.write_target.as_deref().unwrap_or_default();
-                if !target.starts_with("projection:") {
-                    return Err(format!(
-                        "generic payload: vocab '{}' has no 'projection:*' write_target \
-                         (got '{target}') — the generic lane materializes into a projection sink",
-                        self.vocab
-                    ));
-                }
-                return Self::validate_generic(contract, records);
+                Self::validate_generic(contract, records)?;
+                let kinds: Vec<&str> = records.iter().map(|r| r.kind.as_str()).collect();
+                contract
+                    .generic_projection_target(&kinds)
+                    .map_err(|error| format!("generic payload: {error}"))?;
+                return Ok(());
             }
             return Self::validate_generic_shape_only(records);
         }

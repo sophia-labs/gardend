@@ -417,6 +417,42 @@ pub(crate) fn plan_compute(
     doc_provenance: &BTreeMap<String, BTreeMap<String, String>>,
     journal_doc_uri: Option<&str>,
 ) -> Result<Plan, PlanError> {
+    plan_compute_with(
+        contract,
+        parsed,
+        parsed_json,
+        run_json,
+        judgment,
+        live,
+        current_triples,
+        current_wires,
+        current_docs_md,
+        doc_provenance,
+        journal_doc_uri,
+        false,
+    )
+}
+
+/// [`plan_compute`], and with `rdf_only` (the runs lane) a run-record is
+/// filed as RDF only: always runs-only (the workflow's structure is never
+/// touched), no folder, no workspace document, and a run whose workflow is
+/// not in the graph still files (`prov:used` its name's IRI).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_compute_with(
+    contract: &VocabularyContract,
+    parsed: &ParsedWorkflow,
+    parsed_json: &Json,
+    run_json: Option<&Json>,
+    judgment: Option<&JudgmentInput>,
+    live: &Live,
+    current_triples: &[Triple],
+    current_wires: &[CurrentWire],
+    current_docs_md: &BTreeMap<String, String>,
+    doc_provenance: &BTreeMap<String, BTreeMap<String, String>>,
+    journal_doc_uri: Option<&str>,
+    rdf_only: bool,
+) -> Result<Plan, PlanError> {
+    let rdf_only = rdf_only && parsed.kind == "run-record" && run_json.is_some();
     let wfns = contract.primary_namespace().to_string();
     let mnemo = ns(contract, "mnemo").to_string();
     let prov = ns(contract, "prov").to_string();
@@ -440,15 +476,16 @@ pub(crate) fn plan_compute(
         .as_ref()
         .map(|e| e.sha.as_deref() == Some(parsed.script_sha256.as_str()))
         .unwrap_or(false);
-    let runs_only = existing
-        .as_ref()
-        .map(|e| {
-            parsed.kind == "run-record"
-                && !sha_matches
-                && e.sha.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-        })
-        .unwrap_or(false);
-    if runs_only {
+    let runs_only = rdf_only
+        || existing
+            .as_ref()
+            .map(|e| {
+                parsed.kind == "run-record"
+                    && !sha_matches
+                    && e.sha.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+            })
+            .unwrap_or(false);
+    if runs_only && !rdf_only {
         let stored = existing
             .as_ref()
             .and_then(|e| e.sha.as_deref())
@@ -461,7 +498,7 @@ pub(crate) fn plan_compute(
         ));
     }
 
-    let mut wf_doc_id: String;
+    let wf_doc_id: String;
     let mut wf_folder: Option<String>;
     let short: String;
     let mut existing_nodes: BTreeMap<String, String> = BTreeMap::new();
@@ -470,11 +507,21 @@ pub(crate) fn plan_compute(
         wf_folder = live.docs.get(&wf_doc_id).and_then(|d| d.folder_id.clone());
         short = match &wf_folder {
             Some(f) => f.strip_suffix("-folder").unwrap_or(f).to_string(),
+            // A workflow with no document (its source in another document's
+            // block): its name's slug, never an empty short id (which made
+            // ids such as "-run-…").
+            None if wf_doc_id.is_empty() => slug(contract, &name),
             None => wf_doc_id.clone(),
         };
         if let Some(nodes) = live.nodes_by_workflow.get(&ex.uri) {
             existing_nodes = nodes.clone();
         }
+    } else if rdf_only {
+        // The runs lane files a run whose workflow is not in the graph (a
+        // built-in such as workspace chat) without minting the workflow.
+        short = slug(contract, &name);
+        wf_doc_id = String::new();
+        wf_folder = None;
     } else {
         let Some(s) = judgment
             .and_then(|j| j.short_id.clone())
@@ -508,7 +555,14 @@ pub(crate) fn plan_compute(
     }
 
     let doc_uri = |d: &str| format!("{prefix}:doc:{d}");
-    let wf_uri = doc_uri(&wf_doc_id);
+    // The workflow a run used: its document's IRI, else (a workflow with no
+    // document, matched by name) the workflow's own IRI, else (the runs lane,
+    // a workflow not in the graph) its name's IRI as Compute mints it.
+    let wf_uri = match &existing {
+        Some(ex) if wf_doc_id.is_empty() => ex.uri.clone(),
+        None if rdf_only => format!("urn:sophia:wf:{name}"),
+        _ => doc_uri(&wf_doc_id),
+    };
 
     // ── archetype resolution ──
     let mut node_arch: BTreeMap<String, String> = BTreeMap::new();
@@ -706,7 +760,7 @@ pub(crate) fn plan_compute(
     }
 
     let mut run_doc_id: Option<String> = None;
-    if let Some(run) = run_json {
+    if let Some(run) = run_json.filter(|_| !rdf_only) {
         let run_id = run.get("runId").and_then(Json::as_str).unwrap_or("");
         let rdid = format!("{short}-run-{}", slug(contract, run_id));
         docs_to_write.push((
@@ -1127,13 +1181,16 @@ pub(crate) fn plan_compute(
         steps.push(Step::SparqlUpdate { update: u });
     }
 
-    let summary = summarize(
-        &steps,
-        to_create.len(),
-        to_delete.len(),
-        rdf_delete,
-        rdf_insert,
-    );
+    if rdf_only {
+        // The runs lane writes RDF only: no folder, no document, no wire.
+        steps.retain(|step| matches!(step, Step::SparqlUpdate { .. }));
+    }
+    let (wires_create, wires_delete) = if rdf_only {
+        (0, 0)
+    } else {
+        (to_create.len(), to_delete.len())
+    };
+    let summary = summarize(&steps, wires_create, wires_delete, rdf_delete, rdf_insert);
     let mode = if runs_only {
         "runs-only"
     } else if existing.is_some() {

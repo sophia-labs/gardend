@@ -91,6 +91,17 @@ pub(crate) fn gather_and_plan(
     graph_id: &str,
     request: &IngestRequest,
 ) -> AppResult<Planned> {
+    gather_and_plan_with(app, graph_id, request, false)
+}
+
+/// [`gather_and_plan`]; `rdf_only` (the runs lane) files a run-record as
+/// RDF only (`planner::plan_compute_with`).
+pub(crate) fn gather_and_plan_with(
+    app: &AppHandle,
+    graph_id: &str,
+    request: &IngestRequest,
+    rdf_only: bool,
+) -> AppResult<Planned> {
     // This pack's writes need the producer's observed base and ledger lifetime.
     // Generic ingest/HTTP CRUD has neither; validation previews remain useful.
     if request.vocab == "garden-file-views" && !request.dry_run {
@@ -255,7 +266,7 @@ pub(crate) fn gather_and_plan(
                 .map_err(|e| AppError::serialization(format!("serialize parsed: {e}")))?;
             let run_json = parsed_json.get("run").filter(|v| !v.is_null()).cloned();
 
-            plan_compute(
+            crate::emporium::planner::plan_compute_with(
                 contract,
                 parsed,
                 &parsed_json,
@@ -267,6 +278,7 @@ pub(crate) fn gather_and_plan(
                 &docs_md,
                 &provenance,
                 journal_doc_uri.as_deref(),
+                rdf_only,
             )
             .map_err(plan_error_to_app)?
         }
@@ -689,17 +701,29 @@ fn apply_simple_projection_plan(
     let contract = &contract;
 
     // ── consistency trap: mode ⟺ write_target ──
-    let write_target = match contract.write_target.as_deref() {
-        Some(t) if t.starts_with("projection:") => t,
-        other => {
+    // The vocab's `write_target`, or the one `projection:*` store_target the
+    // batch's classes declare (`generic_projection_target`); anything else
+    // halts before a write.
+    let batch_kinds = batch_class_names(contract, &plan.desired_inserts);
+    let batch_kinds: Vec<&str> = batch_kinds.iter().map(String::as_str).collect();
+    let write_target = match contract.generic_projection_target(&batch_kinds) {
+        Ok(target) if target.starts_with("projection:") => target,
+        Ok(other) => {
             let error = format!(
-                "simple-projection apply: vocab '{}' write_target {:?} is not a 'projection:*' sink \
+                "simple-projection apply: vocab '{}' sink {other:?} is not a 'projection:*' sink \
                  (mode/write_target mismatch — refusing to apply)",
-                contract.name, other
+                contract.name
+            );
+            return simple_projection_halt_report(plan, &error);
+        }
+        Err(error) => {
+            let error = format!(
+                "simple-projection apply: {error} (mode/write_target mismatch — refusing to apply)"
             );
             return simple_projection_halt_report(plan, &error);
         }
     };
+    let write_target = write_target.as_str();
     // The sink named graph: `{graph_subject}:{write_target}` (a reserved
     // `:projection:*` graph the authority gate bans from the user path — direct-on-
     // store is the lawful materializer path, same as memory/salience/song). The
@@ -789,6 +813,33 @@ fn apply_simple_projection_plan(
         script_block: None,
         assertion: None,
     }
+}
+
+/// The contract classes a desired set types its subjects with (by each
+/// class's primary-namespace `rdf:type`).
+fn batch_class_names(
+    contract: &VocabularyContract,
+    desired_inserts: &[crate::emporium::terms::Triple],
+) -> Vec<String> {
+    use crate::runtime_config::RDF_TYPE;
+    let primary_ns = contract.primary_namespace();
+    let typed: BTreeSet<String> = desired_inserts
+        .iter()
+        .filter(|(_, p, _)| p == RDF_TYPE)
+        .map(|(_, _, o)| o.as_nt())
+        .collect();
+    contract
+        .classes
+        .iter()
+        .filter(|(_, spec)| {
+            spec.rdf_types
+                .iter()
+                .filter_map(|t| contract.expand(t).ok())
+                .filter(|uri| uri.starts_with(primary_ns))
+                .any(|uri| typed.contains(&format!("<{uri}>")))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn materialized_class_partitions(

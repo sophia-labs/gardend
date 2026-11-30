@@ -154,6 +154,9 @@ pub(super) async fn loopback_hosted_duplicate_graph(
         graph_id.clone(),
         input.new_graph_id,
         input.new_title,
+        crate::graph_duplicate_service::DuplicateOptions {
+            preserve_created_at: input.preserve_created_at,
+        },
     )
     .await;
     let record = match state.jobs.insert_finished(

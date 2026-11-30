@@ -10,7 +10,8 @@
 //! Self-hosting (docs/headless-gardend.md, "Self-hosting"; `gardend --help`):
 //!   gardend serve [--profile <dir>] [--port <n>]   run Sophia, print the open link
 //!   gardend url | token create|list|revoke | service install|uninstall|status
-//! With no verb, gardend is the hosted cell, configured by the variables below.
+//!   gardend cell   the hosted cell, configured by the variables below
+//! With no verb, gardend is the hosted cell too. An unknown verb exits 2.
 //!
 //! Environment:
 //!   GARDEN_PROFILE_DIR        profile directory (required in containers)
@@ -119,14 +120,8 @@ fn run_command(args: &[String]) -> Option<i32> {
     }
     let check_only = has("--check-update") || (has("update") && has("--check"));
     if !check_only && args.first().map(String::as_str) != Some("update") {
-        if let Some(unknown) = args.first() {
-            // gardend has always ignored argv; keep serving, but say so.
-            eprintln!(
-                "gardend: ignoring argument {unknown:?} (configure via GARDEN_* env; \
-                 commands: serve, url, token, service, --version [--json], --check-update, \
-                 update; gardend --help)"
-            );
-        }
+        // No verb: the hosted cell. `selfhost::parse` already refused any
+        // unknown verb, so nothing else reaches here.
         return None;
     }
     let exe = match std::env::current_exe() {
@@ -183,14 +178,20 @@ fn run_command(args: &[String]) -> Option<i32> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // cloud4: IMPORT. `gardend import-object`: a profile as an object-plane checkpoint (the move);
-    // never starts the engine (docs/object-plane.md, "Importing a profile").
+    // never starts the engine (docs/object-plane.md, "Importing a profile"). Checked before the
+    // self-host verbs, which refuse a verb they do not know.
     if args.first().map(String::as_str) == Some("import-object") {
         std::process::exit(garden_lib::headless::import_object::run(&args[1..]));
     }
-    // Self-host verbs (`serve`, `url`, `token`, `service`, `help`). Anything
-    // else, including no argument at all (how hosted cells run), takes the
-    // old path below unchanged.
+    // Self-host verbs (`serve`, `cell`, `url`, `token`, `service`, `help`).
+    // No argument at all (how hosted cells have always run) and the older
+    // `--version` / `--check-update` / `update` take the old path below; an
+    // unknown verb is a usage error (exit 2) and boots nothing.
     match garden_lib::selfhost::parse(&args) {
+        Ok(Some(garden_lib::selfhost::Command::Cell)) => {
+            serve(None);
+            return;
+        }
         Ok(Some(garden_lib::selfhost::Command::Serve(serve_args))) => {
             match garden_lib::selfhost::prepare_serve(&serve_args) {
                 Ok(garden_lib::selfhost::ServeStart::Boot(plan)) => {
@@ -1329,6 +1330,14 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             }
         },
     );
+
+    // The process is exiting on purpose: take the discovery record with it,
+    // only if it still names this pid. A crash leaves it, as before.
+    match garden_lib::headless::remove_own_loopback_manifest(app.handle()) {
+        Ok(true) => log::info!("removed this process's loopback.json"),
+        Ok(false) => {}
+        Err(error) => log::warn!("could not remove loopback.json: {error}"),
+    }
 
     if !testimony.shutdown(Duration::from_millis(250)) {
         log::warn!("CaptureEvent stdout remained stalled past the 250ms shutdown budget");

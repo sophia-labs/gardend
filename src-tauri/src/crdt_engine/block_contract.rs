@@ -76,6 +76,7 @@
 //! Declared as a child of `content_parse` so the `#[path]` test shims that
 //! compile the parser standalone carry the vocabulary with it.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use serde_json::{json, Map, Value};
@@ -903,7 +904,7 @@ pub(crate) fn normalise_doc_content_at(
 /// an id no room holds (IDLESS-BLOCKS, 2026-10-25). The id is seeded by the operation id and the
 /// block's path in the carrier, so a replayed operation mints the same ids; a block that has an id
 /// keeps it, and a node of a type gardend does not mint (tables, cells, lists) is left alone.
-pub(crate) fn mint_missing_block_ids(nodes: &mut [Value], seed: &str, prefix: &str) {
+pub(crate) fn mint_missing_block_ids(nodes: &mut [Value], seed: &str, prefix: &str) -> Vec<String> {
     let seed = format!("{seed}#idless");
     let mut ctx = Normaliser {
         seed: &seed,
@@ -911,17 +912,43 @@ pub(crate) fn mint_missing_block_ids(nodes: &mut [Value], seed: &str, prefix: &s
         rewrites: 0,
         minted: 0,
     };
+    let mut seen = HashSet::new();
     for (index, node) in nodes.iter_mut().enumerate() {
-        mint_missing_in(&mut ctx, node, &format!("{prefix}[{index}]"));
+        mint_missing_in(&mut ctx, &mut seen, node, &format!("{prefix}[{index}]"));
     }
+    ctx.warnings
 }
 
-fn mint_missing_in(ctx: &mut Normaliser<'_>, node: &mut Value, path: &str) {
-    ctx.ensure_id(node, path);
+/// One write never stores a block id twice: a later node naming an id an
+/// earlier one already holds is given a fresh id, with a receipt.
+fn mint_missing_in(
+    ctx: &mut Normaliser<'_>,
+    seen: &mut HashSet<String>,
+    node: &mut Value,
+    path: &str,
+) {
+    if let Some(id) = existing_block_id(node) {
+        if !seen.insert(id.clone()) {
+            let fresh = ctx.mint(path);
+            if let Some(Value::Object(attrs)) = node.get_mut("attrs") {
+                attrs.remove("blockId");
+                attrs.insert("data-block-id".into(), json!(fresh));
+            }
+            seen.insert(fresh.clone());
+            ctx.warnings.push(format!(
+                "block-contract duplicate id at {path}: block id {id} is named earlier in this write; this block was given {fresh}"
+            ));
+        }
+    } else {
+        ctx.ensure_id(node, path);
+        if let Some(id) = existing_block_id(node) {
+            seen.insert(id);
+        }
+    }
     if let Some(children) = node.get_mut("content").and_then(Value::as_array_mut) {
         for (index, child) in children.iter_mut().enumerate() {
             if child.is_object() && type_of(child) != Some("text") {
-                mint_missing_in(ctx, child, &format!("{path}.content[{index}]"));
+                mint_missing_in(ctx, seen, child, &format!("{path}.content[{index}]"));
             }
         }
     }

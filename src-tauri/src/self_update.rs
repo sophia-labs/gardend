@@ -577,18 +577,30 @@ pub fn install_release(
 
 // ------------------------------------------------------------- serving gate
 
-/// The profile dir gardend would use: `GARDEN_PROFILE_DIR`, else
-/// `GARDEN_HEADLESS_APP_DATA_DIR/profiles/default` (see `profile_paths`).
+/// The profile dir gardend would use, for `gardend update`'s "is it serving?"
+/// check: the home rule (`selfhost::resolve_home`), except that with no home
+/// variable set `GARDEN_HEADLESS_APP_DATA_DIR/profiles/default` (a hand-run
+/// cell's profile, see `profile_paths`) is still named first.
 pub fn configured_profile_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    env("GARDEN_PROFILE_DIR").or_else(|| {
-        env("GARDEN_HEADLESS_APP_DATA_DIR")
-            .map(|d| d.join("profiles").join(crate::runtime_config::PROFILE_ID))
-    })
+    let named = [
+        "SOPHIA_HOME",
+        "SOPHIA_MCP_PROFILE_DIR",
+        "GARDEN_PROFILE_DIR",
+    ]
+    .iter()
+    .any(|key| env(key).is_some());
+    if !named {
+        if let Some(dir) = env("GARDEN_HEADLESS_APP_DATA_DIR") {
+            return Some(dir.join("profiles").join(crate::runtime_config::PROFILE_ID));
+        }
+    }
+    crate::selfhost::resolve_profile_dir(None, std::env::consts::OS, &crate::selfhost::process_env)
+        .ok()
 }
 
 pub(crate) fn pid_alive(pid: u32) -> bool {

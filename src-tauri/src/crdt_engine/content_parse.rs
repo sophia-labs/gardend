@@ -1033,6 +1033,8 @@ const XML_MARK_TAGS: &[(&str, &str)] = &[
     ("s", "strike"),
     ("strike", "strike"),
     ("code", "code"),
+    ("u", "underline"),
+    ("underline", "underline"),
     ("a", "link"),
     ("link", "link"),
     ("mark", "highlight"),

@@ -62,6 +62,30 @@ pub(crate) const LOOPBACK_SYSTEM_SCOPES: &[LoopbackScopeDetail] = &[
         "Proxy requests to local hosted services.",
     ),
     scope(
+        "operations.invoke",
+        "operations",
+        "write",
+        "Run a graph's Operations (/g/{graph}/operations/{id}/invoke) without starting or stopping services.",
+    ),
+    scope(
+        "rdf.update.grapevine",
+        "rdf",
+        "write",
+        "SPARQL updates into Grapevine's own named graphs only (:source:zulip, :source:matrix, :derived:grapevine, :grapevine:conduct): never :user:rdf, a projection, the default graph, or another graph.",
+    ),
+    scope(
+        "sessions.drive",
+        "services",
+        "write",
+        "Drive the owner's agent sessions in Sophia Compute on a graph, as the owner (/g/{graph}/agent-sessions...): create or continue, look up, read, follow and command them; no other Compute route.",
+    ),
+    scope(
+        "emporium.ingest.runs",
+        "rdf",
+        "write",
+        "File a finished workflow run's records through /emporium/ingest: the run record (wf:Run, wf:AgentRun, RDF only) and its agent-session projection (:projection:session), nothing else.",
+    ),
+    scope(
         "profile.read",
         "profile",
         "read",

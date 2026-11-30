@@ -276,7 +276,7 @@ pub(super) fn run_sparql_update_service(
 /// Targeting is detected by the `GRAPH`/`WITH` *keyword* (followed by an IRI/var),
 /// so the substrings `graph`/`with` inside a literal or IRI no longer falsely
 /// suppress the rewrite.
-fn default_data_into_user_rdf_graph(graph_id: &str, update: &str) -> String {
+pub(crate) fn default_data_into_user_rdf_graph(graph_id: &str, update: &str) -> String {
     let trimmed = update.trim();
     // Split off any leading PREFIX/BASE declarations so a prefix-led
     // `PREFIX … INSERT DATA { … }` is still detected; the prelude is preserved.

@@ -2724,6 +2724,7 @@ dependencies = [
  "sha2 0.10.9",
  "shacl_ir",
  "shacl_validation",
+ "spargebra",
  "sparql_service",
  "tar",
  "tauri",

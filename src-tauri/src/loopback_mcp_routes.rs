@@ -4,7 +4,7 @@ use crate::{
     loopback_audit_log::{append_loopback_audit_event, LoopbackAuditEvent},
     loopback_http::{
         authorized_loopback_caller, bearer_token, loopback_error, origin_allowed,
-        require_loopback_scope,
+        require_loopback_scope, LoopbackPrincipal,
     },
     loopback_state::LoopbackState,
     loopback_token_grants::grant_profile_scopes,
@@ -61,6 +61,25 @@ struct McpCaller {
     /// W6: the Sophia account behind a public caller (or its delegation), for
     /// a write its fence may admit (`visitor_fence`).
     visitor: Option<crate::visitor_fence::VisitorAccount>,
+    /// A client token whose grant has no MCP entry scopes (`read-only`,
+    /// `authoring`, `rdf-admin`), let in as a delegated viewer is
+    /// (`delegated_scopes`): the entry scopes open the door, each tool still
+    /// checks its own, and `tools/list` shows only the tools it can call.
+    narrow: bool,
+    /// The graphs a limited client token reaches (`gardend token create
+    /// --graph`); `None`: every graph.
+    graphs: Option<Vec<String>>,
+}
+
+/// The scopes that open `/mcp` (`loopback_service_routes::delegated_scopes`).
+const MCP_ENTRY_SCOPES: [&str; 2] = ["mcp.tools.read", "mcp.tools.call"];
+
+/// What `tools/list` shows a caller: bound to the door's graph, and/or only
+/// the tools a narrow token can call.
+#[derive(Clone, Copy, Default)]
+struct McpView<'a> {
+    door_graph: Option<&'a str>,
+    narrow: bool,
 }
 
 /// Authenticate an MCP request. A delegation token (handed to a supervised
@@ -110,11 +129,32 @@ fn mcp_caller(
                 graph: (!public_delegation).then_some(delegation),
                 public: public_delegation,
                 public_delegation,
+                narrow: false,
+                graphs: None,
             });
         }
     }
-    let caller = authorized_loopback_caller(headers, state, &[entry_scope])?;
+    let mut caller = authorized_loopback_caller(headers, state, &[])?;
+    // A scoped client token without MCP calls in its grant (`read-only`,
+    // `authoring`, `rdf-admin`) enters as a delegated viewer does; anything
+    // else lacking the entry scope is refused as before.
+    let narrow = matches!(caller.principal, LoopbackPrincipal::ClientToken { .. })
+        && !caller.holds("mcp.tools.call");
+    if narrow {
+        for scope in MCP_ENTRY_SCOPES {
+            if !caller.holds(scope) {
+                caller.scopes.push(scope.to_string());
+            }
+        }
+    } else if !caller.holds(entry_scope) {
+        return Err(loopback_error(
+            StatusCode::FORBIDDEN,
+            &format!("loopback token missing required scope {entry_scope}"),
+        ));
+    }
     Ok(McpCaller {
+        narrow,
+        graphs: caller.graphs.clone(),
         actor: (!state.cell_graph.is_enabled()).then(|| RequestActor {
             user_id: caller.principal.user_id(),
             via: None,
@@ -150,7 +190,8 @@ pub(super) async fn loopback_mcp(
     headers: HeaderMap,
     method: Method,
     lease: Option<Extension<crate::cell_graph_boundary::VerifiedCellLease>>,
-    Json(request): Json<McpRpcRequest>,
+    door: Option<Extension<crate::loopback_door::DoorGraph>>,
+    Json(mut request): Json<McpRpcRequest>,
 ) -> Response {
     if method != Method::POST {
         return loopback_error(StatusCode::METHOD_NOT_ALLOWED, "MCP endpoint accepts POST");
@@ -163,6 +204,68 @@ pub(super) async fn loopback_mcp(
         Ok(caller) => caller,
         Err(response) => return response,
     };
+    // SPIKE (local door): `/o/{owner}/g/{graph}/mcp` binds every call to the
+    // path's graph, as a delegation token's calls are bound (`bind_call`).
+    if let Some(Extension(crate::loopback_door::DoorGraph(graph))) = &door {
+        if request.method == "tools/call" {
+            if let Err(error) =
+                bind_call_for(&state, graph, &mut request.params, BindSubject::Address)
+            {
+                return Json(mcp_error(request.id, error.0, error.1)).into_response();
+            }
+        }
+    }
+    // A token limited to some graphs: every call binds to one of them (the
+    // address's, the one it names, or its only one); `list_graphs` answers
+    // only them.
+    let mut narrow_list_graphs = None;
+    if let (Some(graphs), "tools/call") = (caller.graphs.clone(), request.method.as_str()) {
+        let tool = request
+            .params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if tool == "list_graphs" {
+            narrow_list_graphs = Some(graphs);
+        } else {
+            let named = door
+                .as_ref()
+                .map(|Extension(crate::loopback_door::DoorGraph(graph))| graph.clone())
+                .or_else(|| named_graph(&request.params));
+            let bound = match named {
+                Some(graph) => graph,
+                None if graphs.len() == 1 => graphs[0].clone(),
+                None => {
+                    return Json(mcp_error(
+                        request.id,
+                        -32004,
+                        format!(
+                            "this token is limited to the graphs {}; name one with graphId",
+                            graphs.join(", ")
+                        ),
+                    ))
+                    .into_response()
+                }
+            };
+            if !graphs.contains(&bound) {
+                return Json(mcp_error(
+                    request.id,
+                    -32004,
+                    format!(
+                        "this token is limited to the graphs {}; it may not reach \"{bound}\"",
+                        graphs.join(", ")
+                    ),
+                ))
+                .into_response();
+            }
+            if let Err(error) =
+                bind_call_for(&state, &bound, &mut request.params, BindSubject::Token)
+            {
+                return Json(mcp_error(request.id, error.0, error.1)).into_response();
+            }
+        }
+    }
     let role = lease
         .map(|Extension(lease)| lease.role)
         .unwrap_or(crate::cell_graph_boundary::CellRole::Owner);
@@ -185,6 +288,12 @@ pub(super) async fn loopback_mcp(
             caller.public.then_some(caller.home_graph.as_deref()),
             user_id.as_deref(),
             caller.visitor.as_ref(),
+            McpView {
+                door_graph: door
+                    .as_ref()
+                    .map(|Extension(crate::loopback_door::DoorGraph(graph))| graph.as_str()),
+                narrow: caller.narrow,
+            },
         ),
     );
     let response = match state.self_host.public() {
@@ -203,6 +312,10 @@ pub(super) async fn loopback_mcp(
         }
         _ => handled.await,
     };
+    let mut response = response;
+    if let (Some(graphs), Some(result)) = (narrow_list_graphs, response.result_mut()) {
+        keep_listed_graphs(result, &graphs);
+    }
     if let Some((tool, delegation, actor)) = audit {
         audit_delegated_write(&state, &tool, &delegation, &actor, &response);
     }
@@ -264,6 +377,7 @@ async fn handle_mcp_request(
     public: Option<Option<&str>>,
     user_id: Option<&str>,
     visitor: Option<&crate::visitor_fence::VisitorAccount>,
+    view: McpView<'_>,
 ) -> McpRpcResponse {
     if request.jsonrpc.as_deref() != Some("2.0") {
         return mcp_error(request.id, -32600, "expected JSON-RPC 2.0 request");
@@ -339,10 +453,21 @@ async fn handle_mcp_request(
                 &state.cell_graph,
                 role,
                 optional,
-                bound.is_some(),
+                bound.is_some() || view.door_graph.is_some(),
                 token_scopes,
             );
             let mut result = (*cached).clone();
+            if view.narrow {
+                // Only what this token can call (`sophia.local.callable`).
+                if let Some(tools) = result["tools"].as_array_mut() {
+                    tools.retain(|tool| {
+                        !matches!(
+                            tool.pointer("/_meta/sophia.local.callable"),
+                            Some(Value::Bool(false))
+                        )
+                    });
+                }
+            }
             // Tools lent by local services (`service_mcp`): none unless a
             // service.json declares `mcp`, never in a hosted cell.
             let lent = crate::service_mcp::listed_service_tools(
@@ -362,6 +487,8 @@ async fn handle_mcp_request(
             }
             if let Some(delegation) = bound {
                 result["_meta"]["sophia.boundGraph"] = serde_json::json!(delegation.graph_id);
+            } else if let Some(graph) = view.door_graph {
+                result["_meta"]["sophia.boundGraph"] = serde_json::json!(graph);
             }
             mcp_success(request.id, result)
         }
@@ -409,6 +536,49 @@ async fn handle_mcp_request(
     }
 }
 
+/// The graph a `tools/call` names (`graphId` or `graph_id`).
+fn named_graph(params: &Value) -> Option<String> {
+    let arguments = params.get("arguments")?;
+    ["graphId", "graph_id"]
+        .iter()
+        .find_map(|key| arguments.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|graph| !graph.is_empty())
+        .map(str::to_string)
+}
+
+/// Narrow a `list_graphs` result to `graphs`, in its structured content and
+/// its text.
+fn keep_listed_graphs(result: &mut Value, graphs: &[String]) {
+    let keep = |listing: &mut Value| {
+        if let Some(rows) = listing.get_mut("graphs").and_then(Value::as_array_mut) {
+            rows.retain(|row| {
+                row.get("graph_id")
+                    .or_else(|| row.get("graphId"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| graphs.iter().any(|graph| graph == id))
+            });
+            let count = rows.len();
+            listing["count"] = serde_json::json!(count);
+        }
+    };
+    if let Some(structured) = result.get_mut("structuredContent") {
+        keep(structured);
+    }
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        for item in items {
+            let parsed = item
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if let Some(mut listing) = parsed {
+                keep(&mut listing);
+                item["text"] = serde_json::json!(listing.to_string());
+            }
+        }
+    }
+}
+
 /// Bind a `tools/call` to the delegation's graph
 /// (`CellGraphBoundary::bind_mcp_call_to_graph`), in place.
 fn bind_call(
@@ -416,6 +586,33 @@ fn bind_call(
     graph_id: &str,
     params: &mut Value,
 ) -> Result<(), (i64, String)> {
+    bind_call_for(state, graph_id, params, BindSubject::Token)
+}
+
+/// What a refusal says is bound: a delegation token, or a door address
+/// (`/o/{owner}/g/{graph}`).
+#[derive(Clone, Copy)]
+enum BindSubject {
+    Token,
+    Address,
+}
+
+impl BindSubject {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Token => "token",
+            Self::Address => "address",
+        }
+    }
+}
+
+fn bind_call_for(
+    state: &LoopbackState,
+    graph_id: &str,
+    params: &mut Value,
+    subject: BindSubject,
+) -> Result<(), (i64, String)> {
+    let noun = subject.noun();
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -438,22 +635,30 @@ fn bind_call(
         Err(CellGraphBoundaryError::GraphMismatch) => Err((
             -32004,
             format!(
-                "this token is bound to the graph \"{graph_id}\"; the call names another graph"
+                "this {noun} is bound to the graph \"{graph_id}\"; the call names another graph"
             ),
         )),
         Err(CellGraphBoundaryError::JobNotOwned) => Err((
             -32004,
             format!(
-                "this token is bound to the graph \"{graph_id}\"; that job is not one of its jobs"
+                "this {noun} is bound to the graph \"{graph_id}\"; that job is not one of its jobs"
+            ),
+        )),
+        // A host file path names this machine's files, never one graph's: a
+        // bound caller sends the bytes instead.
+        Err(CellGraphBoundaryError::ProfileWideOperation(_)) if name == "upload_artifact" => Err((
+            -32004,
+            format!(
+                "upload_artifact reads a file on the engine's machine (file_path), which reaches beyond the graph \"{graph_id}\" this {noun} is bound to; send the file's bytes to POST /artifacts/{graph_id}/upload (multipart) at the same address instead"
             ),
         )),
         Err(CellGraphBoundaryError::ProfileWideOperation(operation)) => Err((
             -32004,
-            format!("{operation} reaches beyond the graph \"{graph_id}\" this token is bound to"),
+            format!("{operation} reaches beyond the graph \"{graph_id}\" this {noun} is bound to"),
         )),
         Err(CellGraphBoundaryError::UnclassifiedMcpTool(tool)) => Err((
             -32602,
-            format!("MCP tool {tool} is not available to a token bound to one graph"),
+            format!("MCP tool {tool} is not available to a {noun} bound to one graph"),
         )),
         Err(error) => Err((error.mcp_code(), error.mcp_message())),
     }

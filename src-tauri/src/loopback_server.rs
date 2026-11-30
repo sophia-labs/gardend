@@ -111,7 +111,7 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
         scope_details: token_grant.scope_details,
         grant_profiles: token_grant.grant_profiles,
     };
-    write_secret_json(&manifest_path, &manifest)?;
+    write_secret_json(&manifest_path, &ManifestRecord::of(&manifest))?;
 
     // A supervised local service reaches this server over loopback, never
     // through the public URL a gateway or a Cloudflare Tunnel puts in front.
@@ -129,7 +129,20 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
         self_host,
     });
     app_for_state.manage(state.clone());
+    let door_enabled = crate::loopback_door::door_enabled(&state);
+    let door_state = state.clone();
     let router = loopback_router(state);
+    // SPIKE (local door): the `/o/{owner}/g/{graph}` prefix is stripped before
+    // route matching. A `Router::layer` runs after matching, so the strip sits
+    // on an outer router whose only route is the real one, as its fallback.
+    // A hosted cell passes straight through.
+    let router =
+        axum::Router::new()
+            .fallback_service(router)
+            .layer(axum::middleware::from_fn_with_state(
+                (door_enabled, door_state),
+                crate::loopback_door::door_prefix,
+            ));
     crate::app_runtime::async_runtime::spawn(async move {
         // The boot-status server stops accepting first (a no-op unless one ran); what arrives
         // meanwhile waits in the socket's backlog for this server.
@@ -155,6 +168,68 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
         manifest.manifest_path
     );
     Ok(manifest)
+}
+
+/// `<profile>/loopback.json`: the manifest, plus which engine wrote it.
+/// Only the file carries these; `GET /manifest` and the managed state do not.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestRecord<'a> {
+    #[serde(flatten)]
+    manifest: &'a LoopbackManifest,
+    /// Random per engine start: a client tells a restarted engine from the
+    /// one it attached to, even on the same pid and port.
+    instance_id: &'static str,
+    engine_version: &'static str,
+    /// `GARDEN_GIT_COMMIT` at build time, when the build sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_commit: Option<&'static str>,
+    storage_format: u32,
+}
+
+impl<'a> ManifestRecord<'a> {
+    fn of(manifest: &'a LoopbackManifest) -> Self {
+        Self {
+            manifest,
+            instance_id: instance_id(),
+            engine_version: env!("CARGO_PKG_VERSION"),
+            engine_commit: option_env!("GARDEN_GIT_COMMIT")
+                .map(str::trim)
+                .filter(|commit| !commit.is_empty()),
+            storage_format: crate::storage_format::STORAGE_FORMAT,
+        }
+    }
+}
+
+/// This engine start's id (`instanceId` in `loopback.json`).
+pub(crate) fn instance_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| Uuid::new_v4().to_string())
+}
+
+/// A clean stop: remove `<profile>/loopback.json` if it still names this
+/// process. `Ok(true)` when it was removed.
+pub(crate) fn remove_own_loopback_manifest(app: &AppHandle) -> Result<bool, String> {
+    remove_manifest_if_pid(&loopback_manifest_path(app)?, process::id())
+}
+
+/// Leaves a missing, unreadable or unparsable record, or one naming another
+/// pid (a successor wrote it), as it is.
+fn remove_manifest_if_pid(path: &std::path::Path, pid: u32) -> Result<bool, String> {
+    let Ok(raw) = std::fs::read(path) else {
+        return Ok(false);
+    };
+    let named = serde_json::from_slice::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|value| value.get("pid").and_then(serde_json::Value::as_u64));
+    if named != Some(u64::from(pid)) {
+        return Ok(false);
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("remove {}: {error}", display_path(path))),
+    }
 }
 
 /// This server as a process on the same machine reaches it: a loopback or
@@ -261,5 +336,35 @@ fn log_self_host(self_host: &SelfHost) {
             "self-host: allowed origins {}",
             self_host.allowed_origins().join(", ")
         );
+    }
+}
+
+#[cfg(test)]
+mod loopback_record_tests {
+    use super::remove_manifest_if_pid;
+
+    #[test]
+    fn a_clean_stop_removes_only_its_own_record() {
+        let dir = std::env::temp_dir().join(format!(
+            "garden-loopback-record-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loopback.json");
+        assert!(!remove_manifest_if_pid(&path, 42).unwrap(), "no record");
+
+        std::fs::write(&path, r#"{"pid":41,"port":1}"#).unwrap();
+        assert!(!remove_manifest_if_pid(&path, 42).unwrap());
+        assert!(path.exists(), "another process's record stays");
+
+        std::fs::write(&path, "not json").unwrap();
+        assert!(!remove_manifest_if_pid(&path, 42).unwrap());
+        assert!(path.exists(), "an unparsable record stays");
+
+        std::fs::write(&path, r#"{"pid":42,"port":1}"#).unwrap();
+        assert!(remove_manifest_if_pid(&path, 42).unwrap());
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

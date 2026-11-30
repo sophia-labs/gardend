@@ -26,7 +26,7 @@ use crate::{
     rdf::document_subject,
     restore_guard::require_no_active_restore,
     runtime_config::{DOCUMENT_SCHEMA_VERSION, LOCAL_GRAPH_ORIGIN, LOCAL_PROVIDER_ID},
-    storage::{create_dir_all, display_path},
+    storage::create_dir_all,
 };
 use std::{fs, path::PathBuf};
 
@@ -187,7 +187,10 @@ fn create_document_record_with_lease(
 
     ensure_document_dirs(&graph_dir, &document_id).map_err(PersistenceError::transient)?;
 
-    let ydoc_state_path = display_path(&document_ydoc_state_path(&graph_dir, &document_id));
+    let ydoc_state_path = crate::storage::graph_relative_path(
+        &graph_dir,
+        &document_ydoc_state_path(&graph_dir, &document_id),
+    );
     let document = DocumentRecord {
         document_id: document_id.clone(),
         graph_id: input.graph_id,
@@ -196,7 +199,7 @@ fn create_document_record_with_lease(
         body: String::new(),
         origin: LOCAL_GRAPH_ORIGIN.to_string(),
         provider_id: LOCAL_PROVIDER_ID.to_string(),
-        local_path: display_path(&document_dir),
+        local_path: crate::storage::graph_relative_path(&graph_dir, &document_dir),
         rdf_subject: document_subject(&document_id),
         created_at: now.clone(),
         updated_at: now,

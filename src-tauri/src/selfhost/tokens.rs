@@ -6,7 +6,7 @@
 //! atomic renames, so a token works (or stops working) on the next request.
 
 use crate::loopback_client_token_service::{
-    create_client_token_in, list_client_tokens_in, revoke_client_token_in,
+    create_limited_client_token_in, list_client_tokens_in, revoke_client_token_in, TokenLimits,
 };
 use crate::loopback_client_token_types::{
     CreateLoopbackClientTokenInput, LoopbackClientTokenSummary, RevokeLoopbackClientTokenInput,
@@ -24,6 +24,8 @@ pub(crate) const GRANT_PROFILES: &[&str] = &[
     "authoring",
     "member",
     "rdf-admin",
+    "grapevine",
+    "grapevine-sessions",
     "session-all",
 ];
 
@@ -32,8 +34,37 @@ pub struct TokenCreateArgs {
     pub label: String,
     pub grant: String,
     pub expires_days: Option<u32>,
+    /// `--expires <duration>` (`90s`, `10m`, `12h`, `30d`), in seconds.
+    pub expires_seconds: Option<u64>,
+    /// `--graph <id>`, repeatable: the graphs the token may reach (none: all).
+    pub graphs: Vec<String>,
     pub profile_dir: Option<String>,
     pub json: bool,
+}
+
+/// `--expires`: a number and a unit, `s`, `m`, `h` or `d` (a bare number is
+/// days, as `--expires-days`).
+pub(crate) fn parse_duration_seconds(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let (number, unit) = match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((at, _)) => text.split_at(at),
+        None => (text, "d"),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("--expires {text:?}: give a number and s, m, h or d (e.g. 30d)"))?;
+    let unit = match unit.trim() {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => 24 * 60 * 60,
+        other => {
+            return Err(format!(
+                "--expires {text:?}: unknown unit {other:?} (s, m, h or d)"
+            ))
+        }
+    };
+    Ok(number.saturating_mul(unit))
 }
 
 pub(crate) fn create(profile_dir: &Path, args: &TokenCreateArgs) -> Result<String, String> {
@@ -43,13 +74,17 @@ pub(crate) fn create(profile_dir: &Path, args: &TokenCreateArgs) -> Result<Strin
             profile_dir.display()
         ));
     }
-    let created = create_client_token_in(
+    let created = create_limited_client_token_in(
         profile_dir,
         CreateLoopbackClientTokenInput {
             label: Some(args.label.clone()),
             grant_profile_id: Some(args.grant.clone()),
             scopes: None,
             expires_in_days: args.expires_days,
+        },
+        TokenLimits {
+            graphs: (!args.graphs.is_empty()).then(|| args.graphs.clone()),
+            expires_in_seconds: args.expires_seconds,
         },
         CLI_ACTOR,
     )?;
@@ -198,6 +233,8 @@ mod tests {
             label: label.to_string(),
             grant: grant.to_string(),
             expires_days: Some(365),
+            expires_seconds: None,
+            graphs: Vec::new(),
             profile_dir: None,
             json,
         }
@@ -332,7 +369,13 @@ mod tests {
     fn every_documented_grant_profile_mints() {
         let profile = tempdir("tokens-grants");
         for grant in GRANT_PROFILES {
-            let (secret, _) = secret_of(&create(&profile, &args(grant, grant, true)).unwrap());
+            let mut grant_args = args(grant, grant, true);
+            if crate::loopback_token_grants::grant_requires_graph_list(grant) {
+                let refused = create(&profile, &grant_args).unwrap_err();
+                assert!(refused.contains("only for named graphs"), "{refused}");
+                grant_args.graphs = vec!["notes".to_string()];
+            }
+            let (secret, _) = secret_of(&create(&profile, &grant_args).unwrap());
             assert!(resolve_loopback_client_token_in(&profile, &secret)
                 .unwrap()
                 .is_some());

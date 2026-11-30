@@ -418,7 +418,7 @@ fn create_graph_service_inner_with_incarnation(
         status: GRAPH_STATUS_ACTIVE.to_string(),
         origin: LOCAL_GRAPH_ORIGIN.to_string(),
         provider_id: LOCAL_PROVIDER_ID.to_string(),
-        local_path: display_path(&graph_dir),
+        local_path: crate::storage::graph_relative_path(&graph_dir, &graph_dir),
         created_at: now.clone(),
         incarnation_id: Some(graph_incarnation.unwrap_or_else(|| Uuid::new_v4().to_string())),
         updated_at: now,
