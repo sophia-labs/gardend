@@ -202,6 +202,60 @@ in one place: [durable-plane.md](durable-plane.md), "Environment". The object pl
 
 A missing or malformed variable refuses boot with exit code 2 and names it.
 
+## Importing a profile (`gardend import-object`)
+
+The move to cloud-4 (storage design section 5 row 15): an existing profile, such as one of Sirin's `snap-*` directories
+restored from the restic copy, becomes a graph's first checkpoint. Source: `src-tauri/src/durable_plane/object/import.rs`.
+Tests: `cargo test --lib durable_plane::object::import::` (synthetic profiles, a real RocksDB store) and
+`cargo test --test import_object` (a real gardend on the snapshot plane writes the graph; the imported checkpoint boots a
+real gardend on the object plane, which serves the same documents and RDF and checkpoints sequence 2 on top).
+
+```
+gardend import-object --profile DIR --objects DIR|URL --pointer FILE|URL \
+    --graph-id ID --owner PRINCIPAL --generation N --epoch N --holder NAME \
+    --work DIR [--report FILE] [--exclude-root NAME]... [--created-ms MS] [--allow-extra-graphs] [--no-verify] [--keep-work]
+gardend import-object verify --objects DIR|URL --pointer FILE|URL --graph-id ID --owner P --generation N \
+    --work DIR [--expect REPORT.json] [--report FILE]
+```
+
+Nothing is a new format. The profile's files are staged by hard link under `--work` (the profile itself is never opened
+for writing), minus the `--exclude-root` names (a restic staging tree's own `manifest.json` and `manifest.json.sha256`),
+process-local files and local secrets ("Classes" above). The staged tree goes through the checkpoint's own upload
+(`upload::build`), every file checked against an independent walk of the same tree, into manifest v1 as **sequence 1, no
+parent, `journal_watermark` 0** (the graph's journal starts empty on its new authority), stored by `put_manifest` and
+committed by compare-and-set against an **empty** pointer with the given epoch and holder. Every RocksDB store found
+(`*.oxigraph`, `omphalos`) is listed in `stores` with `covered_write_epoch` 0. `created_ms` is the newest modification
+time in the profile unless given, so the same profile gives the same manifest.
+
+**Idempotent.** A pointer whose current checkpoint, or whose retained history, holds sequence 1 with the same content
+(paths, sizes, hashes, classes) and the same graph binding answers `already-imported` and changes nothing. A pointer that
+holds anything else is refused (exit 10): an import never replaces a graph's state. An authority that has admitted a newer
+epoch refuses the commit (exit 4).
+
+**Verified.** Unless `--no-verify`, the committed checkpoint is hydrated onto an empty directory through
+`ObjectPlane::hydrate`, the path every object boot takes (the pointer, the manifest's hash, the graph binding, the
+storage format, every object's size and hash), and compared with the staged source: every file (path, size, BLAKE3; the
+`treeB3` digest), the document records (`graphs/*/documents/*/document.json`), the Y.Doc sidecars, and each `*.oxigraph`
+store opened read-only: all quads, default-graph quads, named-graph quads, named graphs, `doc:TipTapDocument` documents,
+distinct subjects and predicates (the restore drill's five numbers, `deploy/two-box/scripts/restore-drill.sh`), and a
+digest of every named graph's quad count. The report names no path or graph name, only counts and digests.
+
+`verify` hydrates whatever checkpoint a transport and pointer name (for the move, the admin route in front of R2) and
+compares it with an import report's `source` and manifest hash.
+
+**Report** (stdout, and `--report`): `schema` `sophia.import-object.report.v1`, `outcome` (`imported`,
+`already-imported`), `graph`, `pointer` (the committed record in the pointer protocol's own snake_case, ready to post to
+an authority), `manifest` (key, hash, size, files, bytes, packs, objects, stores), `upload`, `leftOut`, `source`,
+`hydrated`, `verified`, `engine`, `timings`. Bearer tokens come only from `GARDEN_OBJECT_TOKEN` and
+`GARDEN_CHECKPOINT_TOKEN`. Exit codes: 0 imported, already imported or verified; 2 usage; 3 verification failed; 4 epoch
+refused; 10 the pointer holds another checkpoint; 1 anything else.
+
+**How the move uses it** (platform `cloudflare/move/`): the import writes to a local directory store and a pointer file
+(epoch 1: a graph's Durable Object that never ran a cell holds epoch 0); the move uploads the directory's objects to R2
+under the graph's prefix and asks the graph's Durable Object to adopt the pointer record, which it does only while the
+graph is asleep, holds no checkpoint, has an empty journal and an epoch below the record's; then `verify` reads the
+checkpoint back through R2, and a wake counts the five numbers on the running cell.
+
 ## Garbage collection and repack
 
 Plain functions over the transport (`object::gc`), for a scheduled job; nothing in the cell calls them.
