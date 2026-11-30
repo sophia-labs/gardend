@@ -744,6 +744,13 @@ pub mod headless {
         };
     }
 
+    /// `gardend import-object`: an existing profile (a Sirin snapshot restored from restic) as an
+    /// object-plane checkpoint, verified by hydrating it as a cell's boot would (cloud-4 move;
+    /// `docs/object-plane.md`, "Importing a profile"). cloud4: IMPORT
+    pub mod import_object {
+        pub use crate::durable_plane::object::import::run;
+    }
+
     /// Cell-local activity/quiescence authority used by the headless process.
     pub mod lifecycle {
         pub use crate::cell_lifecycle::{

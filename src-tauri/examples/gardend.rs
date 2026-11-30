@@ -182,6 +182,11 @@ fn run_command(args: &[String]) -> Option<i32> {
 #[cfg(not(feature = "desktop"))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // cloud4: IMPORT. `gardend import-object`: a profile as an object-plane checkpoint (the move);
+    // never starts the engine (docs/object-plane.md, "Importing a profile").
+    if args.first().map(String::as_str) == Some("import-object") {
+        std::process::exit(garden_lib::headless::import_object::run(&args[1..]));
+    }
     // Self-host verbs (`serve`, `url`, `token`, `service`, `help`). Anything
     // else, including no argument at all (how hosted cells run), takes the
     // old path below unchanged.
