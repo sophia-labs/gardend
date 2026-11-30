@@ -20,7 +20,8 @@ use std::ffi::CString;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::available_parallelism;
 use std::{fmt, io, ptr, slice};
 
@@ -49,6 +50,43 @@ pub struct DbOptions {
     pub fd_reserve: Option<u32>,
 }
 
+/// What the write tap of a read-write database is told (see [`Db::set_write_tap`]).
+///
+/// Every event is delivered under one lock per database, the same lock the write it describes
+/// is applied under, so the order of `Written` and `Ingested` events is the order in which the
+/// database applied the writes they describe.
+pub enum WriteTapEvent<'a> {
+    /// A write batch of `len` serialized bytes is about to be written. An error refuses the
+    /// write: nothing is written and the error is returned to the committer.
+    Before { len: usize },
+    /// The batch was written. `counter` is one more than the previous batch's (counting from
+    /// the `start_counter` the tap was set with), `ingest_epoch` the number of ingests the tap
+    /// has seen, and `batch` the serialized `WriteBatch`, which [`Db::apply_batch`] takes. An
+    /// error is returned to the committer, whose write is already applied.
+    Written {
+        counter: u64,
+        ingest_epoch: u64,
+        batch: &'a [u8],
+    },
+    /// External SST files (a bulk load) are about to be ingested. They bypass the write-ahead
+    /// log and are never handed to the tap. An error refuses the ingest.
+    IngestBefore { ingest_epoch: u64 },
+    /// The ingest committed; `ingest_epoch` now counts it.
+    Ingested { ingest_epoch: u64 },
+}
+
+/// Receives the [`WriteTapEvent`]s of a database. It runs under the database's tap lock, so it
+/// must be quick: hand the bytes on, do not wait.
+pub type WriteTapSink =
+    Arc<dyn for<'a> Fn(WriteTapEvent<'a>) -> Result<(), String> + Send + Sync>;
+
+#[derive(Default)]
+struct TapState {
+    sink: Option<WriteTapSink>,
+    counter: u64,
+    ingest_epoch: u64,
+}
+
 #[derive(Clone)]
 pub struct Db {
     inner: DbKind,
@@ -74,6 +112,47 @@ struct RwDbHandler {
     cf_handles: Vec<*mut rocksdb_column_family_handle_t>,
     cf_options: Vec<*mut rocksdb_options_t>,
     path: PathBuf,
+    tap_enabled: AtomicBool,
+    tap: Mutex<TapState>,
+}
+
+impl RwDbHandler {
+    /// Writes a batch with `write`, telling the tap (when one is set) before and after, under
+    /// the tap lock, so that the order the tap sees is the commit order. `count` is the batch's
+    /// number of operations (an empty batch changes nothing and is not handed to the tap), and
+    /// `data` reads its serialized bytes from the batch, which the caller keeps alive for the
+    /// whole call. Without a tap, no lock is taken.
+    fn commit_tapped(
+        &self,
+        count: usize,
+        data: impl Fn() -> (*const u8, usize),
+        write: impl FnOnce() -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        if count == 0 || !self.tap_enabled.load(AtomicOrdering::Acquire) {
+            return write();
+        }
+        let mut state = self.tap.lock().unwrap();
+        let Some(sink) = state.sink.clone() else {
+            return write();
+        };
+        let (_, len) = data();
+        sink(WriteTapEvent::Before { len }).map_err(|e| {
+            StorageError::Other(format!("the write tap refused the write: {e}").into())
+        })?;
+        write()?;
+        state.counter += 1;
+        let (bytes, len) = data();
+        // The bytes belong to the batch, which the caller keeps alive for this call.
+        let batch = unsafe { slice::from_raw_parts(bytes, len) };
+        sink(WriteTapEvent::Written {
+            counter: state.counter,
+            ingest_epoch: state.ingest_epoch,
+            batch,
+        })
+        .map_err(|e| {
+            StorageError::Other(format!("the write tap failed after the write: {e}").into())
+        })
+    }
 }
 
 unsafe impl Send for RwDbHandler {}
@@ -250,6 +329,8 @@ impl Db {
                     cf_handles,
                     cf_options,
                     path: path.into(),
+                    tap_enabled: AtomicBool::new(false),
+                    tap: Mutex::new(TapState::default()),
                 })),
             })
         }
@@ -657,6 +738,23 @@ impl Db {
                 options: db.ingest_external_file_options,
             })
             .collect::<Vec<_>>();
+        // The ingest bypasses the write-ahead log and the tap: tell the tap before and after,
+        // under the lock every tapped write holds, so it knows where the ingest falls.
+        let tapped = if db.tap_enabled.load(AtomicOrdering::Acquire) {
+            Some(db.tap.lock().unwrap())
+        } else {
+            None
+        };
+        if let Some(state) = &tapped {
+            if let Some(sink) = state.sink.clone() {
+                sink(WriteTapEvent::IngestBefore {
+                    ingest_epoch: state.ingest_epoch,
+                })
+                .map_err(|e| {
+                    StorageError::Other(format!("the write tap refused the ingest: {e}").into())
+                })?;
+            }
+        }
         unsafe {
             ffi_result!(oxrocksdb_ingest_external_files(
                 db.db,
@@ -664,6 +762,85 @@ impl Db {
                 args.len()
             ))?;
         }
+        if let Some(mut state) = tapped {
+            state.ingest_epoch += 1;
+            if let Some(sink) = state.sink.clone() {
+                sink(WriteTapEvent::Ingested {
+                    ingest_epoch: state.ingest_epoch,
+                })
+                .map_err(|e| {
+                    StorageError::Other(
+                        format!("the write tap failed after the ingest: {e}").into(),
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the write tap (see [`WriteTapEvent`]). `start_counter` is the counter of the last
+    /// batch already handed on: the next `Written` event carries one more.
+    pub fn set_write_tap(
+        &self,
+        sink: WriteTapSink,
+        start_counter: u64,
+    ) -> Result<(), StorageError> {
+        let DbKind::ReadWrite(db) = &self.inner else {
+            return Err(StorageError::Other(
+                "A write tap needs a read-write instance".into(),
+            ));
+        };
+        let mut state = db.tap.lock().unwrap();
+        state.sink = Some(sink);
+        state.counter = start_counter;
+        db.tap_enabled.store(true, AtomicOrdering::Release);
+        Ok(())
+    }
+
+    /// The counter of the last batch handed to the write tap.
+    pub fn write_counter(&self) -> u64 {
+        match &self.inner {
+            DbKind::ReadWrite(db) => db.tap.lock().unwrap().counter,
+            DbKind::ReadOnly(_) => 0,
+        }
+    }
+
+    /// The number of SST ingests (bulk loads) the write tap has seen.
+    pub fn ingest_epoch(&self) -> u64 {
+        match &self.inner {
+            DbKind::ReadWrite(db) => db.tap.lock().unwrap().ingest_epoch,
+            DbKind::ReadOnly(_) => 0,
+        }
+    }
+
+    /// Writes a serialized batch a write tap handed on ([`WriteTapEvent::Written`]). It is not
+    /// handed to the tap itself: replaying a journal must not journal it again.
+    pub fn apply_batch(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        let DbKind::ReadWrite(db) = &self.inner else {
+            return Err(StorageError::Other(
+                "Batches can only be applied to read-write instances".into(),
+            ));
+        };
+        // A serialized WriteBatch starts with a 12-byte header (its sequence and its count).
+        if bytes.len() < 12 {
+            return Err(StorageError::Other(
+                format!(
+                    "a write batch of {} bytes is shorter than its header",
+                    bytes.len()
+                )
+                .into(),
+            ));
+        }
+        unsafe {
+            let batch = rocksdb_writebatch_create_from(bytes.as_ptr().cast(), bytes.len());
+            assert!(
+                !batch.is_null(),
+                "rocksdb_writebatch_create_from returned null"
+            );
+            let result = ffi_result!(rocksdb_write(db.db, db.write_options, batch));
+            rocksdb_writebatch_destroy(batch);
+            result
+        }?;
         Ok(())
     }
 
@@ -979,10 +1156,21 @@ impl Transaction {
     }
 
     pub fn commit(self) -> Result<(), StorageError> {
-        unsafe {
-            ffi_result!(rocksdb_write(self.db.db, self.db.write_options, self.batch))?;
-        }
-        Ok(())
+        let batch = self.batch;
+        let count =
+            usize::try_from(unsafe { rocksdb_writebatch_count(batch) }).unwrap_or(usize::MAX);
+        self.db.commit_tapped(
+            count,
+            || unsafe {
+                let mut len = 0_usize;
+                let data = rocksdb_writebatch_data(batch, &raw mut len);
+                (data.cast::<u8>(), len)
+            },
+            || unsafe {
+                ffi_result!(rocksdb_write(self.db.db, self.db.write_options, batch))?;
+                Ok(())
+            },
+        )
     }
 }
 
@@ -1046,14 +1234,25 @@ impl ReadableTransaction<'_> {
     }
 
     pub fn commit(self) -> Result<(), StorageError> {
-        unsafe {
-            ffi_result!(rocksdb_write_writebatch_wi(
-                self.db.db,
-                self.db.write_options,
-                self.batch
-            ))?;
-        }
-        Ok(())
+        let batch = self.batch;
+        let count =
+            usize::try_from(unsafe { rocksdb_writebatch_wi_count(batch) }).unwrap_or(usize::MAX);
+        self.db.commit_tapped(
+            count,
+            || unsafe {
+                let mut len = 0_usize;
+                let data = rocksdb_writebatch_wi_data(batch, &raw mut len);
+                (data.cast::<u8>(), len)
+            },
+            || unsafe {
+                ffi_result!(rocksdb_write_writebatch_wi(
+                    self.db.db,
+                    self.db.write_options,
+                    batch
+                ))?;
+                Ok(())
+            },
+        )
     }
 }
 

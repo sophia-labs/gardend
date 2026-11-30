@@ -60,6 +60,8 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc;
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+pub use crate::storage::{WriteTapEvent, WriteTapSink};
 #[cfg(not(target_family = "wasm"))]
 use std::thread;
 #[cfg(not(target_family = "wasm"))]
@@ -1057,6 +1059,45 @@ impl Store {
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn backup(&self, target_directory: impl AsRef<Path>) -> Result<(), StorageError> {
         self.storage.backup(target_directory.as_ref())
+    }
+
+    /// Registers a write tap: a sink told, in commit order and under one lock per store, about
+    /// every batch a transaction, an update or a load writes ([`WriteTapEvent::Before`] and
+    /// [`WriteTapEvent::Written`], with the serialized batch), and about every bulk-load ingest,
+    /// which bypasses the write-ahead log and the tap ([`WriteTapEvent::IngestBefore`] and
+    /// [`WriteTapEvent::Ingested`]). `start_counter` is the counter of the last batch already
+    /// handed on. An error from the sink before a write refuses it; after a write it is
+    /// returned to the committer, whose write is already applied.
+    ///
+    /// Without a tap, no lock is taken.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn set_write_tap(
+        &self,
+        sink: WriteTapSink,
+        start_counter: u64,
+    ) -> Result<(), StorageError> {
+        self.storage.set_write_tap(sink, start_counter)
+    }
+
+    /// The counter of the last batch handed to the write tap.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn write_counter(&self) -> u64 {
+        self.storage.write_counter()
+    }
+
+    /// The number of bulk-load ingests the write tap has seen.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn ingest_epoch(&self) -> u64 {
+        self.storage.ingest_epoch()
+    }
+
+    /// Writes a serialized batch a write tap handed on, as one atomic write. It is not handed
+    /// to the tap itself (replaying a journal must not journal it again). Applying the batches
+    /// of an ordered suffix again, onto a store already holding some of them, gives the same
+    /// store: a batch is blind puts and deletes on content-addressed keys.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn apply_batch(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.storage.apply_batch(bytes)
     }
 
     /// Creates a bulk loader allowing to load at a lot of data quickly into the store.

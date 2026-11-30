@@ -11,6 +11,8 @@ use crate::storage::rocksdb::{
     RocksDbStorageBulkLoader, RocksDbStorageOptions, RocksDbStorageReadableTransaction,
     RocksDbStorageReader, RocksDbStorageTransaction,
 };
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+pub use crate::storage::rocksdb_wrapper::{WriteTapEvent, WriteTapSink};
 use oxrdf::Quad;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 use std::path::Path;
@@ -168,6 +170,50 @@ impl Storage {
             StorageKind::RocksDb(storage) => storage.backup(target_directory),
             StorageKind::Memory(_) => Err(StorageError::Other(
                 "It is not possible to backup an in-memory database".into(),
+            )),
+        }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn set_write_tap(
+        &self,
+        sink: WriteTapSink,
+        start_counter: u64,
+    ) -> Result<(), StorageError> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => storage.set_write_tap(sink, start_counter),
+            StorageKind::Memory(_) => Err(StorageError::Other(
+                "A write tap needs an on-disk database".into(),
+            )),
+        }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn write_counter(&self) -> u64 {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => storage.write_counter(),
+            StorageKind::Memory(_) => 0,
+        }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn ingest_epoch(&self) -> u64 {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => storage.ingest_epoch(),
+            StorageKind::Memory(_) => 0,
+        }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn apply_batch(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => storage.apply_batch(bytes),
+            StorageKind::Memory(_) => Err(StorageError::Other(
+                "Batches can only be applied to an on-disk database".into(),
             )),
         }
     }

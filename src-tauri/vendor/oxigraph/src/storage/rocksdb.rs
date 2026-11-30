@@ -15,7 +15,7 @@ use crate::storage::numeric_encoder::{
 };
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
-    Transaction,
+    Transaction, WriteTapSink,
 };
 use crate::storage::{DEFAULT_BULK_LOAD_BATCH_SIZE, map_thread_result};
 use rustc_hash::{FxBuildHasher, FxHashSet};
@@ -394,6 +394,26 @@ impl RocksDbStorage {
 
     pub fn backup(&self, target_directory: &Path) -> Result<(), StorageError> {
         self.db.backup(target_directory)
+    }
+
+    pub fn set_write_tap(
+        &self,
+        sink: WriteTapSink,
+        start_counter: u64,
+    ) -> Result<(), StorageError> {
+        self.db.set_write_tap(sink, start_counter)
+    }
+
+    pub fn write_counter(&self) -> u64 {
+        self.db.write_counter()
+    }
+
+    pub fn ingest_epoch(&self) -> u64 {
+        self.db.ingest_epoch()
+    }
+
+    pub fn apply_batch(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.db.apply_batch(bytes)
     }
 
     pub fn bulk_loader(&self) -> RocksDbStorageBulkLoader<'_> {
