@@ -4,8 +4,8 @@
 //! (the house's "fault-injecting hop in front of the real store").
 //!
 //! Filters for the validator (`cargo test --lib journal::tests::<group>`):
-//! `records`, `file_sink`, `shipper`, `barrier`, `replay`, `http`, `plane`, and
-//! `pilot_lost_edit` for the October pilot's regression.
+//! `records`, `file_sink`, `shipper`, `barrier`, `replay`, `http`, `plane`, `store` (the RDF
+//! stores' batches), and `pilot_lost_edit` for the October pilot's regression.
 
 mod barrier;
 mod file_sink;
@@ -14,6 +14,7 @@ mod plane;
 mod records;
 mod replay;
 mod shipper;
+mod store;
 
 use std::collections::BTreeMap;
 use std::fs;

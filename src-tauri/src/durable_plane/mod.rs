@@ -121,6 +121,8 @@ pub(crate) mod joined;
 pub(crate) mod object;
 pub(crate) mod store_tap;
 #[cfg(test)]
+mod store_tap_tests;
+#[cfg(test)]
 mod tests;
 
 use std::future::Future;
