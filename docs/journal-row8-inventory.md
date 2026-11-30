@@ -51,6 +51,20 @@ journal has no record for an empty directory, and a put creates its parents.
 | `src/swarm_store.rs` (`write_json`) | swarm metadata: saved queries, the source pointer | a put after the rename (`graphs/{g}/swarm/` is now classified authority). The source pointer names files on this machine; it is rebuilt by the next swarm load |
 | `src/entity_index.rs:504`, `:511` | `indexes/entities/` (temp file, rename) | safe: derived (`indexes/` is rebuilt, never journaled); hosted cells never enable it |
 
+## Decided when origin/main (11-28/29) was merged into the cloud-4 engine (2026-11-30)
+
+The same grep over the 41 commits main gained after the cloud-4 base; the new writers outside test modules:
+
+| Site | What it writes | Now |
+|---|---|---|
+| `src/document_incarnation_store.rs` (`adopt_document_incarnation`) | a repaired create's identity, by temp file and rename | a put after the rename, as the create's own publish: otherwise replay restores the identity the repair replaced |
+| `src/graph_backup.rs` (`backup_graph_running`) | a copy of one graph's folder, default `backups/{g}/{time}/{g}` (classified authority) | an ingest barrier after the publishing rename (`hooks::write_without_record`): the copy holds a RocksDB store no record describes, so the reply waits for a checkpoint that carries it. A target outside the profile is not the cell's state |
+| `src/graph_duplicate_service.rs` (`duplicate_graph_from_folder`) | a private copy of the folder under `.folder-duplicates/` | safe: process-local, removed when the duplicate ends; the new graph is published from `.graph-staging` (`journal_tree`, its store a barrier) |
+| `src/local_service_host.rs` (`write_service_grant`, withdrawal) | removal of `services/{id}.grant.json` (classified authority: the owner's consent) | through `storage_file_ops::remove_file_if_exists`, which journals the removal: replay must not bring back a withdrawn consent |
+| `src/local_service_host.rs` (`clear_service_needs_owner`) | removal of `services/{id}.needs-owner` | safe: process-local (why a service this machine supervised stopped) |
+| `src/loopback_server.rs` (`remove_manifest_if_pid`) | removal of `loopback.json` on a clean stop | safe: process-local |
+| `src/graph_backup.rs` (`rebuild_store`, `normalise_copy_paths`), `private_copy_of_graph_folder` | the copy's own files and store, before it is published | inside the backup's staging or the folder duplicate's scratch, covered as above |
+
 ## Outside this grep
 
 - **RocksDB stores** (`store.oxigraph/`, `metadata.oxigraph/`, `omphalos/`): written by RocksDB, not by file calls.

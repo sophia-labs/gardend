@@ -12,10 +12,10 @@
 //! **Process-local** files describe one running process or one machine: lock files, temp
 //! files, the loopback manifest (`loopback.json`, which holds the master token minted for this
 //! process), the loopback audit log (telemetry about operations whose effects are stored
-//! elsewhere), a local service's supervisor record (a pid), staging and trash directories of
-//! operations in flight, uploads being streamed, the model cache, a desktop install's own
-//! mode, window and Cognito session files, the self-host key and the 24-hour image access
-//! tokens. Every writer was read for this list (cloud-4 LEAN lane, 2026-11-12).
+//! elsewhere), a local service's supervisor record (a pid) and its needs-owner note, staging and
+//! trash directories of operations in flight (a folder duplicate's private copy among them),
+//! uploads being streamed, the model cache, a desktop install's own mode, window and Cognito
+//! session files, the self-host key and the 24-hour image access tokens. Every writer was read for this list (cloud-4 LEAN lane, 2026-11-12).
 //!
 //! **Local secrets** are plaintext credentials a person configured (`provider-keys.json`,
 //! `services.env`, `services/*.env`). Nothing in gardend encrypts them at rest; the engine runs
@@ -36,7 +36,8 @@
 //! carries a room projection's record without them, see `journal::plane`), history payloads,
 //! restore points, ledgers, uploaded originals, the CRDT operation queue and the operation
 //! completion ledger (a crashed operation is re-run from the queue at boot, and a retried
-//! operation id is answered from the ledger), the RDF stores, configuration.
+//! operation id is answered from the ledger), the RDF stores, configuration (a service's grant
+//! among it), and the backups `backup_graph` writes under the profile.
 //!
 //! A path no rule names is [`None`]: callers treat it as authority (misclassifying something as
 //! authority costs bytes; the other way loses data), and the census test
@@ -64,7 +65,16 @@ pub(crate) fn classify(rel: &str) -> Option<PathClass> {
     }
     match parts[0] {
         "graphs" => classify_graph(&parts),
-        "models" | ".graph-staging" | ".graph-trash" | "pending-uploads" => Some(ProcessLocal),
+        // `.folder-duplicates`: the private copy a duplicate from a folder reads, removed when
+        // the duplicate ends (`graph_duplicate_service::duplicate_graph_from_folder`); the new
+        // graph itself is published from `.graph-staging` and journaled there.
+        "models" | ".graph-staging" | ".graph-trash" | ".folder-duplicates" | "pending-uploads" => {
+            Some(ProcessLocal)
+        }
+        // `backup_graph`'s default place: a copy of one graph's folder the person asked for. It
+        // holds a RocksDB store, so it is never journaled file by file: an ingest barrier stands
+        // in for it (`graph_backup::backup_graph_running`) and a checkpoint carries it.
+        "backups" => Some(Authority),
         "worklog" => match parts.get(1).copied() {
             Some(".jsonl-locks") => Some(ProcessLocal),
             Some("crdt-operations.jsonl") | Some("operation-completion.jsonl")
@@ -150,6 +160,15 @@ fn classify_services(parts: &[&str]) -> Option<PathClass> {
         if name.ends_with(".supervisor.json") {
             // Names the process this gardend started (a pid), so the next one can end it.
             return Some(ProcessLocal);
+        }
+        if name.ends_with(".needs-owner") {
+            // Why a local service this machine supervised stopped for the owner (exit 78);
+            // removed by the next start or enable on this machine.
+            return Some(ProcessLocal);
+        }
+        if name.ends_with(".grant.json") {
+            // The owner's consent to give a service a graph-limited grant: configuration.
+            return Some(Authority);
         }
         if name.ends_with(".env") {
             return Some(LocalSecret);

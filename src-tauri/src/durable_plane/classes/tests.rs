@@ -26,6 +26,9 @@ fn process_local_files_are_named_and_never_journaled_or_checkpointed() {
         ".graph-trash/old/graph.json",
         "pending-uploads/upload-1.bin",
         "services/chat.supervisor.json",
+        "services/matrix.needs-owner",
+        ".folder-duplicates/0a1b2c/g1/graph.json",
+        ".folder-duplicates/0a1b2c/g1/store.oxigraph/000010.sst",
         "graphs/g1/.graph-record-lock/.lock",
         "graphs/g1/.history-locks/doc-a/.lock",
         "graphs/g1/pending-uploads/upload-2.bin",
@@ -114,6 +117,9 @@ fn authority_is_journaled_and_checkpointed() {
         "public/visitors.json".to_string(),
         "services/chat.autostart".to_string(),
         "services/chat/data.db".to_string(),
+        "services/choreograph.grant.json".to_string(),
+        "backups/g1/20261130T120000.000Z/g1/graph.json".to_string(),
+        "backups/g1/20261130T120000.000Z/g1/store.oxigraph/000010.sst".to_string(),
     ] {
         assert_eq!(class(&rel), Some(PathClass::Authority), "{rel}");
         assert!(journaled(&rel), "{rel}");

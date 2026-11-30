@@ -427,6 +427,12 @@ pub(crate) async fn backup_graph_running(
     })
     .await
     .map_err(|error| format!("backup task failed: {error}"))??;
+    // On a journaled cell a backup under the profile (the default place) is state the person
+    // asked for, written by plain copies and a RocksDB checkpoint that no record describes: an
+    // ingest barrier stands in for it, so the reply waits for a checkpoint that carries it
+    // (cloud-4 storage design section 5 row 8). Free elsewhere, and for a target outside the
+    // profile.
+    crate::durable_plane::hooks::write_without_record(&target, "a backup holds a RocksDB store");
     let done = Instant::now();
     let (store_files, store_bytes) = tree_size(&target.join("store.oxigraph"));
     Ok(json!({
