@@ -795,9 +795,19 @@ impl LedgerApplier for ProfileLedgers {
 /// the hydrated-clean proof the boot took covers the checkpoint's copy of the store, which no
 /// longer holds what replay added, so the first checkpoint must back the store up rather than
 /// carry the old copy forward.
+///
+/// A graph store replay had to create (no checkpoint holds it) may lack what was written into it
+/// before it was journaled: a new graph's store is filled in its staging directory, which is
+/// process-local, then published by a rename (`graph_duplicate_storage`), and only its later
+/// batches are journaled. That first content is derived (the graph record's triples), but the
+/// seed walk's marker can travel in a later batch and would then say the store is complete. So
+/// at the end of the replay the seed marker of every graph store replay created is cleared, and
+/// the next query rebuilds the derived graphs (`rdf_seed_service`).
 pub(crate) struct ProfileStores {
     root: PathBuf,
     open: std::sync::Mutex<std::collections::BTreeMap<String, oxigraph::store::Store>>,
+    /// The stores (profile-relative) this replay created.
+    created: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl ProfileStores {
@@ -805,7 +815,47 @@ impl ProfileStores {
         ProfileStores {
             root: root.to_path_buf(),
             open: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            created: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
+    }
+
+    /// The graph whose store is `rel`, when `rel` is `graphs/{g}/store.oxigraph`.
+    fn graph_of_store(rel: &str) -> Option<&str> {
+        let mut parts = rel.split('/');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("graphs"), Some(graph), Some("store.oxigraph"), None) if !graph.is_empty() => {
+                Some(graph)
+            }
+            _ => None,
+        }
+    }
+
+    /// Clear the seed marker of the graph store `rel` replay created, if it is still there.
+    fn forget_seed_marker(&self, rel: &str) -> Result<(), String> {
+        let Some(graph) = Self::graph_of_store(rel) else {
+            return Ok(());
+        };
+        let path = resolve(&self.root, rel)?;
+        if !path.is_dir() {
+            return Ok(());
+        }
+        let marker =
+            oxigraph::model::NamedNode::new(crate::rdf_authority::seed_marker_graph_iri(graph))
+                .map_err(|error| format!("the seed marker graph of {graph}: {error}"))?;
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let handle = match open.entry(rel.to_string()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                oxigraph::store::Store::open(&path)
+                    .map_err(|error| format!("open the store {rel}: {error}"))?,
+            ),
+        };
+        handle
+            .clear_graph(marker.as_ref())
+            .map_err(|error| format!("clear the seed marker of {rel}: {error}"))
     }
 }
 
@@ -827,6 +877,12 @@ impl StoreApplier for ProfileStores {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     ensure_parent(&path)?;
+                    if !path.exists() {
+                        self.created
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .insert(store.to_string());
+                    }
                     let opened = oxigraph::store::Store::open(&path)
                         .map_err(|error| format!("open the store {store}: {error}"))?;
                     entry.insert(opened)
@@ -853,6 +909,15 @@ impl StoreApplier for ProfileStores {
     }
 
     fn finish(&self) -> Result<(), String> {
+        let created = std::mem::take(
+            &mut *self
+                .created
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for rel in created {
+            self.forget_seed_marker(&rel)?;
+        }
         self.open
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
