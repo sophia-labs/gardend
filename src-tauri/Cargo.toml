@@ -40,6 +40,8 @@ required-features = ["headless"]
 # The ledger crate (W5) lives beside the app; the root package depends on it from W6 (the ledger room).
 [workspace]
 members = ["crates/garden-ledger"]
+# Vendored crates patched in below are path dependencies, never members.
+exclude = ["vendor"]
 
 [features]
 default = ["desktop"]
@@ -189,3 +191,11 @@ objc2 = "0.6"
 # macOS Keychain lookup for provider API keys (local_provider_keys::resolve_provider_key).
 # Already in the lock via the TLS stack; declared directly for the passwords API.
 security-framework = "3"
+
+# Oxigraph 0.5.9 with the write tap (storage change 9, docs/rdf-journal.md): every batch a
+# store commits is handed to the write journal under the store's own lock, and a bulk load's
+# ingest is announced before and after. One patch, so every crate that depends on oxigraph
+# (the rudof family) unifies on the same patched copy. The copy is the published crate plus
+# four files (`git log -- vendor/oxigraph`); a version bump rebases those four files.
+[patch.crates-io]
+oxigraph = { path = "vendor/oxigraph" }
