@@ -904,11 +904,12 @@ fn files_helpers_replay_and_the_rules_for_what_is_left_out() {
 }
 
 /// The writers origin/main gained on 11-28/29 that bypass the file helpers
-/// (`docs/journal-row8-inventory.md`, the section on that merge): an adopted document identity
-/// is a put after its rename; a withdrawn service grant is a journaled removal; a backup under
-/// the profile holds a RocksDB store, so a barrier stands in for it and its reply waits for the
-/// checkpoint that carries it. Each fails without its hook: the old identity or the withdrawn
-/// grant comes back on a fresh disk, or the backup is missing from it.
+/// (`docs/journal-row8-inventory.md`, the section on that merge): a backup under the profile
+/// holds a RocksDB store, so a barrier stands in for it and its reply waits for the checkpoint
+/// that carries it; after that checkpoint an adopted document identity (a put after its rename)
+/// and a withdrawn service grant (a journaled removal) reach the fresh disk through the journal
+/// only. Each fails without its hook: the backup is missing, or the old identity or the
+/// withdrawn grant comes back.
 #[test]
 fn files_the_merged_writers_journal_or_stand_a_barrier() {
     let _serial = serial();
@@ -919,27 +920,20 @@ fn files_the_merged_writers_journal_or_stand_a_barrier() {
     one.write("d1", "# Kept\n\nwhat the backup carries")
         .expect("write d1");
     let g = one.graph_dir();
-
-    // A create's repair adopts the identity its client asked for.
+    // Before the checkpoint: a published identity and the owner's consent to a grant.
     let minted = crate::document_incarnation_store::ensure_document_incarnation_id(&g, "d1")
         .expect("publish an identity");
-    let asked = uuid::Uuid::new_v4().to_string();
-    crate::document_incarnation_store::adopt_document_incarnation(&g, "d1", &minted, &asked)
-        .expect("adopt the asked identity");
-
-    // The owner consents to a grant, then withdraws it.
     let grant = crate::local_service_host::ServiceGrant {
         grant: crate::loopback_token_grants::COMPUTE_GRANT_PROFILE.to_string(),
         graphs: vec![GRAPH.to_string()],
     };
     crate::local_service_host::write_service_grant(&one.profile, "made-up-service", Some(&grant))
         .expect("record the consent");
-    crate::local_service_host::write_service_grant(&one.profile, "made-up-service", None)
-        .expect("withdraw the consent");
     one.settle();
     assert!(one.plane.journal_handle().status().barrier.is_none());
 
-    // A backup to its default place under the profile.
+    // A backup to its default place under the profile: a barrier, and a checkpoint before the
+    // reply.
     let backup = block_on(crate::graph_backup::backup_graph_running(
         &one.app, GRAPH, None,
     ))
@@ -959,9 +953,35 @@ fn files_the_merged_writers_journal_or_stand_a_barrier() {
         cloud.pointer_watermark().is_some(),
         "the reply waited for a checkpoint"
     );
+    assert!(wait_until(Duration::from_secs(20), || one
+        .plane
+        .journal_handle()
+        .status()
+        .barrier
+        .is_none()));
+
+    // After it, in the journal only: a create's repair adopts the identity its client asked
+    // for, and the owner withdraws the consent.
+    let asked = uuid::Uuid::new_v4().to_string();
+    crate::document_incarnation_store::adopt_document_incarnation(&g, "d1", &minted, &asked)
+        .expect("adopt the asked identity");
+    crate::local_service_host::write_service_grant(&one.profile, "made-up-service", None)
+        .expect("withdraw the consent");
+    one.settle();
+    assert!(one.plane.journal_handle().status().barrier.is_none());
     one.kill();
 
     let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    let backup_dir = two.profile.join(&backup_rel);
+    assert_eq!(
+        std::fs::read(backup_dir.join("graph.json")).ok(),
+        Some(backup_record),
+        "the backup is not on the fresh disk"
+    );
+    assert!(
+        backup_dir.join("store.oxigraph").join("CURRENT").is_file(),
+        "the backup's store is not on the fresh disk"
+    );
     assert_eq!(
         crate::document_incarnation_store::read_document_incarnation_id(&two.graph_dir(), "d1")
             .expect("read the identity"),
@@ -973,16 +993,6 @@ fn files_the_merged_writers_journal_or_stand_a_barrier() {
             .expect("read the consent"),
         None,
         "replay brought back a withdrawn consent"
-    );
-    let backup_dir = two.profile.join(&backup_rel);
-    assert_eq!(
-        std::fs::read(backup_dir.join("graph.json")).ok(),
-        Some(backup_record),
-        "the backup is not on the fresh disk"
-    );
-    assert!(
-        backup_dir.join("store.oxigraph").join("CURRENT").is_file(),
-        "the backup's store is not on the fresh disk"
     );
     two.kill();
 }
