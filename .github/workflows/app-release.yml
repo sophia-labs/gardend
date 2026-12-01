@@ -373,7 +373,12 @@ jobs:
           # The libSQL binding loads in the bundled Node.js.
           "$APP_RES/node/bin/node$EXE" -e 'const m = { exports: {} }; process.dlopen(m, process.argv[1]); console.log("libSQL binding loads:", Object.keys(m.exports).length, "exports")' \
             "$APP_RES/services/choreograph/app/node_modules/@libsql/${{ matrix.libsql }}/index.node"
-          if [ "$RUNNER_OS" = macOS ]; then codesign --verify --deep --strict --verbose=2 "$APP_ROOT"; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --verify --deep --strict --verbose=2 "$APP_ROOT"
+            # Ad-hoc and without the hardened runtime: its library validation would refuse the bundled pdfium
+            # ("different Team IDs"), as it refuses any library not signed by the same team.
+            if codesign -dv "$APP_BIN/gardend" 2>&1 | grep -q 'flags=.*runtime'; then echo "::error::gardend carries the hardened runtime"; exit 1; fi
+          fi
           if [ "$RUNNER_OS" = Linux ]; then ldd "$APP_BIN/gardend" | sed 's/^/gardend needs: /'; fi
 
       - name: gardend serves the bundled UI
