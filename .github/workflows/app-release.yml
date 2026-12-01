@@ -480,9 +480,9 @@ jobs:
 
           **Unsigned.** These builds are not signed or notarized, so your system will warn the first time:
 
-          - **macOS** (\`.dmg\` or \`.zip\`; \`arm64\` = Apple silicon, \`x86_64\` = Intel): drag Sophia to Applications. The first time, right-click Sophia, then Open, then Open. On macOS 15 and later, if it is refused, open System Settings, then Privacy & Security, and click "Open Anyway". Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Sophia.app\`
-          - **Windows** (\`-setup.exe\`): when SmartScreen says "Windows protected your PC", click "More info", then "Run anyway".
-          - **Linux**: \`chmod +x Sophia-$VERSION-linux-*.AppImage\` and run it; or \`sudo apt install ./Sophia-$VERSION-linux-*.deb\`; or unpack the \`.tar.gz\` and run \`./sophia\` inside it (it needs WebKitGTK 4.1, as the .deb names).
+          - **macOS** (\`.dmg\` or \`.zip\`; \`arm64\` = Apple silicon, \`x86_64\` = Intel): macOS 11 or later. Drag Sophia to Applications. The first time, right-click Sophia, then Open, then Open. On macOS 15 and later, if it is refused, open System Settings, then Privacy & Security, and click "Open Anyway". If macOS says Sophia "is damaged" or cannot be checked, run this in Terminal once: \`xattr -dr com.apple.quarantine /Applications/Sophia.app\`
+          - **Windows** (\`-setup.exe\`, x64): when SmartScreen says "Windows protected your PC", click "More info", then "Run anyway". Windows is the newest of these; quitting Sophia there ends the engine at once rather than after its final flush.
+          - **Linux**: \`chmod +x Sophia-$VERSION-linux-*.AppImage\` and run it; or \`sudo apt install ./Sophia-$VERSION-linux-*.deb\`; or unpack the \`.tar.gz\` and run \`./sophia\` inside it. Built on Ubuntu 22.04: it needs glibc 2.35 or newer, WebKitGTK 4.1 and OpenSSL 3 (Ubuntu 22.04+, Debian 12+, Fedora 36+). \`x86_64\` and \`arm64\` builds.
 
           Your gardens live in \`~/sophia\` (on Windows, \`sophia\` in your user folder), unless gardend already uses another Sophia folder on this computer. Chat needs a model key: the chat panel asks, or \`gardend chat key set\`. Sophia Compute is off until you enable it (\`gardend service enable choreograph\`). Reading scans also needs Tesseract on your computer.
 
