@@ -37,6 +37,13 @@ to sync.
 `swift shell/make-icon.swift <logo.png> icon-1024.png`, then `cargo tauri icon icon-1024.png -o <tmp>` and copy
 `32x32.png 128x128.png 128x128@2x.png icon.icns icon.ico icon.png` into `shell/src-tauri/icons/`.
 
+**Downloads for others** (macOS arm64 and x86_64, Linux, Windows) are built on GitHub's runners by
+`.github/workflows/app-release.yml`: each platform builds gardend, `shell/stage-app.sh` lays out the parts (the UI,
+both services with that platform's libSQL, the official Node.js and pdfium, pinned by sha256) and Tauri bundles them.
+Run it from the Actions tab or `gh workflow run app-release.yml -f version=X.Y.Z [-f release_tag=app-vX.Y.Z]`, or push
+a tag `app-vX.Y.Z`. A release made there is an unsigned pre-release and never gardend's latest (that stays the
+engine's, which `sophia up` reads).
+
 **Mac users:** the app is not notarized. The first time, right-click Sophia.app → Open → Open (or run
 `xattr -dr com.apple.quarantine ~/Applications/Sophia.app`).
 

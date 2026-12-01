@@ -2,7 +2,8 @@
 //!
 //! The app is self-hosted Sophia in a native window: the same gardend, the same UI, the same link. It carries, in its
 //! resources, the Shrubbery UI (`ui/`), the local services gardend runs (`services/`: chat, the Vehicle, and Sophia
-//! Compute, Choreograph), a Node.js for them (`node/bin/node`) and pdfium for reading scans (`lib/libpdfium.dylib`).
+//! Compute, Choreograph), a Node.js for them (`node/bin/node`) and pdfium for reading scans (`lib/libpdfium.dylib`, `.so`
+//! on Linux, `pdfium.dll` on Windows).
 //! Tesseract comes from the computer (`brew install tesseract`), as `gardend` itself expects.
 //!
 //! The profile is gardend's own default (`~/Library/Application Support/Sophia`), unless `SOPHIA_LOCAL_PROFILE` or the
@@ -59,6 +60,7 @@ impl LocalCell {
             command.arg("--profile").arg(dir);
         }
         command.envs(carried_env(app)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        no_console(&mut command);
         let mut spawned = command.spawn().map_err(|e| format!("start gardend at {}: {e}", bin.display()))?;
 
         // gardend says "Open Sophia: <link>" once it is ready (or finds one already serving the profile). Off a terminal
@@ -146,6 +148,7 @@ fn existing_link(bin: &PathBuf, profile: Option<&PathBuf>) -> Result<Url, String
     if let Some(dir) = profile {
         command.arg("--profile").arg(dir);
     }
+    no_console(&mut command);
     let out = command.stdin(Stdio::null()).output().map_err(|e| format!("gardend url: {e}"))?;
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
@@ -153,12 +156,28 @@ fn existing_link(bin: &PathBuf, profile: Option<&PathBuf>) -> Result<Url, String
         .ok_or_else(|| "gardend is ready, but `gardend url` gave no link".to_string())
 }
 
+/// pdfium's file name on this platform, as `lib/` carries it.
+const PDFIUM_FILE: &str = if cfg!(target_os = "macos") {
+    "libpdfium.dylib"
+} else if cfg!(windows) {
+    "pdfium.dll"
+} else {
+    "libpdfium.so"
+};
+
+/// Where the app's resources are: the bundle's resource folder, else the folder of the executable (an unpacked
+/// archive keeps them beside it).
+fn resource_dir(app: &AppHandle) -> Option<PathBuf> {
+    let bundled = app.path().resource_dir().ok().filter(|dir| dir.join("ui").is_dir());
+    bundled.or_else(|| std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)))
+}
+
 /// What `gardend serve` needs from the app: where its UI, services, Node.js and pdfium are, and a PATH a Finder launch
 /// lacks (Homebrew's, for tesseract).
 fn carried_env(app: &AppHandle) -> Vec<(String, String)> {
     let mut env = vec![("GARDEN_NO_UPDATE_CHECK".to_string(), "1".to_string())];
-    let resources = app.path().resource_dir().ok();
-    let mut path: Vec<String> = Vec::new();
+    let resources = resource_dir(app);
+    let mut path: Vec<PathBuf> = Vec::new();
     if let Some(dir) = &resources {
         let ui = dir.join("ui");
         if ui.join("index.html").is_file() {
@@ -169,18 +188,36 @@ fn carried_env(app: &AppHandle) -> Vec<(String, String)> {
             env.push(("GARDEN_SERVICES_DIR".into(), services.to_string_lossy().into_owned()));
         }
         let node = dir.join("node").join("bin");
-        if node.join("node").is_file() {
-            path.push(node.to_string_lossy().into_owned());
+        if node.join(format!("node{}", std::env::consts::EXE_SUFFIX)).is_file() {
+            path.push(node);
         }
-        let pdfium = dir.join("lib").join("libpdfium.dylib");
+        let pdfium = dir.join("lib").join(PDFIUM_FILE);
         if pdfium.is_file() {
             env.push(("GARDEN_PDFIUM_LIB".into(), pdfium.to_string_lossy().into_owned()));
         }
     }
-    path.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(String::from));
-    env.push(("PATH".into(), path.join(":")));
+    if cfg!(windows) {
+        // Windows keeps its system folders on the PATH a launch already has.
+        path.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
+    } else {
+        path.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+    }
+    if let Ok(joined) = std::env::join_paths(path) {
+        env.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+    }
     env
 }
+
+/// Windows: gardend is a console program; started from the app it would open a console window of its own.
+#[cfg(windows)]
+fn no_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn no_console(_command: &mut Command) {}
 
 #[cfg(unix)]
 fn terminate(child: &mut Child) {
@@ -213,10 +250,23 @@ pub fn profile_dir(app: &AppHandle) -> Result<Option<PathBuf>, String> {
     Ok(chosen.map(|raw| raw.trim().to_string()).filter(|raw| !raw.is_empty()).map(|raw| expand_home(&raw)))
 }
 
-/// The folder the local place keeps its data in, for "Show Local Data in Finder".
+/// The folder the local place keeps its data in, for "Show Local Data in Finder": gardend's own default when the
+/// person chose none (`~/Library/Application Support/Sophia`; `$XDG_DATA_HOME/sophia` or `~/.local/share/sophia` on
+/// Linux; `%LOCALAPPDATA%\Sophia` on Windows).
 pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(dir) = profile_dir(app)? {
         return Ok(dir);
+    }
+    if cfg!(windows) {
+        let local = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA is not set")?;
+        return Ok(PathBuf::from(local).join("Sophia"));
+    }
+    if cfg!(target_os = "linux") {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(xdg).join("sophia"));
+        }
+        let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
+        return Ok(PathBuf::from(home).join(".local/share/sophia"));
     }
     let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
     Ok(PathBuf::from(home).join("Library/Application Support/Sophia"))
@@ -248,9 +298,18 @@ fn gardend_binary(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(PathBuf::from(name))
 }
 
-/// Where the app keeps what gardend says: `~/Library/Logs/Sophia/app.log`.
+/// Where the app keeps what gardend says: `~/Library/Logs/Sophia/app.log` (`~/.local/state/sophia/app.log` on Linux,
+/// `%LOCALAPPDATA%\Sophia\Logs\app.log` on Windows).
 pub fn log_file() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(|home| PathBuf::from(home).join("Library/Logs/Sophia/app.log"))
+    if cfg!(windows) {
+        return std::env::var("LOCALAPPDATA").ok().map(|dir| PathBuf::from(dir).join("Sophia").join("Logs").join("app.log"));
+    }
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    if cfg!(target_os = "linux") {
+        let state = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+        return state.or_else(|| home.map(|h| h.join(".local/state"))).map(|dir| dir.join("sophia").join("app.log"));
+    }
+    home.map(|home| home.join("Library/Logs/Sophia/app.log"))
 }
 
 /// One line of what gardend said, appended to the log. A line that would carry the key is not kept.

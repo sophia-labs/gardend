@@ -1,0 +1,508 @@
+# Sophia, the app (shell/): self-hosted Sophia in a native window, built on GitHub's runners for macOS (arm64 and
+# x86_64), Linux (x86_64; arm64 tried) and Windows (x86_64, tried), and published UNSIGNED as a pre-release.
+#
+# What goes in, per platform (shell/stage-app.sh lays it out): gardend (headless, release), Shrubbery's self-host UI,
+# chat (vehicle's ts/scripts/build-service.mjs), Sophia Compute (Choreograph's deploy/build-gardend-service.mjs with
+# that platform's libSQL binding), the official Node.js and pdfium (pinned with sha256 in stage-app.sh).
+#
+# Triggers:
+#   workflow_dispatch   build the four repositories at the revs given (gardend's default: the commit this run is on);
+#                       with release_tag, also publish (or add to) that pre-release
+#   push tag app-v*     build gardend at the tag (Shrubbery, vehicle, Choreograph at main) and publish the pre-release
+#
+# A release made here is a PRE-RELEASE and never "latest": `sophia up` and the install script read gardend's latest
+# release (release.json, the engine's v* tags), which must stay the engine's. The publish job checks it afterwards.
+# Assets are added, never replaced, so a platform that builds later joins the same release (SHA256SUMS is merged).
+# No secrets beyond the workflow's GITHUB_TOKEN.
+name: Sophia app
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version (x.y.z)"
+        required: true
+        default: "0.1.0"
+      gardend_rev:
+        description: "gardend commit or branch (empty: the commit this run is on)"
+        required: false
+        default: ""
+      shrubbery_rev:
+        description: "Shrubbery commit or branch"
+        required: false
+        default: "main"
+      vehicle_rev:
+        description: "vehicle commit or branch"
+        required: false
+        default: "main"
+      choreograph_rev:
+        description: "Choreograph commit or branch"
+        required: false
+        default: "main"
+      release_tag:
+        description: "Publish to this tag (app-vX.Y.Z) as a pre-release, never latest; empty: build only"
+        required: false
+        default: ""
+  push:
+    tags: ["app-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-release-${{ github.ref }}-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  TAURI_CLI_VERSION: "2.12.4"
+
+jobs:
+  revs:
+    name: resolve the four revisions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.r.outputs.version }}
+      release_tag: ${{ steps.r.outputs.release_tag }}
+      gardend: ${{ steps.r.outputs.gardend }}
+      shrubbery: ${{ steps.r.outputs.shrubbery }}
+      vehicle: ${{ steps.r.outputs.vehicle }}
+      choreograph: ${{ steps.r.outputs.choreograph }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_GARDEND: ${{ inputs.gardend_rev }}
+          IN_SHRUBBERY: ${{ inputs.shrubbery_rev }}
+          IN_VEHICLE: ${{ inputs.vehicle_rev }}
+          IN_CHOREOGRAPH: ${{ inputs.choreograph_rev }}
+          IN_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag=$GITHUB_REF_NAME version=${GITHUB_REF_NAME#app-v} gardend=$GITHUB_SHA shrubbery=main vehicle=main choreograph=main
+          else
+            tag=$IN_TAG version=$IN_VERSION gardend=${IN_GARDEND:-$GITHUB_SHA}
+            shrubbery=${IN_SHRUBBERY:-main} vehicle=${IN_VEHICLE:-main} choreograph=${IN_CHOREOGRAPH:-main}
+          fi
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version '$version' is not x.y.z"; exit 1; }
+          if [ -n "$tag" ]; then
+            [ "$tag" = "app-v$version" ] || { echo "::error::release tag '$tag' must be app-v$version"; exit 1; }
+          fi
+          resolve() { gh api "repos/sophia-labs/$1/commits/$2" --jq .sha; }
+          g=$(resolve gardend "$gardend") s=$(resolve shrubbery "$shrubbery")
+          v=$(resolve vehicle "$vehicle") c=$(resolve choreograph "$choreograph")
+          printf 'version=%s\nrelease_tag=%s\ngardend=%s\nshrubbery=%s\nvehicle=%s\nchoreograph=%s\n' \
+            "$version" "$tag" "$g" "$s" "$v" "$c" | tee -a "$GITHUB_OUTPUT"
+
+  ui:
+    name: self-host UI (Shrubbery)
+    needs: revs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: sophia-labs/shrubbery
+          ref: ${{ needs.revs.outputs.shrubbery }}
+          path: shrubbery
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: shrubbery/package.json
+      - name: pnpm build:selfhost
+        working-directory: shrubbery
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:selfhost
+          test -f apps/organism/dist-selfhost/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-ui
+          path: shrubbery/apps/organism/dist-selfhost
+          if-no-files-found: error
+          retention-days: 7
+
+  services:
+    name: chat (vehicle) and Sophia Compute (Choreograph)
+    needs: revs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: sophia-labs/vehicle
+          ref: ${{ needs.revs.outputs.vehicle }}
+          path: vehicle
+      - uses: actions/checkout@v4
+        with:
+          repository: sophia-labs/choreograph
+          ref: ${{ needs.revs.outputs.choreograph }}
+          path: choreograph
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: vehicle/ts/package.json
+      - name: vehicle service
+        working-directory: vehicle/ts
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/build-service.mjs "$GITHUB_WORKSPACE/parts/vehicle"
+      - name: Choreograph service, once per platform's libSQL binding
+        working-directory: choreograph
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @sophia-labs/canonical-json build
+          for native in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
+            node deploy/build-gardend-service.mjs "$GITHUB_WORKSPACE/parts/choreograph-$native" --natives "$native"
+            test -f "$GITHUB_WORKSPACE/parts/choreograph-$native/app/node_modules/@libsql/$native/index.node"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-services
+          path: parts
+          if-no-files-found: error
+          retention-days: 7
+
+  app:
+    name: Sophia ${{ matrix.name }}
+    needs: [revs, ui, services]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin, libsql: darwin-arm64, experimental: false }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin, libsql: darwin-x64, experimental: false }
+          - { name: linux-x86_64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, libsql: linux-x64-gnu, experimental: false }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, libsql: linux-arm64-gnu, experimental: true }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, libsql: win32-x64-msvc, experimental: true }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.revs.outputs.version }}
+      PLATFORM: ${{ matrix.name }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - name: Long paths (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.revs.outputs.gardend }}
+
+      - name: This gardend carries the app's staging script
+        run: test -f shell/stage-app.sh || { echo "::error::gardend ${{ needs.revs.outputs.gardend }} has no shell/stage-app.sh"; exit 1; }
+
+      - name: Native build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev cmake pkg-config libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            patchelf file libfuse2 xvfb
+
+      - name: Native build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: command -v cmake || brew install cmake
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # The same paths and key as gardend-binaries.yml, so main's warm build restores here.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ matrix.target }}-binaries-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.target }}-binaries-
+
+      - uses: actions/cache@v4
+        with:
+          path: shell/src-tauri/target
+          key: ${{ matrix.target }}-app-shell-${{ hashFiles('shell/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.target }}-app-shell-
+
+      - name: Build gardend (headless, release)
+        run: >
+          cargo build --release --locked --target "$TARGET"
+          --manifest-path src-tauri/Cargo.toml
+          --no-default-features --features headless --example gardend
+
+      - name: gardend runs
+        run: |
+          exe=; [[ $TARGET == *windows* ]] && exe=.exe
+          bin="src-tauri/target/$TARGET/release/examples/gardend$exe"
+          "$bin" --version
+          echo "GARDEND_BIN=$bin" >> "$GITHUB_ENV"
+          echo "EXE=$exe" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-ui
+          path: parts/ui
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-services
+          path: parts/services
+
+      - name: Stage what the app carries
+        env:
+          REV_GARDEND: ${{ needs.revs.outputs.gardend }}
+          REV_SHRUBBERY: ${{ needs.revs.outputs.shrubbery }}
+          REV_VEHICLE: ${{ needs.revs.outputs.vehicle }}
+          REV_CHOREOGRAPH: ${{ needs.revs.outputs.choreograph }}
+        run: |
+          {
+            echo "app $VERSION ($PLATFORM)"
+            echo "revisions: gardend $REV_GARDEND, shrubbery $REV_SHRUBBERY, vehicle $REV_VEHICLE, choreograph $REV_CHOREOGRAPH"
+            echo "workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/build-info.txt"
+          bash shell/stage-app.sh --target "$TARGET" --gardend "$GARDEND_BIN" --ui parts/ui \
+            --vehicle parts/services/vehicle --choreograph "parts/services/choreograph-${{ matrix.libsql }}" \
+            --build-info "$RUNNER_TEMP/build-info.txt"
+
+      - name: Bundle with Tauri
+        working-directory: shell/src-tauri
+        run: |
+          case $RUNNER_OS in
+            macOS) targets='["app"]' ;;
+            Linux) targets='["deb","appimage"]' ;;
+            Windows) targets='["nsis"]' ;;
+          esac
+          cat > tauri.ci.conf.json <<EOF
+          {"version": "$VERSION", "bundle": {"targets": $targets, "resources": {"stage/BUILD.txt": "BUILD.txt"}}}
+          EOF
+          cat tauri.ci.conf.json
+          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --verbose --target "$TARGET" --config tauri.ci.conf.json
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          out="shell/src-tauri/target/$TARGET/release"
+          bundle="$out/bundle"
+          name="Sophia-$VERSION-$PLATFORM"
+          mkdir -p dist
+          case $RUNNER_OS in
+            macOS)
+              app="$bundle/macos/Sophia.app"
+              ditto -c -k --keepParent "$app" "dist/$name.zip"
+              mkdir -p "$RUNNER_TEMP/dmg" && ditto "$app" "$RUNNER_TEMP/dmg/Sophia.app" && ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+              for i in 1 2 3; do
+                hdiutil create -volname "Sophia $VERSION" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "dist/$name.dmg" && break
+                sleep 10
+              done
+              test -f "dist/$name.dmg"
+              echo "APP_ROOT=$app" >> "$GITHUB_ENV"
+              echo "APP_RES=$app/Contents/Resources" >> "$GITHUB_ENV"
+              echo "APP_BIN=$app/Contents/MacOS" >> "$GITHUB_ENV"
+              ;;
+            Linux)
+              deb=$(ls "$bundle"/deb/*.deb | head -1)
+              appimage=$(ls "$bundle"/appimage/*.AppImage | head -1)
+              cp "$deb" "dist/$name.deb"
+              cp "$appimage" "dist/$name.AppImage"
+              # The tar.gz is the .deb's tree: usr/bin/sophia finds its resources in usr/lib/Sophia, as installed.
+              root="$RUNNER_TEMP/$name"
+              mkdir -p "$root"
+              dpkg-deb -x "$deb" "$root"
+              printf '#!/bin/sh\n# Sophia, unpacked: run from anywhere.\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/sophia" "$@"\n' > "$root/sophia"
+              chmod 755 "$root/sophia"
+              tar -C "$RUNNER_TEMP" -czf "dist/$name.tar.gz" "$name"
+              echo "APP_ROOT=$root" >> "$GITHUB_ENV"
+              echo "APP_RES=$(dirname "$(ls -d "$root"/usr/lib/*/ui)")" >> "$GITHUB_ENV"
+              echo "APP_BIN=$root/usr/bin" >> "$GITHUB_ENV"
+              ;;
+            Windows)
+              setup=$(ls "$bundle"/nsis/*-setup.exe | head -1)
+              cp "$setup" "dist/$name-setup.exe"
+              # The build leaves the app as it installs: sophia.exe, gardend.exe and the resources beside them.
+              echo "APP_ROOT=$out" >> "$GITHUB_ENV"
+              echo "APP_RES=$out" >> "$GITHUB_ENV"
+              echo "APP_BIN=$out" >> "$GITHUB_ENV"
+              ;;
+          esac
+          ls -la dist
+
+      - name: The bundle carries everything
+        run: |
+          set -euo pipefail
+          case $RUNNER_OS in macOS) pdfium=libpdfium.dylib ;; Linux) pdfium=libpdfium.so ;; Windows) pdfium=pdfium.dll ;; esac
+          for f in "$APP_BIN/sophia$EXE" "$APP_BIN/gardend$EXE" "$APP_RES/ui/index.html" \
+            "$APP_RES/services/vehicle/service.json" "$APP_RES/services/vehicle/app/main.mjs" \
+            "$APP_RES/services/choreograph/service.json" "$APP_RES/services/choreograph/app/main.mjs" \
+            "$APP_RES/services/choreograph/body/body.mjs" \
+            "$APP_RES/services/choreograph/app/node_modules/@libsql/${{ matrix.libsql }}/index.node" \
+            "$APP_RES/node/bin/node$EXE" "$APP_RES/lib/$pdfium" "$APP_RES/BUILD.txt"; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          cat "$APP_RES/BUILD.txt"
+          "$APP_BIN/gardend$EXE" --version
+          "$APP_RES/node/bin/node$EXE" -v
+          # The libSQL binding loads in the bundled Node.js.
+          "$APP_RES/node/bin/node$EXE" -e 'const m = { exports: {} }; process.dlopen(m, process.argv[1]); console.log("libSQL binding loads:", Object.keys(m.exports).length, "exports")' \
+            "$APP_RES/services/choreograph/app/node_modules/@libsql/${{ matrix.libsql }}/index.node"
+          if [ "$RUNNER_OS" = macOS ]; then codesign --verify --deep --strict --verbose=2 "$APP_ROOT"; fi
+          if [ "$RUNNER_OS" = Linux ]; then ldd "$APP_BIN/gardend" | sed 's/^/gardend needs: /'; fi
+
+      - name: gardend serves the bundled UI
+        run: |
+          set -uo pipefail
+          profile="$RUNNER_TEMP/smoke-profile"
+          log="$RUNNER_TEMP/serve.log"
+          case $RUNNER_OS in macOS) pdfium=libpdfium.dylib ;; Linux) pdfium=libpdfium.so ;; Windows) pdfium=pdfium.dll ;; esac
+          # (Git Bash keeps PATH with ':' on Windows too and converts it for gardend.exe.)
+          GARDEN_NO_UPDATE_CHECK=1 GARDEN_UI_DIR="$APP_RES/ui" GARDEN_SERVICES_DIR="$APP_RES/services" \
+            GARDEN_PDFIUM_LIB="$APP_RES/lib/$pdfium" PATH="$APP_RES/node/bin:$PATH" \
+            "$APP_BIN/gardend$EXE" serve --profile "$profile" --port 17674 >"$log" 2>&1 &
+          pid=$!
+          ok=
+          for _ in $(seq 1 180); do
+            if grep -q "Open Sophia:" "$log"; then ok=1; break; fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          code=$(curl -s -o "$RUNNER_TEMP/index.html" -w '%{http_code}' http://127.0.0.1:17674/ || true)
+          echo "GET / -> $code ($(wc -c < "$RUNNER_TEMP/index.html" 2>/dev/null || echo 0) bytes)"
+          sleep 5
+          kill -TERM "$pid" 2>/dev/null || true
+          for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          kill -9 "$pid" 2>/dev/null || true
+          sed 's/key=[A-Za-z0-9_-]*/key=…/g' "$log" | tail -n 60
+          [ -n "$ok" ] && [ "$code" = 200 ] || { echo "::error::gardend did not serve the bundled UI"; exit 1; }
+
+      - name: The app opens and starts its gardend
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          case $RUNNER_OS in
+            macOS) "$APP_BIN/sophia" >"$RUNNER_TEMP/app.out" 2>&1 & ;;
+            Linux) xvfb-run -a "$APP_BIN/sophia" >"$RUNNER_TEMP/app.out" 2>&1 & ;;
+            Windows) "$APP_BIN/sophia.exe" >"$RUNNER_TEMP/app.out" 2>&1 & ;;
+          esac
+          pid=$!
+          code=
+          for _ in $(seq 1 150); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7674/ || true)
+            [ "$code" = 200 ] && break
+            kill -0 "$pid" 2>/dev/null || { echo "the app exited"; break; }
+            sleep 2
+          done
+          echo "the app's gardend: GET http://127.0.0.1:7674/ -> $code"
+          case $RUNNER_OS in
+            macOS) applog="$HOME/Library/Logs/Sophia/app.log" ;;
+            Linux) applog="$HOME/.local/state/sophia/app.log" ;;
+            Windows) applog="$LOCALAPPDATA/Sophia/Logs/app.log" ;;
+          esac
+          echo "--- app.log"; tail -n 40 "$applog" 2>/dev/null | sed 's/key=[A-Za-z0-9_-]*/key=…/g' || echo "(no $applog)"
+          echo "--- app stdout/stderr"; tail -n 40 "$RUNNER_TEMP/app.out"
+          kill -TERM "$pid" 2>/dev/null || true
+          sleep 5
+          if [ "$RUNNER_OS" = Windows ]; then taskkill //F //IM sophia.exe //T 2>/dev/null || true; taskkill //F //IM gardend.exe //T 2>/dev/null || true; fi
+          [ "$code" = 200 ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish the pre-release
+    needs: [revs, app]
+    if: ${{ !cancelled() && needs.revs.outputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.revs.outputs.release_tag }}
+      VERSION: ${{ needs.revs.outputs.version }}
+      REV_GARDEND: ${{ needs.revs.outputs.gardend }}
+      REV_SHRUBBERY: ${{ needs.revs.outputs.shrubbery }}
+      REV_VEHICLE: ${{ needs.revs.outputs.vehicle }}
+      REV_CHOREOGRAPH: ${{ needs.revs.outputs.choreograph }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-*
+          path: dist
+          merge-multiple: true
+
+      - name: Something to publish (at least macOS)
+        run: |
+          ls -la dist
+          ls dist/Sophia-*-macos-*.dmg >/dev/null 2>&1 || { echo "::error::no macOS build; nothing published"; exit 1; }
+
+      - name: Release notes
+        run: |
+          cat > notes.md <<EOF
+          **Sophia $VERSION, the app**: self-hosted Sophia in a native window. It runs everything itself: the \`gardend\` engine, the Sophia web UI, chat and Sophia Compute (workflows), with the Node.js they run on and pdfium for reading scans. Your gardens stay on your computer; nothing needs an account.
+
+          **Unsigned.** These builds are not signed or notarized, so your system will warn the first time:
+
+          - **macOS** (\`.dmg\` or \`.zip\`; \`arm64\` = Apple silicon, \`x86_64\` = Intel): drag Sophia to Applications. The first time, right-click Sophia, then Open, then Open. On macOS 15 and later, if it is refused, open System Settings, then Privacy & Security, and click "Open Anyway". Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Sophia.app\`
+          - **Windows** (\`-setup.exe\`): when SmartScreen says "Windows protected your PC", click "More info", then "Run anyway".
+          - **Linux**: \`chmod +x Sophia-$VERSION-linux-*.AppImage\` and run it; or \`sudo apt install ./Sophia-$VERSION-linux-*.deb\`; or unpack the \`.tar.gz\` and run \`./sophia\` inside it (it needs WebKitGTK 4.1, as the .deb names).
+
+          Data lives in gardend's own folder (macOS \`~/Library/Application Support/Sophia\`, Linux \`~/.local/share/sophia\`, Windows \`%LOCALAPPDATA%\\Sophia\`). Chat needs a model key: the chat panel asks, or \`gardend chat key set\`. Sophia Compute is off until you enable it (\`gardend service enable choreograph\`). Reading scans also needs Tesseract on your computer.
+
+          Built from gardend \`$REV_GARDEND\`, shrubbery \`$REV_SHRUBBERY\`, vehicle \`$REV_VEHICLE\`, choreograph \`$REV_CHOREOGRAPH\` ([the run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). Check a download against SHA256SUMS: \`shasum -a 256 -c SHA256SUMS --ignore-missing\`.
+
+          This is a pre-release of the app; the engine's own releases (\`gardend v*\`) are separate.
+          EOF
+          cat notes.md
+
+      - name: Create or add to the release
+        run: |
+          set -euo pipefail
+          cd dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            have=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS.before 2>/dev/null || : > SHA256SUMS.before
+            new=()
+            for f in Sophia-*; do grep -qxF "$f" <<<"$have" || new+=("$f"); done
+            echo "adding: ${new[*]:-nothing new}"
+            sha256sum Sophia-* > SHA256SUMS.now
+            # The assets already there keep their recorded sums; the new ones add theirs.
+            { cat SHA256SUMS.before; for f in ${new[@]+"${new[@]}"}; do grep "  $f\$" SHA256SUMS.now; done; } | sort -k2 -u > SHA256SUMS
+            if ((${#new[@]})); then gh release upload "$TAG" "${new[@]}"; fi
+            gh release upload "$TAG" SHA256SUMS --clobber
+          else
+            sha256sum Sophia-* > SHA256SUMS
+            gh release create "$TAG" Sophia-* SHA256SUMS --target "$REV_GARDEND" --prerelease --latest=false \
+              --title "Sophia $VERSION (app, unsigned)" --notes-file ../notes.md
+          fi
+          cat SHA256SUMS
+
+      - name: gardend's latest release is still the engine's
+        run: |
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          echo "latest release: $latest"
+          case $latest in app-*) echo "::error::$latest became latest; mark the engine's release latest again"; exit 1 ;; esac
+          gh release view "$TAG" --json isPrerelease,tagName,url
