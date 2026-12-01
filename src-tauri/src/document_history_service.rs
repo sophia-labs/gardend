@@ -370,14 +370,6 @@ fn try_snapshot_meta_matches_document(
     )
 }
 
-fn snapshot_meta_matches_document(
-    graph_dir: &Path,
-    meta: &LocalDocumentSnapshotMeta,
-    document: &DocumentRecord,
-) -> bool {
-    try_snapshot_meta_matches_document(graph_dir, meta, document).unwrap_or(false)
-}
-
 /// Ensure the automatic history tail for one durable document revision.
 ///
 /// `document.json` is written before RDF/history/graph-touch, so recovery can
@@ -445,9 +437,14 @@ fn ensure_document_snapshot_for_revision_locked(
     let mut exact_match = None;
     let mut invalid_exact_ids = Vec::new();
     for meta in exact {
-        if try_snapshot_meta_matches_document(graph_dir, &meta, document).unwrap_or(false)
-            && exact_match.is_none()
-        {
+        // A payload whose cold fetch failed is not corrupt: fail the repair
+        // instead of deleting history over a network error (storage design
+        // section 2.2 row 4).
+        let matches = match try_snapshot_meta_matches_document(graph_dir, &meta, document) {
+            Err(error) if crate::durable_plane::cold::fetch_failed(&error) => return Err(error),
+            other => other.unwrap_or(false),
+        };
+        if matches && exact_match.is_none() {
             exact_match = Some(meta);
         } else {
             // An entry explicitly tagged with this revision but carrying any
@@ -526,6 +523,9 @@ fn ensure_document_snapshot_for_revision_locked(
                         // A valid older payload can remain in history, but it
                         // cannot cover the claimed current revision.
                     }
+                    Err(error) if crate::durable_plane::cold::fetch_failed(&error) => {
+                        return Err(error);
+                    }
                     Err(_) => {
                         // Missing/undecodable referenced payload: commit the
                         // repaired index before deleting any corrupt file.
@@ -567,11 +567,14 @@ pub(super) fn committed_snapshot_for_document(
     };
     if store.latest_automatic_revision != Some(document.revision)
         || store.latest_automatic_snapshot_id.as_deref() != Some(snapshot_id)
-        || !snapshot_meta_matches_document(graph_dir, &meta, document)
     {
         return Ok(None);
     }
-    Ok(Some(meta))
+    match try_snapshot_meta_matches_document(graph_dir, &meta, document) {
+        Ok(true) => Ok(Some(meta)),
+        Err(error) if crate::durable_plane::cold::fetch_failed(&error) => Err(error),
+        Ok(false) | Err(_) => Ok(None),
+    }
 }
 
 pub(super) fn current_document_snapshot(

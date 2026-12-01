@@ -406,6 +406,9 @@ pub(super) fn copy_duplicate_graph_files(
     source_graph_id: &str,
     new_graph_id: &str,
 ) -> Result<DuplicateGraphCopyCounts, String> {
+    // The walks below copy and rewrite every history payload and restore point: on an object
+    // cell, bring the cold ones the hydrate left remote first (storage design section 2.2 row 8).
+    crate::durable_plane::cold::materialize(source_graph_dir)?;
     replace_duplicate_documents_from_source(source_graph_dir, staged_graph_dir)?;
     for dirname in ["ydocs", "artifacts", "images"] {
         replace_directory_from_source(

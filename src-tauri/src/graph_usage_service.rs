@@ -33,7 +33,9 @@ pub(crate) fn local_graph_storage_usage(
     graph_id: &str,
 ) -> Result<serde_json::Value, String> {
     let (graph_dir, _) = read_graph_record(app, graph_id)?;
-    let used_bytes = directory_size_bytes(&graph_dir)?;
+    // Cold files an object hydrate left remote are the graph's too (the cold seam).
+    let used_bytes = directory_size_bytes(&graph_dir)?
+        .saturating_add(crate::durable_plane::cold::absent_bytes_under(&graph_dir));
     Ok(serde_json::json!({
         "user_id": PROFILE_ID,
         "graph_id": graph_id,

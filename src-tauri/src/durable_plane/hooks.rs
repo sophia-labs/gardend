@@ -158,6 +158,11 @@ impl JournalTicket {
 #[inline(always)]
 pub(crate) fn journal(record: JournalRecord<'_>) -> Option<JournalTicket> {
     witness(|| HookEvent::journal(&record));
+    // A removal also deletes the absent cold files at or under its path (the cold seam, storage
+    // design section 2.2 row 5), on every plane that leaves cold files remote.
+    if let JournalRecord::FileRemove { path } | JournalRecord::TreeRemove { path } = record {
+        super::cold::removed(path);
+    }
     if !active() {
         return None;
     }

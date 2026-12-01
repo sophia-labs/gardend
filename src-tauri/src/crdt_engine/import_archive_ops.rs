@@ -2419,7 +2419,14 @@ fn cell_restore_marker_path(graph_dir: &Path) -> PathBuf {
         .join(CELL_RESTORE_MARKER_FILE)
 }
 
+/// Whether anything occupies `path`: an entry on this disk, or a cold file the
+/// object hydrate left remote under it (the cold seam answers presence from the
+/// checkpoint, storage design section 2.2 row 7), so an import is never
+/// accepted over history that is only remote.
 fn directory_has_visible_entries(path: &Path) -> Result<bool, String> {
+    if crate::durable_plane::cold::any_absent_under(path) {
+        return Ok(true);
+    }
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),

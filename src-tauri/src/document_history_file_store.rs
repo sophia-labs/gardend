@@ -112,18 +112,28 @@ pub(super) fn write_document_tail_commit(
     .map_err(Into::into)
 }
 
+/// A history payload. On an object cell it may have been left remote by the
+/// hydrate: it is fetched first, through the cold seam (storage design section
+/// 2.2 rows 3 and 4; every reader of a payload comes through here). A fetch
+/// that fails is an error `durable_plane::cold::fetch_failed` recognises, never
+/// "snapshot not found": the callers that repair a missing or corrupt payload
+/// away must not repair a network error.
 pub(super) fn read_document_snapshot_payload(
     graph_dir: &Path,
     document_id: &str,
     snapshot_id: &str,
 ) -> Result<LocalDocumentSnapshotPayload, String> {
     let path = document_snapshot_payload_path(graph_dir, document_id, snapshot_id);
+    crate::durable_plane::cold::ensure_resident(&path)?;
     if !path.is_file() {
         return Err(format!("snapshot not found: {snapshot_id}"));
     }
     read_json::<LocalDocumentSnapshotPayload>(&path).map_err(Into::into)
 }
 
+/// Delete a history payload. `remove_file_if_exists` records the delete of a
+/// payload the object hydrate left remote (storage design section 2.2 row 5),
+/// so the next checkpoint drops it.
 pub(super) fn remove_snapshot_payload(graph_dir: &Path, document_id: &str, snapshot_id: &str) {
     let path = document_snapshot_payload_path(graph_dir, document_id, snapshot_id);
     let _ = remove_file_if_exists(&path);

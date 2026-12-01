@@ -13,6 +13,7 @@ use std::{
 };
 
 pub fn read_bytes(path: &Path) -> AppResult<Vec<u8>> {
+    crate::durable_plane::cold::tripwire(path);
     fs::read(path).map_err(|error| {
         AppError::from(crate::app_error::PersistenceError::io(
             error,
@@ -174,12 +175,21 @@ pub fn remove_file_if_exists(path: &Path) -> AppResult<bool> {
 }
 
 pub fn remove_dir_all(path: &Path) -> AppResult<()> {
-    fs::remove_dir_all(path).map_err(|error| {
-        AppError::from(crate::app_error::PersistenceError::io(
-            error,
-            format!("remove directory {}", display_path(path)),
-        ))
-    })?;
+    match fs::remove_dir_all(path) {
+        Ok(()) => {}
+        // Nothing of it is on this disk, but cold files under it are in the checkpoint: the
+        // directory exists for the durable plane, and removing it deletes them (storage design
+        // section 2.2 row 5; the hook below records the delete).
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && crate::durable_plane::cold::any_absent_under(path) => {}
+        Err(error) => {
+            return Err(AppError::from(crate::app_error::PersistenceError::io(
+                error,
+                format!("remove directory {}", display_path(path)),
+            )))
+        }
+    }
     if let Some(parent) = path.parent() {
         sync_parent_dir(parent).map_err(AppError::from)?;
     }
@@ -195,6 +205,15 @@ fn remove_file_inner(path: &Path, allow_missing: bool) -> AppResult<bool> {
                 sync_parent_dir(parent).map_err(AppError::from)?;
             }
             // Storage design section 5 row 7 (effect, then log).
+            crate::durable_plane::hooks::journal(JournalRecord::FileRemove { path });
+            Ok(true)
+        }
+        // An absent cold file (left remote by the object plane's hydrate) is removed by recording
+        // its delete, so the next checkpoint drops it (storage design section 2.2 row 5).
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && crate::durable_plane::cold::is_absent(path) =>
+        {
             crate::durable_plane::hooks::journal(JournalRecord::FileRemove { path });
             Ok(true)
         }

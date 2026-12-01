@@ -695,6 +695,9 @@ impl FileApplier for ProfileFiles {
                 // No truncation: a later part of the file already on disk is either the
                 // same bytes (this record applied twice) or overwritten by a later record.
                 let target = resolve(&self.root, path)?;
+                // A write in place lands on the checkpoint's bytes: an absent cold file is
+                // fetched first (the cold seam), never written as a fragment.
+                crate::durable_plane::cold::ensure_resident(&target)?;
                 ensure_parent(&target)?;
                 let written = (|| -> std::io::Result<()> {
                     let mut file = OpenOptions::new().create(true).write(true).open(&target)?;
@@ -707,21 +710,28 @@ impl FileApplier for ProfileFiles {
                 })();
                 written.map_err(|error| format!("write {}: {error}", target.display()))
             }
+            // A removal also deletes the absent cold files at or under its path (the cold
+            // seam): the hydrate left them remote, and the checkpoint after this replay must
+            // not carry them forward.
             FileOp::Remove { path } => {
                 let target = resolve(&self.root, path)?;
-                match fs::remove_file(&target) {
+                let removed = match fs::remove_file(&target) {
                     Ok(()) => Ok(()),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     Err(error) => Err(format!("remove {}: {error}", target.display())),
-                }
+                };
+                crate::durable_plane::cold::removed(&target);
+                removed
             }
             FileOp::RemoveTree { path } => {
                 let target = resolve(&self.root, path)?;
-                match fs::remove_dir_all(&target) {
+                let removed = match fs::remove_dir_all(&target) {
                     Ok(()) => Ok(()),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                     Err(error) => Err(format!("remove {}: {error}", target.display())),
-                }
+                };
+                crate::durable_plane::cold::removed(&target);
+                removed
             }
         }
     }

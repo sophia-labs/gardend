@@ -342,6 +342,9 @@ pub(crate) async fn backup_graph_running(
         }
         let mut count = CopyCount::default();
         let result = (|| {
+            // The copy walks every file: on an object cell, bring the cold ones the hydrate
+            // left remote first (the cold seam; a copy without them would lose history).
+            crate::durable_plane::cold::materialize(&copy_source)?;
             std::fs::create_dir_all(&copy_staging).map_err(|error| error.to_string())?;
             for entry in std::fs::read_dir(&copy_source)
                 .map_err(|error| format!("read {}: {error}", copy_source.display()))?
