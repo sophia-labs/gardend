@@ -379,6 +379,19 @@ pub(crate) fn admit_write(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Why the journal under `path` has stopped for good (fenced by a newer epoch,
+/// or refused for good by its sink), or `None` while it still takes writes or
+/// no journaled plane holds `path`. Once this is `Some`, a write whose effect
+/// failed after its hot commit cannot be stored by any retry: the store tap
+/// refuses every later batch.
+pub(crate) fn journal_stopped(path: &Path) -> Option<String> {
+    let plane = plane_for(path)?;
+    match plane.journal_handle().admission() {
+        Admission::Failed(reason) => Some(reason),
+        _ => None,
+    }
+}
+
 /// The status of the journal under `path`, to watch for lag and failure
 /// (the websocket loop closes its socket on either).
 pub(crate) fn journal_status_watch(

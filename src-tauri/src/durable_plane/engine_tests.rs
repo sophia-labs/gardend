@@ -1528,6 +1528,65 @@ fn lean_a_fenced_cell_learns_it_must_exit() {
     one.kill();
 }
 
+/// A write in flight when a newer epoch fences the cell (host acceptance F, cloud-4 wave 4): it
+/// passed admission while the journal was open, then its hot commit's RDF tail meets the store
+/// tap after the journal has stopped for good, and the tap refuses it. The executor used to take
+/// that refusal for a passing failure and retried it through the whole backoff (25 attempts,
+/// about 20 s), so a fenced cell exited with the request still open and the client saw its
+/// connection drop. Now the caller is answered at once, and the answer is not a success.
+#[test]
+fn lean_a_write_in_flight_when_the_cell_is_fenced_is_answered_at_once() {
+    let _serial = serial();
+    let cloud = Cloud::new("fenced-in-flight");
+    let one = Cell::boot(&cloud, 1, "one", journal_config(Duration::from_secs(30)));
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "# Before\n\nstored before the takeover")
+        .expect("write before the takeover");
+    one.settle();
+
+    // Hold the graph's lifecycle lease: the next write passes admission (the journal is open)
+    // and then waits for the lease, as a request in flight when the fence lands does.
+    let coordinator =
+        one.app
+            .state::<crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator>();
+    let lease = block_on(coordinator.acquire_lifecycle_exclusive(GRAPH)).expect("hold the lease");
+    let app = one.app.clone();
+    let writer = std::thread::spawn(move || {
+        let reply = block_on(crate::document_mutation_service::mcp_local_write_document(
+            app,
+            &json!({"graph_id": GRAPH, "document_id": "d1",
+                    "content": "written by a fenced cell", "format": "markdown"}),
+        ));
+        (reply, Instant::now())
+    });
+    // Time for the writer to pass admission and reach the lease (no hook reports the wait).
+    std::thread::sleep(Duration::from_millis(500));
+
+    // A newer epoch takes the graph; the next shipment tells this cell, and its journal stops.
+    cloud.sink.claim_epoch(2).expect("a successor's epoch");
+    crate::storage::write_bytes(&one.graph_dir().join("notes/fence.json"), b"{}").unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), || matches!(
+            one.plane.journal_handle().admission(),
+            crate::journal::Admission::Failed(_)
+        )),
+        "the journal never learned of the fence"
+    );
+    let released = Instant::now();
+    drop(lease);
+    drop(coordinator);
+    let (reply, answered) = writer.join().expect("the writer thread");
+    let waited = answered.duration_since(released);
+    let error = reply.expect_err("a fenced cell confirmed a write");
+    assert!(error.contains(NOT_STORED), "{error}");
+    assert!(
+        waited < Duration::from_secs(5),
+        "the fenced write was answered only after {waited:?}: {error}"
+    );
+    one.kill();
+}
+
 // -------------------------------------------- the boot lane: a cell that comes and goes
 
 /// A hop in front of the real directory object store that holds every PUT while `hold` is on
