@@ -9,6 +9,8 @@
 #   workflow_dispatch   build the four repositories at the revs given (gardend's default: the commit this run is on);
 #                       with release_tag, also publish (or add to) that pre-release
 #   push tag app-v*     build gardend at the tag (Shrubbery, vehicle, Choreograph at main) and publish the pre-release
+#   push branch app/**  build that commit (the others at main) and publish nothing: to try a change before main has it
+#                       (workflow_dispatch reaches only workflows on the default branch)
 #
 # A release made here is a PRE-RELEASE and never "latest": `sophia up` and the install script read gardend's latest
 # release (release.json, the engine's v* tags), which must stay the engine's. The publish job checks it afterwards.
@@ -45,13 +47,15 @@ on:
         default: ""
   push:
     tags: ["app-v*"]
+    branches: ["app/**"]
 
 permissions:
   contents: read
 
 concurrency:
   group: app-release-${{ github.ref }}-${{ inputs.release_tag || github.ref_name }}
-  cancel-in-progress: false
+  # A newer push to an app/** branch replaces the build of the one before; releases are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -81,8 +85,12 @@ jobs:
           IN_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             tag=$GITHUB_REF_NAME version=${GITHUB_REF_NAME#app-v} gardend=$GITHUB_SHA shrubbery=main vehicle=main choreograph=main
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            # An app/** branch: build only, at the version the shell names.
+            tag= gardend=$GITHUB_SHA shrubbery=main vehicle=main choreograph=main
+            version=$(gh api "repos/$GITHUB_REPOSITORY/contents/shell/src-tauri/tauri.conf.json?ref=$GITHUB_SHA" --jq .content | base64 -d | jq -r .version)
           else
             tag=$IN_TAG version=$IN_VERSION gardend=${IN_GARDEND:-$GITHUB_SHA}
             shrubbery=${IN_SHRUBBERY:-main} vehicle=${IN_VEHICLE:-main} choreograph=${IN_CHOREOGRAPH:-main}
