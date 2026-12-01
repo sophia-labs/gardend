@@ -498,14 +498,20 @@ jobs:
           cd dist
           if gh release view "$TAG" >/dev/null 2>&1; then
             have=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-            gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS.before 2>/dev/null || : > SHA256SUMS.before
             new=()
             for f in Sophia-*; do grep -qxF "$f" <<<"$have" || new+=("$f"); done
-            echo "adding: ${new[*]:-nothing new}"
-            sha256sum Sophia-* > SHA256SUMS.now
+            if ((${#new[@]} == 0)); then echo "every asset is already there; nothing to add"; exit 0; fi
+            echo "adding: ${new[*]}"
             # The assets already there keep their recorded sums; the new ones add theirs.
-            { cat SHA256SUMS.before; for f in ${new[@]+"${new[@]}"}; do grep "  $f\$" SHA256SUMS.now; done; } | sort -k2 -u > SHA256SUMS
-            if ((${#new[@]})); then gh release upload "$TAG" "${new[@]}"; fi
+            if grep -qxF SHA256SUMS <<<"$have"; then
+              gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS.before
+              test -s SHA256SUMS.before || { echo "::error::the release's SHA256SUMS came back empty"; exit 1; }
+            else
+              : > SHA256SUMS.before
+            fi
+            sha256sum Sophia-* > SHA256SUMS.now
+            { cat SHA256SUMS.before; for f in "${new[@]}"; do grep "  $f\$" SHA256SUMS.now; done; } | sort -k2 -u > SHA256SUMS
+            gh release upload "$TAG" "${new[@]}"
             gh release upload "$TAG" SHA256SUMS --clobber
           else
             sha256sum Sophia-* > SHA256SUMS
