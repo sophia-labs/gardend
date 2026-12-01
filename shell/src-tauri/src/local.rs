@@ -235,9 +235,16 @@ fn terminate(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Windows has no SIGTERM for a console program without a window: end gardend together with the services it started
+/// (`taskkill /T`; killing gardend alone would leave its Node.js services running), then reap it.
 #[cfg(not(unix))]
 fn terminate(child: &mut Child) {
-    let _ = child.kill();
+    let mut command = Command::new("taskkill");
+    command.args(["/PID", &child.id().to_string(), "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    no_console(&mut command);
+    if !matches!(command.status(), Ok(status) if status.success()) {
+        let _ = child.kill();
+    }
     let _ = child.wait();
 }
 
