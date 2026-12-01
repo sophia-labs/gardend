@@ -20,7 +20,6 @@ pub use cli::{parse, run, Command, ServeArgs, VisitorsAction};
 pub use load::{LoadArgs, LoadReport};
 pub use serve::{prepare_serve, ServePlan, ServeStart};
 pub use service::ServiceArgs;
-pub(crate) use tokens::parse_duration_seconds;
 pub use tokens::TokenCreateArgs;
 
 use std::net::IpAddr;

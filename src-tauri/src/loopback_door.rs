@@ -575,6 +575,7 @@ fn control_tools() -> Value {
             },
         },
     ] });
+    #[cfg(not(feature = "desktop"))]
     if let Some(Value::Array(list)) = tools.get_mut("tools") {
         list.extend(crate::loopback_service_settings::tool_schemas());
     }
@@ -717,6 +718,7 @@ async fn control_mcp(
                     ),
                 }
             }
+            #[cfg(not(feature = "desktop"))]
             Some(name)
                 if crate::loopback_service_settings::TOOL_NAMES.contains(&name)
                     && !matches!(caller.principal, LoopbackPrincipal::Owner) =>
@@ -728,6 +730,7 @@ async fn control_mcp(
                     Some(json!({ "reason": "not_owner" })),
                 )
             }
+            #[cfg(not(feature = "desktop"))]
             Some(name) if crate::loopback_service_settings::TOOL_NAMES.contains(&name) => {
                 match crate::loopback_service_settings::call(&state, name, &arguments) {
                     Ok(result) => mcp_success(id, tool_result(result)),
@@ -920,7 +923,7 @@ async fn mint_api_key(
     let expires_in_seconds = match body
         .expires
         .as_deref()
-        .map(crate::selfhost::parse_duration_seconds)
+        .map(crate::duration_text::parse_duration_seconds)
         .transpose()
     {
         Ok(seconds) => seconds,
