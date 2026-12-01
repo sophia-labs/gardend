@@ -4,8 +4,9 @@ Self-hosted Sophia in a native window, with everything it runs inside it: the `g
 (the Vehicle) and Sophia Compute (Choreograph), and the Node.js those two run on. Open it and it is Sophia on this Mac,
 as `gardend serve` gives it, on http://127.0.0.1:7674 (a link opened in a browser works too while the app runs).
 
-- **This Mac** (the default): the app starts `gardend serve` and opens its link. Data lives in gardend's own default
-  folder, `~/Library/Application Support/Sophia`, unless the one line of
+- **This Mac** (the default): the app starts `gardend serve` and opens its link. Data lives in the folder gardend's home rule
+  picks (`~/sophia` on a fresh Mac; one gardend already uses, such as `~/Library/Application Support/Sophia`, is
+  kept), unless the one line of
   `~/Library/Application Support/com.sophia-labs.sophia/profile` names another (`~/sophia`, say; an unpacked "Download
   my gardens" folder is a profile). Quitting the app stops gardend after its final flush. If a gardend already serves
   that folder (a `gardend service`, say), the app opens that one and leaves it running.

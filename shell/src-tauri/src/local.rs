@@ -6,7 +6,8 @@
 //! on Linux, `pdfium.dll` on Windows).
 //! Tesseract comes from the computer (`brew install tesseract`), as `gardend` itself expects.
 //!
-//! The profile is gardend's own default (`~/Library/Application Support/Sophia`), unless `SOPHIA_LOCAL_PROFILE` or the
+//! The profile is the one gardend's home rule picks (`~/sophia` on a fresh computer; see `data_dir`), unless
+//! `SOPHIA_LOCAL_PROFILE` or the
 //! one line of `<config>/profile` names another folder (`~/sophia`, say). The window opens the link `gardend serve`
 //! prints once it is ready (`http://127.0.0.1:<port>/#key=…`, the profile's key). If a gardend already serves the
 //! profile (a `gardend service` left running, or an app that quit without stopping it), the app opens that one.
@@ -250,31 +251,40 @@ pub fn profile_dir(app: &AppHandle) -> Result<Option<PathBuf>, String> {
     Ok(chosen.map(|raw| raw.trim().to_string()).filter(|raw| !raw.is_empty()).map(|raw| expand_home(&raw)))
 }
 
-/// The folder the local place keeps its data in, for "Show Local Data in Finder": gardend's own default when the
-/// person chose none (`~/Library/Application Support/Sophia`; `$XDG_DATA_HOME/sophia` or `~/.local/share/sophia` on
-/// Linux; `%LOCALAPPDATA%\Sophia` on Windows).
+/// The folder the local place keeps its data in, for "Show Local Data": the one the person chose, else the one
+/// gardend's home rule picks (`SOPHIA_HOME`; `~/sophia` if it exists; the system's application-data folder if it
+/// exists, `~/Library/Application Support/Sophia`, `$XDG_DATA_HOME/sophia` or `~/.local/share/sophia`,
+/// `%LOCALAPPDATA%\Sophia`; `~/.sophia-mcp/profile` if it exists; else `~/sophia`).
 pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(dir) = profile_dir(app)? {
         return Ok(dir);
     }
-    if cfg!(windows) {
-        let local = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA is not set")?;
-        return Ok(PathBuf::from(local).join("Sophia"));
+    if let Some(dir) = std::env::var_os("SOPHIA_HOME").filter(|v| !v.is_empty()) {
+        return Ok(expand_home(&dir.to_string_lossy()));
     }
-    if cfg!(target_os = "linux") {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(xdg).join("sophia"));
-        }
-        let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
-        return Ok(PathBuf::from(home).join(".local/share/sophia"));
-    }
-    let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Sophia"))
+    let home = home_dir().ok_or("HOME is not set")?;
+    let app_data = if cfg!(target_os = "macos") {
+        Some(home.join("Library/Application Support/Sophia"))
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Sophia"))
+    } else {
+        Some(std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("sophia"))
+    };
+    let found = [Some(home.join("sophia")), app_data, Some(home.join(".sophia-mcp").join("profile"))]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.is_dir());
+    Ok(found.unwrap_or_else(|| home.join("sophia")))
+}
+
+/// The home folder: `HOME`, else (Windows) `USERPROFILE`, as gardend finds it.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 fn expand_home(raw: &str) -> PathBuf {
-    match (raw.strip_prefix("~/"), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) => PathBuf::from(home).join(rest),
+    match (raw.strip_prefix("~/"), home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(raw),
     }
 }

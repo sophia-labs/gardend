@@ -231,23 +231,24 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # The same paths and key as gardend-binaries.yml, so main's warm build restores here.
+      # Keyed by the runner image too: objects built on a newer glibc or libstdc++ (gardend-binaries builds on
+      # ubuntu-latest) do not link on ubuntu-22.04, which is what keeps the Linux app running on older systems.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: ${{ matrix.target }}-binaries-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: app-${{ matrix.os }}-${{ matrix.target }}-gardend-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ matrix.target }}-binaries-
+            app-${{ matrix.os }}-${{ matrix.target }}-gardend-
 
       - uses: actions/cache@v4
         with:
           path: shell/src-tauri/target
-          key: ${{ matrix.target }}-app-shell-${{ hashFiles('shell/src-tauri/Cargo.lock') }}
+          key: app-${{ matrix.os }}-${{ matrix.target }}-shell-${{ hashFiles('shell/src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ matrix.target }}-app-shell-
+            app-${{ matrix.os }}-${{ matrix.target }}-shell-
 
       - name: Build gardend (headless, release)
         run: >
@@ -478,7 +479,7 @@ jobs:
           - **Windows** (\`-setup.exe\`): when SmartScreen says "Windows protected your PC", click "More info", then "Run anyway".
           - **Linux**: \`chmod +x Sophia-$VERSION-linux-*.AppImage\` and run it; or \`sudo apt install ./Sophia-$VERSION-linux-*.deb\`; or unpack the \`.tar.gz\` and run \`./sophia\` inside it (it needs WebKitGTK 4.1, as the .deb names).
 
-          Data lives in gardend's own folder (macOS \`~/Library/Application Support/Sophia\`, Linux \`~/.local/share/sophia\`, Windows \`%LOCALAPPDATA%\\Sophia\`). Chat needs a model key: the chat panel asks, or \`gardend chat key set\`. Sophia Compute is off until you enable it (\`gardend service enable choreograph\`). Reading scans also needs Tesseract on your computer.
+          Your gardens live in \`~/sophia\` (on Windows, \`sophia\` in your user folder), unless gardend already uses another Sophia folder on this computer. Chat needs a model key: the chat panel asks, or \`gardend chat key set\`. Sophia Compute is off until you enable it (\`gardend service enable choreograph\`). Reading scans also needs Tesseract on your computer.
 
           Built from gardend \`$REV_GARDEND\`, shrubbery \`$REV_SHRUBBERY\`, vehicle \`$REV_VEHICLE\`, choreograph \`$REV_CHOREOGRAPH\` ([the run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). Check a download against SHA256SUMS: \`shasum -a 256 -c SHA256SUMS --ignore-missing\`.
 
