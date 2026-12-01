@@ -294,6 +294,22 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
     )
     .unwrap();
     std::fs::write(restore.join("manifest.json.sha256"), b"00\n").unwrap();
+    // What Sirin's engine also put in its snapshots: its capture skipped only lock and temp files,
+    // so a real snapshot carries the loopback manifest (with the dead process's master token) and
+    // the audit log. This engine's capture leaves them out (`durable_plane::classes`), so they are
+    // planted here, made up, as Sirin's snapshots hold them.
+    const SIRIN_TOKEN: &str = "made-up-sirin-master-token-5e1f";
+    const SIRIN_AUDIT: &str = "{\"made\":\"up-sirin-audit\"}";
+    std::fs::write(
+        restore.join("loopback.json"),
+        format!(r#"{{"pid":1,"port":1,"token":"{SIRIN_TOKEN}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        restore.join("loopback-audit.jsonl"),
+        format!("{SIRIN_AUDIT}\n"),
+    )
+    .unwrap();
 
     // ---- the import, by the real binary.
     let cloud = root.child("cloud");
@@ -337,8 +353,10 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
     assert_eq!(report["source"], report["hydrated"], "{report}");
     assert_eq!(report["pointer"]["seq"], 1);
     assert_eq!(report["pointer"]["journal_watermark"], 0);
-    assert!(
-        report["leftOut"]["processLocalFiles"].as_u64() >= Some(1),
+    // The two Sirin-era files above, and nothing else: this engine's snapshot holds none.
+    assert_eq!(
+        report["leftOut"]["processLocalFiles"].as_u64(),
+        Some(2),
         "{report}"
     );
     assert_eq!(
@@ -403,6 +421,17 @@ fn import_object_a_sirin_snapshot_wakes_on_the_object_plane_as_the_same_graph() 
         object_env,
     );
     let api = ready(&root, &disk, &runtime);
+    // The dead process's manifest and audit log stayed behind: the woken cell wrote its own.
+    let manifest = std::fs::read_to_string(disk.join("loopback.json")).unwrap_or_default();
+    assert!(
+        !manifest.contains(SIRIN_TOKEN),
+        "Sirin's master token reached the woken cell"
+    );
+    let audit = std::fs::read_to_string(disk.join("loopback-audit.jsonl")).unwrap_or_default();
+    assert!(
+        !audit.contains(SIRIN_AUDIT),
+        "Sirin's audit log reached the woken cell"
+    );
     let (_, health) = runtime.block_on(api.health());
     assert_eq!(health["cell"]["checkpoint"]["lastSeq"], 1, "{health}");
     for (id, read) in &source_reads {
