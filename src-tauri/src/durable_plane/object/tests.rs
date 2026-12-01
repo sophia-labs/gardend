@@ -7,7 +7,8 @@
 //!
 //! Groups, for the validator (`cargo test --lib durable_plane::object::`):
 //! `transport_*`, `manifest_*`, `chunking_*`, `capture_*`, `kill_*`,
-//! `verify_*`, `gc_*`, `cold_*`, `trait_*`, `config_*`.
+//! `verify_*`, `gc_*`, `cold_*`, `trait_*`, `config_*`. `cold_measure_*` is
+//! `#[ignore]`d: the cold tier's size measurement, run on purpose.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
@@ -112,6 +113,7 @@ fn config(root: &Path, epoch: u64, layout: Layout) -> ObjectPlaneConfig {
         holder: format!("holder-{epoch}"),
         state_dir: None,
         layout,
+        cold_hydrate: Default::default(),
     }
 }
 
@@ -430,6 +432,7 @@ fn transport_http_store_and_pointer_speak_the_documented_protocol() {
         holder: format!("holder-{epoch}"),
         state_dir: None,
         layout: Layout::default(),
+        cold_hydrate: Default::default(),
     };
     let writer = ObjectPlane::from_config(http_config(5)).unwrap();
     let (outcome, attempt) = checkpoint(&writer, &profile).expect("checkpoint over HTTP");
@@ -1517,6 +1520,360 @@ fn cold_absent_files_are_carried_fetched_and_deleted() {
     assert!(committed_manifest(&root).entry(snapshot).is_none());
     plane.materialize(&profile.join("graphs")).unwrap();
     assert!(!path.exists(), "a deleted file is not brought back");
+}
+
+/// The cold files of `seed_profile`.
+const SEEDED_COLD: [&str; 3] = [
+    "graphs/g1/documents/doc-1/history/snapshots/s1.json",
+    "graphs/g1/restore-points/rp1/workspace.bin",
+    "graphs/g1/.migration/c1/archive.tar.gz",
+];
+
+/// A lazy hydrate (the default) writes every hot file and no cold one, makes
+/// the cold files' directories, and records them absent; the next checkpoint
+/// from that disk keeps every cold entry as it was; each is fetched back,
+/// verified, on demand; a whole hydrate writes them all.
+#[test]
+fn cold_a_lazy_hydrate_leaves_cold_files_remote_and_the_next_checkpoint_keeps_them() {
+    let _serial = serial();
+    let root = Root::new("cold-lazy");
+    let source = root.join("source");
+    seed_profile(&source);
+    let writer = plane(&root, 1);
+    writer.hydrate(&source).expect("first boot");
+    checkpoint(&writer, &source).expect("checkpoint 1");
+    let first = committed_manifest(&root);
+    let first_cold: Vec<(String, String)> = first
+        .files
+        .iter()
+        .filter(|entry| entry.class == FileClass::Cold)
+        .map(|entry| (entry.path.clone(), entry.b3.clone()))
+        .collect();
+    assert_eq!(
+        first_cold
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<BTreeSet<_>>(),
+        SEEDED_COLD.into_iter().collect::<BTreeSet<_>>()
+    );
+
+    let fresh = root.join("fresh");
+    let waker = plane(&root, 2);
+    let outcome = waker.hydrate(&fresh).expect("a lazy hydrate");
+    assert_eq!(outcome.mode, HydrateMode::Restored);
+    for rel in SEEDED_COLD {
+        let path = fresh.join(rel);
+        assert!(!path.exists(), "{rel} was written by a lazy hydrate");
+        assert!(
+            path.parent().unwrap().is_dir(),
+            "{rel}'s directory was made"
+        );
+    }
+    assert_eq!(waker.absent_cold_files(), SEEDED_COLD.len());
+    let hot = |tree: Vec<(String, Vec<u8>)>| -> Vec<(String, Vec<u8>)> {
+        tree.into_iter()
+            .filter(|(rel, _)| layout::file_class(rel) == FileClass::Hot)
+            .collect()
+    };
+    assert_eq!(
+        hot(files_outside_stores(&fresh)),
+        hot(files_outside_stores(&source))
+            .into_iter()
+            .filter(|(rel, _)| crate::durable_plane::classes::in_object_checkpoint(rel))
+            .collect::<Vec<_>>(),
+        "every hot file, byte for byte"
+    );
+    assert!(
+        outcome.hydrated_bytes.unwrap() < first.files.iter().map(|entry| entry.size).sum::<u64>(),
+        "the cold bytes were not written"
+    );
+
+    // The next checkpoint, from a disk that never held the cold files.
+    write(
+        &fresh.join("graphs/g1/documents/doc-2/document.json"),
+        b"{\"doc\":2}",
+    );
+    let (_, attempt) = checkpoint(&waker, &fresh).expect("checkpoint 2");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    let second = committed_manifest(&root);
+    for (rel, b3) in &first_cold {
+        assert_eq!(
+            second.entry(rel).map(|entry| entry.b3.as_str()),
+            Some(b3.as_str()),
+            "{rel} was dropped by the checkpoint after a lazy hydrate"
+        );
+    }
+    assert_eq!(waker.absent_cold_files(), SEEDED_COLD.len());
+
+    // Fetched back on demand, verified; then resident, and captured as such.
+    let snapshot = fresh.join(SEEDED_COLD[0]);
+    assert_eq!(waker.fetch_cold(&snapshot), Ok(ColdFetch::Resident));
+    assert_eq!(
+        fs::read(&snapshot).unwrap(),
+        fs::read(source.join(SEEDED_COLD[0])).unwrap()
+    );
+    assert_eq!(waker.absent_cold_files(), SEEDED_COLD.len() - 1);
+    write(
+        &fresh.join("graphs/g1/documents/doc-3/document.json"),
+        b"{\"doc\":3}",
+    );
+    let (_, attempt) = checkpoint(&waker, &fresh).expect("checkpoint 3");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    let third = committed_manifest(&root);
+    for (rel, b3) in &first_cold {
+        assert_eq!(
+            third.entry(rel).map(|entry| entry.b3.as_str()),
+            Some(b3.as_str())
+        );
+    }
+    assert_eq!(waker.absent_cold_files(), SEEDED_COLD.len() - 1);
+
+    // The escape hatch: a whole hydrate writes the cold files too.
+    let whole_root = root.join("whole");
+    let mut whole_config = config(&root, 3, Layout::default());
+    whole_config.cold_hydrate = ColdHydrate::Whole;
+    whole_config.state_dir = Some(whole_root.join("state"));
+    let whole = ObjectPlane::from_config(whole_config).unwrap();
+    let whole_profile = whole_root.join("profile");
+    whole.hydrate(&whole_profile).expect("a whole hydrate");
+    assert_eq!(whole.absent_cold_files(), 0);
+    for rel in SEEDED_COLD {
+        assert_eq!(
+            fs::read(whole_profile.join(rel)).unwrap(),
+            fs::read(source.join(rel)).unwrap()
+        );
+    }
+}
+
+/// A profile kept on a same-disk restart (the checkpoint-only plane) after a
+/// lazy hydrate: the cold files it never fetched are absent, not lost.
+#[test]
+fn cold_a_same_disk_restart_after_a_lazy_hydrate_keeps_the_remote_files() {
+    let _serial = serial();
+    let root = Root::new("cold-restart");
+    let source = root.join("source");
+    seed_profile(&source);
+    let writer = plane(&root, 1);
+    writer.hydrate(&source).expect("first boot");
+    checkpoint(&writer, &source).expect("checkpoint 1");
+    let fresh = root.join("fresh");
+    let waker = plane(&root, 2);
+    waker.hydrate(&fresh).expect("a lazy hydrate");
+    drop(waker);
+    let restarted = plane(&root, 3);
+    let outcome = restarted.hydrate(&fresh).expect("a same-disk restart");
+    assert_eq!(outcome.mode, HydrateMode::WarmProfile);
+    assert_eq!(restarted.absent_cold_files(), SEEDED_COLD.len());
+    write(
+        &fresh.join("graphs/g1/documents/doc-2/document.json"),
+        b"{\"doc\":2}",
+    );
+    let (_, attempt) = checkpoint(&restarted, &fresh).expect("checkpoint 2");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    let second = committed_manifest(&root);
+    for rel in SEEDED_COLD {
+        assert!(
+            second.entry(rel).is_some(),
+            "{rel} was dropped after a restart"
+        );
+    }
+}
+
+/// `GARDEN_OBJECT_COLD_HYDRATE`: lazy by default, `whole` on request,
+/// anything else refused at boot.
+#[test]
+fn config_cold_hydrate_is_lazy_unless_whole() {
+    let base = [
+        (OBJECT_STORE_ENV, "/srv/objects"),
+        (POINTER_ENV, "/srv/pointer.json"),
+        ("GARDEN_CELL_GRAPH_ID", "g1"),
+    ];
+    let unset = ObjectPlaneConfig::from_lookup(lookup(&base)).unwrap();
+    assert_eq!(unset.cold_hydrate, ColdHydrate::Lazy);
+    for (value, expected) in [("lazy", ColdHydrate::Lazy), ("whole", ColdHydrate::Whole)] {
+        let mut pairs = base.to_vec();
+        pairs.push((COLD_HYDRATE_ENV, value));
+        assert_eq!(
+            ObjectPlaneConfig::from_lookup(lookup(&pairs))
+                .unwrap()
+                .cold_hydrate,
+            expected
+        );
+    }
+    let mut pairs = base.to_vec();
+    pairs.push((COLD_HYDRATE_ENV, "eager"));
+    let error = ObjectPlaneConfig::from_lookup(lookup(&pairs)).unwrap_err();
+    assert!(error.contains(COLD_HYDRATE_ENV), "{error}");
+}
+
+/// The measurement of the cold tier (storage design section 6.3, "Large
+/// fixture"): a synthetic profile with about 1.5 GB of history and a small
+/// hot set, checkpointed once, then hydrated lazily and whole onto fresh
+/// disks. Prints bytes written and time for each, and writes them as JSON to
+/// `GARDEN_COLD_MEASURE_OUT` when set. Run with `--ignored`;
+/// `GARDEN_COLD_MEASURE_DIR` chooses where (default: the temp dir) and
+/// `GARDEN_COLD_MEASURE_HISTORY_MB` the history size (default 1536).
+#[test]
+#[ignore]
+fn cold_measure_lazy_against_whole_hydrate() {
+    let _serial = serial();
+    let base = std::env::var("GARDEN_COLD_MEASURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let root = Root(base.join(format!("garden-cold-measure-{}", uuid::Uuid::new_v4())));
+    let history_mb: u64 = std::env::var("GARDEN_COLD_MEASURE_HISTORY_MB")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1536);
+    let source = root.join("source");
+
+    // Text-like bytes (compressible, as history JSON is), cheap to make.
+    let words: Vec<&[u8]> = [
+        "the",
+        "graph",
+        "history",
+        "snapshot",
+        "paragraph",
+        "block",
+        "garden",
+        "sophia",
+        "cold",
+        "remote",
+        "fetched",
+        "verified",
+        "document",
+        "restore",
+        "point",
+        "version",
+        "edit",
+    ]
+    .iter()
+    .map(|word| word.as_bytes())
+    .collect();
+    let prose = |seed: u64, len: usize| -> Vec<u8> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut out = Vec::with_capacity(len + 16);
+        out.extend_from_slice(b"{\"blocks\":\"");
+        while out.len() < len {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            out.extend_from_slice(words[(state % words.len() as u64) as usize]);
+            out.push(if state & 0x30 == 0 { b'.' } else { b' ' });
+            if state & 0xff == 0 {
+                out.extend_from_slice(format!("{}", state >> 40).as_bytes());
+            }
+        }
+        out.truncate(len.saturating_sub(2));
+        out.extend_from_slice(b"\"}");
+        out
+    };
+    let documents: u64 = 2000;
+    let snapshots_per_document: u64 = 12;
+    let payload = (history_mb * 1024 * 1024 / (documents * snapshots_per_document)) as usize;
+    let started = std::time::Instant::now();
+    write(&source.join("profile.json"), b"{\"profile\":1}");
+    write(&source.join("graphs/g1/graph.json"), b"{\"graph\":\"g1\"}");
+    let mut hot_bytes = 0u64;
+    let mut cold_bytes = 0u64;
+    for document in 0..documents {
+        let dir = source.join(format!("graphs/g1/documents/doc-{document:05}"));
+        let record = prose(document, 2_000);
+        let index = prose(document + 1_000_000, 1_500);
+        let sidecar = noise(document + 2_000_000, 24_000);
+        hot_bytes += (record.len() + index.len() + sidecar.len()) as u64;
+        write(&dir.join("document.json"), &record);
+        write(&dir.join("history/history.json"), &index);
+        write(
+            &source.join(format!(
+                "graphs/g1/ydocs/documents/doc-{document:05}/update-v1.bin"
+            )),
+            &sidecar,
+        );
+        for snapshot in 0..snapshots_per_document {
+            let bytes = prose(document * 1_000 + snapshot + 7, payload);
+            cold_bytes += bytes.len() as u64;
+            write(
+                &dir.join(format!("history/snapshots/s{snapshot:03}.json")),
+                &bytes,
+            );
+        }
+    }
+    let seed_ms = started.elapsed().as_millis();
+
+    let writer = plane(&root, 1);
+    writer.hydrate(&source).expect("first boot");
+    let started = std::time::Instant::now();
+    checkpoint(&writer, &source).expect("checkpoint");
+    let checkpoint_ms = started.elapsed().as_millis();
+    let manifest = committed_manifest(&root);
+    let objects_bytes: u64 = object_keys(&root)
+        .iter()
+        .map(|key| {
+            dir_store(&root)
+                .head(key)
+                .unwrap()
+                .map_or(0, |info| info.size)
+        })
+        .sum();
+
+    let on_disk = |profile: &Path| -> (u64, u64) {
+        let tree = tree(profile);
+        (
+            tree.len() as u64,
+            tree.iter().map(|(_, bytes)| bytes.len() as u64).sum(),
+        )
+    };
+    let mut results = Vec::new();
+    for (name, mode) in [("lazy", ColdHydrate::Lazy), ("whole", ColdHydrate::Whole)] {
+        let mut config = config(&root, 2, Layout::default());
+        config.cold_hydrate = mode;
+        config.state_dir = Some(root.join(&format!("{name}-state")));
+        let plane = ObjectPlane::from_config(config).unwrap();
+        let profile = root.join(&format!("{name}-profile"));
+        let started = std::time::Instant::now();
+        let outcome = plane.hydrate(&profile).expect("hydrate");
+        let hydrate_ms = started.elapsed().as_millis();
+        let (files, bytes) = on_disk(&profile);
+        // One cold read after a lazy hydrate: the latency of a first read.
+        let first_read_us = if mode == ColdHydrate::Lazy {
+            let path = profile.join("graphs/g1/documents/doc-01000/history/snapshots/s005.json");
+            let started = std::time::Instant::now();
+            plane.fetch_cold(&path).expect("fetch one payload");
+            Some(started.elapsed().as_micros())
+        } else {
+            None
+        };
+        results.push(serde_json::json!({
+            "mode": name,
+            "hydrate_ms": hydrate_ms,
+            "hydrated_bytes_reported": outcome.hydrated_bytes,
+            "files_on_disk": files,
+            "bytes_on_disk": bytes,
+            "absent_cold_files": plane.absent_cold_files(),
+            "first_cold_read_us": first_read_us,
+        }));
+        let _ = fs::remove_dir_all(&profile);
+    }
+    let report = serde_json::json!({
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "documents": documents,
+        "snapshots_per_document": snapshots_per_document,
+        "payload_bytes": payload,
+        "source_hot_bytes": hot_bytes,
+        "source_cold_bytes": cold_bytes,
+        "seed_ms": seed_ms,
+        "checkpoint_ms": checkpoint_ms,
+        "manifest_files": manifest.files.len(),
+        "manifest_packs": manifest.packs.len(),
+        "object_store_bytes": objects_bytes,
+        "hydrates": results,
+    });
+    let pretty = serde_json::to_string_pretty(&report).unwrap();
+    println!("{pretty}");
+    if let Ok(out) = std::env::var("GARDEN_COLD_MEASURE_OUT") {
+        fs::write(out, &pretty).expect("write the measurement");
+    }
 }
 
 // ------------------------------------------------------------- the trait

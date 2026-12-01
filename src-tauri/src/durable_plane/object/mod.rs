@@ -11,8 +11,8 @@
 //! * [`layout`], [`chunk`], [`pack`]: what each file is and how its bytes are
 //!   stored.
 //! * [`upload`]: capture to objects; [`hydrate`]: objects to a profile.
-//! * [`residency`]: the cold seam's map (everything is resident in the first
-//!   ship).
+//! * [`residency`]: the cold seam's map: which cold files of the checkpoint a
+//!   hydrate left remote (`GARDEN_OBJECT_COLD_HYDRATE`, [`ColdHydrate`]).
 //! * [`gc`]: garbage collection and repack, for a scheduled job.
 //! * [`import`]: an existing profile as checkpoint 1 (`gardend import-object`, the move).
 //!
@@ -52,9 +52,8 @@
 //!
 //! [`CheckpointLog::begin_checkpoint_covering`]: crate::journal::plane::CheckpointLog::begin_checkpoint_covering
 
-// The cold seam's calls (`fetch_cold` callers, storage design section 5 row
-// 11), garbage collection and repack (a scheduled job) and the tests are the
-// only callers of much of this module in a cell build.
+// Garbage collection and repack (a scheduled job) and the tests are the only
+// callers of much of this module in a cell build.
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod chunk;
@@ -84,8 +83,8 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, Commit, Coverage, DurableAck,
-    DurablePlane, DurableWait, JournalCut, JournalRecord, JournalSeq, PlaneKind,
+    cold, CheckpointBase, CheckpointOutcome, CheckpointStart, ColdFetch, Commit, Coverage,
+    DurableAck, DurablePlane, DurableWait, JournalCut, JournalRecord, JournalSeq, PlaneKind,
 };
 use crate::cell_durability::{
     begin_profile_hydration, finish_profile_hydration, Capture, CapturedStore, FlushOutcome,
@@ -94,8 +93,8 @@ use crate::cell_durability::{
 use crate::cell_durability_trace::{FailedPhase, FlushTrace, TimingPhase};
 use layout::{is_under, Layout};
 use manifest::{
-    manifest_key, same_content, EngineStamp, FileEntry, GraphBinding, Manifest, ParentRef,
-    StoreRecord, MANIFEST_FORMAT,
+    manifest_key, same_content, EngineStamp, FileClass, FileEntry, GraphBinding, Manifest,
+    ParentRef, StoreRecord, MANIFEST_FORMAT,
 };
 use pointer::{
     now_ms, CheckpointPointer, CommitError, CommitRequest, FilePointer, HttpPointer, PointerRecord,
@@ -123,6 +122,9 @@ pub(crate) const HOLDER_ENV: &str = "GARDEN_PLANE_HOLDER";
 /// the base's skeleton). Default: `.{profile name}.object-plane` beside the
 /// profile.
 pub(crate) const STATE_DIR_ENV: &str = "GARDEN_OBJECT_STATE_DIR";
+/// Whether a hydrate writes the checkpoint's cold files too ([`ColdHydrate`]):
+/// `lazy` (the default) or `whole`.
+pub(crate) const COLD_HYDRATE_ENV: &str = "GARDEN_OBJECT_COLD_HYDRATE";
 const GRAPH_ID_ENV: &str = "GARDEN_CELL_GRAPH_ID";
 const OWNER_ENV: &str = "GARDEN_CELL_OWNER";
 const GENERATION_ENV: &str = "GARDEN_CELL_GRAPH_GENERATION";
@@ -133,6 +135,34 @@ const SKELETON_DIR: &str = "skeleton";
 /// (`cell_durability::copy_registered_store_sidecars`): they come from the
 /// capture, never from the base.
 const STORE_SIDECARS: [&str; 1] = ["constitution.ttl"];
+
+/// What a hydrate does with the checkpoint's cold files (history payloads,
+/// restore-point bundles, `.migration` keepsakes; `layout::file_class`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ColdHydrate {
+    /// Leave them remote, recorded in the residency map; the cold seam
+    /// (`durable_plane::cold`) fetches each on its first read (storage design
+    /// section 4.4 rule 6). A graph whose history outgrows the disk can still
+    /// open.
+    #[default]
+    Lazy,
+    /// Write every file, cold ones last (the first ship's behaviour), for an
+    /// operator who wants the whole graph on disk.
+    Whole,
+}
+
+impl ColdHydrate {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "lazy" => Ok(Self::Lazy),
+            "whole" => Ok(Self::Whole),
+            other => Err(format!(
+                "{COLD_HYDRATE_ENV}={other:?} is neither `lazy` (the default: cold files are \
+                 fetched on first read) nor `whole` (hydrate them too)"
+            )),
+        }
+    }
+}
 
 /// A local path or an HTTP(S) URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +235,7 @@ pub(crate) struct ObjectPlaneConfig {
     pub(crate) holder: String,
     pub(crate) state_dir: Option<PathBuf>,
     pub(crate) layout: Layout,
+    pub(crate) cold_hydrate: ColdHydrate,
 }
 
 impl std::fmt::Debug for ObjectPlaneConfig {
@@ -221,6 +252,7 @@ impl std::fmt::Debug for ObjectPlaneConfig {
             .field("holder", &self.holder)
             .field("state_dir", &self.state_dir)
             .field("layout", &self.layout)
+            .field("cold_hydrate", &self.cold_hydrate)
             .finish()
     }
 }
@@ -288,6 +320,10 @@ impl ObjectPlaneConfig {
             }
             None => None,
         };
+        let cold_hydrate = match get(COLD_HYDRATE_ENV) {
+            Some(value) => ColdHydrate::parse(&value)?,
+            None => ColdHydrate::default(),
+        };
         let store_token = get(OBJECT_TOKEN_ENV);
         let pointer_token = get(POINTER_TOKEN_ENV).or_else(|| store_token.clone());
         Ok(Self {
@@ -304,6 +340,7 @@ impl ObjectPlaneConfig {
             holder,
             state_dir,
             layout: Layout::default(),
+            cold_hydrate,
         })
     }
 }
@@ -322,6 +359,12 @@ struct Attempt {
     /// journal (the checkpoint then claims no journal position).
     journal: Option<JournalCut>,
     base: Option<Arc<BaseCheckpoint>>,
+    /// The absent cold entries when the attempt began, before its capture:
+    /// what it carries forward. Taken here, not at publication, so a file
+    /// fetched after the capture (in neither the capture nor the map by then)
+    /// is still carried; a file deleted after it is carried once more and
+    /// dropped by the next checkpoint (its tombstone outlives this commit).
+    cold: Vec<FileEntry>,
 }
 
 /// What the last hydrate restored or kept, as a journal position
@@ -379,6 +422,10 @@ struct PlaneState {
     /// recognise a commit of its own whose answer was lost.
     own_manifests: BTreeSet<String>,
     residency: Residency,
+    /// This plane answers the cold seam for its profile (`durable_plane::cold`).
+    cold: Option<cold::ColdActivation>,
+    /// Tests: a direct read of an absent cold file panics (`cold::tripwire`).
+    tripwire: bool,
 }
 
 struct Inner {
@@ -396,6 +443,17 @@ struct Inner {
 #[derive(Clone)]
 pub struct ObjectPlane {
     inner: Arc<Inner>,
+}
+
+/// A handle that does not keep the plane alive (the cold seam's registry
+/// holds these).
+#[derive(Clone)]
+pub(crate) struct WeakObjectPlane(std::sync::Weak<Inner>);
+
+impl WeakObjectPlane {
+    pub(crate) fn upgrade(&self) -> Option<ObjectPlane> {
+        self.0.upgrade().map(|inner| ObjectPlane { inner })
+    }
 }
 
 impl std::fmt::Debug for ObjectPlane {
@@ -476,6 +534,15 @@ impl ObjectPlane {
 
     pub(crate) fn store(&self) -> &dyn ObjectStore {
         &*self.inner.store
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakObjectPlane {
+        WeakObjectPlane(Arc::downgrade(&self.inner))
+    }
+
+    /// How many cold files of the current checkpoint are not on local disk.
+    pub(crate) fn absent_cold_files(&self) -> usize {
+        self.lock().residency.absent_count()
     }
 
     /// What this plane was configured with: among it the epoch and holder
@@ -617,7 +684,13 @@ impl ObjectPlane {
 
     /// After a commit: the new base, the hash cache and residency follow it,
     /// and the local marker names it.
-    fn committed(&self, profile_dir: &Path, record: PointerRecord, manifest: Manifest) {
+    fn committed(
+        &self,
+        profile_dir: &Path,
+        record: PointerRecord,
+        manifest: Manifest,
+        now_resident: &[String],
+    ) {
         let base = Arc::new(BaseCheckpoint {
             index: ContentIndex::of(&manifest),
             pointer: record,
@@ -631,6 +704,9 @@ impl ObjectPlane {
         {
             let mut state = self.lock();
             state.residency.rebase(&base.manifest);
+            for rel in now_resident {
+                state.residency.mark_resident(rel);
+            }
             state.base = Some(Arc::clone(&base));
             state.own_manifests.clear();
         }
@@ -667,7 +743,18 @@ impl ObjectPlane {
         for part in rel.split('/') {
             path.push(part);
         }
-        fs::remove_file(&path).map_err(|error| format!("evict {}: {error}", path.display()))
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            // A lazy hydrate never wrote it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("evict {}: {error}", path.display())),
+        }
+    }
+
+    /// Arm the cold seam's tripwire for this plane: a direct read of one of
+    /// its absent cold files panics (`cold::tripwire`).
+    pub(crate) fn arm_cold_tripwire_for_test(&self) {
+        self.lock().tripwire = true;
     }
 }
 
@@ -825,6 +912,25 @@ fn displace(profile_dir: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// The residency map of a profile kept on a same-disk restart: every cold
+/// file of `manifest` that is not on disk is absent, when its directory is
+/// (a lazy hydrate makes the directories of the files it leaves remote, so a
+/// missing directory means the earlier process removed it, and the files
+/// with it). A tombstone the earlier process held only in memory is lost: a
+/// cold file it deleted after its last commit, from a directory that is
+/// still there, is carried again, as an orphan payload nothing names.
+fn residency_on_disk(profile_dir: &Path, manifest: &Manifest) -> Result<Residency, String> {
+    let mut residency = Residency::all_resident();
+    for entry in hydrate::hydrated_entries(manifest, |entry| entry.class == FileClass::Cold) {
+        let path = hydrate::entry_path(profile_dir, &entry.path)?;
+        let directory_kept = path.parent().is_some_and(Path::is_dir);
+        if directory_kept && fs::symlink_metadata(&path).is_err() {
+            residency.mark_absent(entry)?;
+        }
+    }
+    Ok(residency)
+}
+
 // ---------------------------------------------------------- checkpoint parts
 
 fn is_store_sidecar(path: &str, store: &str) -> bool {
@@ -839,7 +945,7 @@ fn is_store_sidecar(path: &str, store: &str) -> bool {
 fn carried_entries(
     base: Option<&BaseCheckpoint>,
     clean: &[String],
-    residency: &Residency,
+    cold: &[FileEntry],
 ) -> Result<Vec<FileEntry>, String> {
     let mut carried = Vec::new();
     if !clean.is_empty() {
@@ -868,8 +974,43 @@ fn carried_entries(
             }
         }
     }
-    carried.extend(residency.carried_forward());
+    carried.extend(cold.iter().cloned());
     Ok(carried)
+}
+
+/// Which of `entries` the capture in `staging` holds after all (fetched, or
+/// written again, between the attempt's start and its capture): they are
+/// resident now. One directory listing per directory that holds any.
+fn staged_among(staging: &Path, entries: &[FileEntry]) -> Vec<String> {
+    let mut by_dir: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for entry in entries {
+        let (dir, name) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+        by_dir.entry(dir).or_default().push(name);
+    }
+    let mut staged = Vec::new();
+    for (dir, names) in by_dir {
+        let mut path = staging.to_path_buf();
+        for part in dir.split('/').filter(|part| !part.is_empty()) {
+            path.push(part);
+        }
+        let Ok(listing) = fs::read_dir(&path) else {
+            continue;
+        };
+        let present: BTreeSet<String> = listing
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        for name in names {
+            if present.contains(name) {
+                staged.push(if dir.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{dir}/{name}")
+                });
+            }
+        }
+    }
+    staged
 }
 
 fn store_records(
@@ -1003,6 +1144,8 @@ impl ObjectPlane {
             state.residency = Residency::all_resident();
             state.base = None;
             state.hydrated = Hydrated::NoCheckpoint;
+            // From here the cold seam asks this plane about the profile.
+            state.cold = Some(cold::activate(profile_dir, self));
         }
         let mut non_empty = has_content(profile_dir);
         let Some(record) = self.inner.pointer.read()? else {
@@ -1048,13 +1191,17 @@ impl ObjectPlane {
         if non_empty {
             let descends = read_origin(&state_dir).as_ref() == Some(&origin);
             if descends && policy == WarmPolicy::KeepDescendant {
+                let residency = residency_on_disk(profile_dir, &base.manifest)?;
                 log::info!(
-                    "object hydrate skipped: {} descends from checkpoint {} (same-disk restart)",
+                    "object hydrate skipped: {} descends from checkpoint {} (same-disk restart; \
+                     {} cold files not on disk)",
                     profile_dir.display(),
-                    base.pointer.seq
+                    base.pointer.seq,
+                    residency.absent_count()
                 );
                 let mut state = self.lock();
                 state.hydrated = Hydrated::of(&base.manifest);
+                state.residency = residency;
                 state.base = Some(base);
                 return Ok(HydrateOutcome {
                     mode: HydrateMode::WarmProfile,
@@ -1083,7 +1230,24 @@ impl ObjectPlane {
         remove_origin(&state_dir)?;
         fs::create_dir_all(profile_dir)
             .map_err(|error| format!("create profile dir {}: {error}", profile_dir.display()))?;
-        let report = hydrate::write_tree(self.store(), &base.manifest, profile_dir, |_| true)?;
+        // Cold files stay remote unless the operator asked for the whole graph:
+        // each is fetched on its first read through the cold seam. Their
+        // directories are made, so a presence check answers as before.
+        let lazy = self.inner.config.cold_hydrate == ColdHydrate::Lazy;
+        let report = hydrate::write_tree(self.store(), &base.manifest, profile_dir, |entry| {
+            !(lazy && entry.class == FileClass::Cold)
+        })?;
+        let mut residency = Residency::all_resident();
+        let mut cold_bytes = 0u64;
+        if lazy {
+            let absent =
+                hydrate::hydrated_entries(&base.manifest, |entry| entry.class == FileClass::Cold);
+            hydrate::create_parent_dirs(profile_dir, absent.iter().copied())?;
+            for entry in absent {
+                cold_bytes += entry.size;
+                residency.mark_absent(entry)?;
+            }
+        }
         let (files, bytes, objects) = (report.files, report.bytes, report.objects);
         {
             let mut cache = self
@@ -1103,15 +1267,17 @@ impl ObjectPlane {
         let snapshot_id = checkpoint_id(&base.pointer);
         log::info!(
             "object hydrate: restored checkpoint {} ({files} files, {bytes} bytes, {objects} \
-             objects) from {} into {} in {:?}",
+             objects) from {} into {} in {:?}; {} cold files ({cold_bytes} bytes) left remote",
             base.pointer.seq,
             self.inner.store.describe(),
             profile_dir.display(),
-            started.elapsed()
+            started.elapsed(),
+            residency.absent_count()
         );
         {
             let mut state = self.lock();
             state.hydrated = Hydrated::of(&base.manifest);
+            state.residency = residency;
             state.base = Some(base);
         }
         Ok(HydrateOutcome {
@@ -1153,11 +1319,13 @@ impl ObjectPlane {
             std::process::id(),
             self.inner.labels.fetch_add(1, Ordering::Relaxed)
         );
+        let cold = state.residency.carried_forward();
         state.attempt = Some(Attempt {
             label: label.clone(),
             seq,
             journal,
             base,
+            cold,
         });
         drop(state);
         Ok(CheckpointStart::Ready(CheckpointBase {
@@ -1186,10 +1354,10 @@ impl ObjectPlane {
             .map(|rel| rel_string(rel))
             .collect::<Result<_, _>>()?;
         let mut outcome = capture.outcome();
-        let carried = {
-            let state = self.lock();
-            carried_entries(attempt.base.as_deref(), &clean, &state.residency)?
-        };
+        // Absent cold files the capture holds after all are resident from the
+        // commit on; the rest are carried forward from the base.
+        let now_resident = staged_among(&staging, &attempt.cold);
+        let carried = carried_entries(attempt.base.as_deref(), &clean, &attempt.cold)?;
         // The one read of the live profile, under the store lifecycle gate the
         // capture still holds; the gate is released here, before any byte is
         // hashed or sent (holding it across a ship walk is what stalled
@@ -1314,7 +1482,7 @@ impl ObjectPlane {
             journal: attempt.journal.map(|cut| cut.sealed),
         };
         let files = manifest.files.len();
-        self.committed(&profile_dir, record, manifest);
+        self.committed(&profile_dir, record, manifest, &now_resident);
         log::info!(
             "object checkpoint {seq} committed as {key}: {files} files, {} objects uploaded \
              ({} bytes), {} files reused, {} stores backed up, in {:?}",
@@ -1397,79 +1565,165 @@ impl DurablePlane for ObjectPlane {
         Ok(None)
     }
 
-    /// Write an absent cold file from its objects. Every file is resident in
-    /// the first ship, so this fetches only after a later eviction.
+    /// Write an absent cold file from its objects (one GET, verified): see
+    /// [`ObjectPlane::fetch_absent`].
     fn fetch_cold(&self, path: &Path) -> Result<ColdFetch, String> {
-        let (profile, rel, base) = {
-            let state = self.lock();
-            let Some(profile) = state.profile_dir.clone() else {
-                return Ok(ColdFetch::Resident);
-            };
-            let Ok(relative) = path.strip_prefix(&profile) else {
-                return Ok(ColdFetch::Resident);
-            };
-            let rel = rel_string(relative)?;
-            if !state.residency.is_absent(&rel) {
-                return Ok(ColdFetch::Resident);
-            }
-            let base = state
-                .base
-                .clone()
-                .ok_or_else(|| format!("{rel} is absent, but the plane holds no checkpoint"))?;
-            (profile, rel, base)
-        };
-        hydrate::write_tree(self.store(), &base.manifest, &profile, |entry| {
-            entry.path == rel
-        })?;
-        self.lock().residency.mark_resident(&rel);
-        Ok(ColdFetch::Resident)
+        self.fetch_absent(path, false).map(|_| ColdFetch::Resident)
     }
 
     fn cold_delete(&self, path: &Path) -> Result<(), String> {
-        let mut state = self.lock();
-        let Some(profile) = state.profile_dir.clone() else {
-            return Ok(());
-        };
-        if let Ok(relative) = path.strip_prefix(&profile) {
-            let rel = rel_string(relative)?;
-            state.residency.record_delete(&rel);
-        }
-        Ok(())
+        self.cold_delete_counted(path).map(|_| ())
     }
 
     fn materialize(&self, prefix: &Path) -> Result<(), String> {
-        let (profile, wanted, base) = {
+        self.fetch_absent(prefix, true).map(|_| ())
+    }
+}
+
+// -------------------------------------------------------------- the cold seam
+
+impl ObjectPlane {
+    /// `path` relative to this plane's profile, as the manifest spells it;
+    /// `""` for the profile itself, `None` outside it.
+    fn profile_rel(state: &PlaneState, path: &Path) -> Option<String> {
+        let profile = state.profile_dir.as_ref()?;
+        let relative = path.strip_prefix(profile).ok()?;
+        if relative.as_os_str().is_empty() {
+            return Some(String::new());
+        }
+        rel_string(relative).ok()
+    }
+
+    /// Make absent cold files resident: the file at `path`, or with `under`
+    /// every absent file at or under it. A file already on disk (written by
+    /// the engine since the hydrate) is kept and counted resident, never
+    /// overwritten. Returns how many files were fetched.
+    fn fetch_absent(&self, path: &Path, under: bool) -> Result<usize, String> {
+        let (profile, entries, base) = {
             let state = self.lock();
-            let Some(profile) = state.profile_dir.clone() else {
-                return Ok(());
+            let Some(rel) = Self::profile_rel(&state, path) else {
+                return Ok(0);
             };
-            let rel = match prefix.strip_prefix(&profile) {
-                Ok(relative) if relative.as_os_str().is_empty() => String::new(),
-                Ok(relative) => rel_string(relative)?,
-                Err(_) => return Ok(()),
+            let entries: Vec<FileEntry> = if under {
+                state.residency.absent_under(&rel)
+            } else {
+                state
+                    .residency
+                    .absent_entry(&rel)
+                    .cloned()
+                    .into_iter()
+                    .collect()
             };
-            let wanted: BTreeSet<String> = state
-                .residency
-                .absent_under(&rel)
-                .into_iter()
-                .map(|entry| entry.path)
-                .collect();
-            if wanted.is_empty() {
-                return Ok(());
+            if entries.is_empty() {
+                return Ok(0);
             }
             let base = state.base.clone().ok_or_else(|| {
                 "cold files are absent, but the plane holds no checkpoint".to_string()
             })?;
-            (profile, wanted, base)
+            let profile = state
+                .profile_dir
+                .clone()
+                .ok_or("the plane knows no profile")?;
+            (profile, entries, base)
         };
-        hydrate::write_tree(self.store(), &base.manifest, &profile, |entry| {
-            wanted.contains(&entry.path)
-        })?;
-        let mut state = self.lock();
-        for rel in &wanted {
-            state.residency.mark_resident(rel);
+        let mut wanted = Vec::with_capacity(entries.len());
+        let mut on_disk = Vec::new();
+        for entry in &entries {
+            if hydrate::entry_path(&profile, &entry.path)?.is_file() {
+                on_disk.push(entry.path.clone());
+            } else {
+                wanted.push(entry);
+            }
         }
-        Ok(())
+        let started = Instant::now();
+        let report = if wanted.is_empty() {
+            hydrate::WriteReport::default()
+        } else {
+            hydrate::write_entries(
+                self.store(),
+                &base.manifest.packs,
+                &wanted,
+                &profile,
+                hydrate::Fetch::Cold,
+            )?
+        };
+        let mut state = self.lock();
+        for rel in on_disk {
+            state.residency.mark_resident(&rel);
+        }
+        let mut withdrawn = Vec::new();
+        for entry in &wanted {
+            // Deleted while it was fetched: what was fetched must not come back.
+            if state.residency.is_deleted(&entry.path) {
+                withdrawn.push(entry.path.clone());
+            } else {
+                state.residency.mark_resident(&entry.path);
+            }
+        }
+        drop(state);
+        for rel in &withdrawn {
+            if let Ok(path) = hydrate::entry_path(&profile, rel) {
+                let _ = fs::remove_file(path);
+            }
+        }
+        if !wanted.is_empty() {
+            log::debug!(
+                "cold seam: fetched {} files ({} bytes, {} objects) under {} in {:?}",
+                report.files,
+                report.bytes,
+                report.objects,
+                path.display(),
+                started.elapsed()
+            );
+        }
+        Ok(wanted.len())
+    }
+
+    /// Record the delete of the file at `path`, or of every absent cold file
+    /// under it: the next checkpoint drops them. Returns how many absent
+    /// entries the delete covered (a resident file's delete is seen by the
+    /// capture).
+    pub(crate) fn cold_delete_counted(&self, path: &Path) -> Result<usize, String> {
+        let mut state = self.lock();
+        let Some(rel) = Self::profile_rel(&state, path) else {
+            return Ok(0);
+        };
+        if rel.is_empty() {
+            return Err("the whole profile cannot be deleted through the cold seam".to_string());
+        }
+        Ok(state.residency.record_delete(&rel))
+    }
+
+    pub(crate) fn cold_is_absent(&self, path: &Path) -> bool {
+        let state = self.lock();
+        Self::profile_rel(&state, path)
+            .filter(|rel| !rel.is_empty())
+            .is_some_and(|rel| state.residency.is_absent(&rel))
+    }
+
+    pub(crate) fn cold_any_absent_under(&self, path: &Path) -> bool {
+        let state = self.lock();
+        Self::profile_rel(&state, path).is_some_and(|rel| state.residency.any_absent_under(&rel))
+    }
+
+    pub(crate) fn cold_absent_bytes_under(&self, path: &Path) -> u64 {
+        let state = self.lock();
+        Self::profile_rel(&state, path).map_or(0, |rel| state.residency.absent_bytes_under(&rel))
+    }
+
+    /// Whether the absent cold file at `path` holds `bytes`, by its
+    /// checkpoint entry's size and BLAKE3 (no fetch). `None`: not absent.
+    pub(crate) fn cold_absent_matches(&self, path: &Path, bytes: &[u8]) -> Option<bool> {
+        let entry = {
+            let state = self.lock();
+            let rel = Self::profile_rel(&state, path)?;
+            state.residency.absent_entry(&rel)?.clone()
+        };
+        Some(entry.size == bytes.len() as u64 && manifest::hash_hex(bytes) == entry.b3)
+    }
+
+    pub(crate) fn cold_tripwire_armed(&self) -> bool {
+        self.lock().tripwire
     }
 }
 

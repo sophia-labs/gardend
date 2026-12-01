@@ -12,11 +12,13 @@
 //! Order: work units (one pack, or one chunked file) are fetched in the order
 //! of their most urgent file (`layout::hydrate_priority`): the profile root,
 //! graph records and journals first, then the workspace and ledger, then
-//! documents, then RocksDB stores, then indexes, then the rest, cold last. The
-//! first ship starts the engine only after every byte is written and verified
-//! (readiness is all or nothing, design section 4.4 "v2"), so the order is
-//! about what a staged-readiness gardend could release first; it changes
-//! nothing about what this one serves.
+//! documents, then RocksDB stores, then indexes, then the rest, cold last
+//! (when a hydrate writes cold files at all: by default it leaves them remote
+//! and the cold seam fetches each on first read, [`Fetch::Cold`]). The engine
+//! starts only after every hydrated byte is written and verified (readiness
+//! is all or nothing, design section 4.4 "v2"), so the order is about what a
+//! staged-readiness gardend could release first; it changes nothing about
+//! what this one serves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -28,9 +30,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use super::chunk::decode_object;
 use super::layout::{hydrate_priority, safe_relative};
 use super::manifest::{blob_key, hash_hex, pack_key, FileEntry, Location, Manifest, PackRecord};
-use super::pack::read_member;
+use super::pack::{read_member, read_stored_member};
 use super::parallel::{run_parallel, ByteBudget};
-use super::store::ObjectStore;
+use super::store::{ByteRange, ObjectStore};
 use super::upload::{file_identity, FileIdentity, TRANSFER_MEMORY};
 
 /// Objects fetched at once.
@@ -46,10 +48,25 @@ pub(crate) struct WriteReport {
     pub(crate) written: Vec<(String, FileIdentity, String)>,
 }
 
+/// Why files are written: a boot hydrate, or the cold seam bringing absent
+/// files back (`ObjectPlane::fetch_cold`, `materialize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fetch {
+    /// Whole packs (one GET serves every member), with boot progress on
+    /// `/health` (`cell_boot`).
+    Hydrate,
+    /// A pack's members by range GET when they are under half of the pack
+    /// (one GET per file, each verified by its own hash), whole packs
+    /// otherwise; no boot progress.
+    Cold,
+}
+
 enum Unit<'m> {
     Pack {
         record: &'m PackRecord,
         members: Vec<&'m FileEntry>,
+        /// Fetch each member by a range GET instead of the whole pack.
+        ranged: bool,
     },
     Chunked(&'m FileEntry),
     Empty(&'m FileEntry),
@@ -73,6 +90,12 @@ impl Unit<'_> {
             Unit::Chunked(entry) | Unit::Empty(entry) => hydrate_priority(&entry.path, entry.class),
         }
     }
+}
+
+/// Where the manifest path `rel` lives under `profile`; refuses an unsafe
+/// spelling.
+pub(crate) fn entry_path(profile: &Path, rel: &str) -> Result<PathBuf, String> {
+    target(profile, rel)
 }
 
 fn target(profile: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -162,31 +185,71 @@ fn fetch_verified(
     Ok(bytes)
 }
 
-/// Write every file of `manifest` that `select` accepts into `profile`.
+/// The files of `manifest` a hydrate writes: every one `select` accepts,
+/// except what never leaves the machine that wrote it. A checkpoint taken
+/// before the classification existed may hold process-local files (a dead
+/// process's loopback manifest and token) or local secrets: they are never
+/// written back, so a fresh process writes its own (`durable_plane::classes`).
+pub(crate) fn hydrated_entries<'m>(
+    manifest: &'m Manifest,
+    select: impl Fn(&FileEntry) -> bool,
+) -> Vec<&'m FileEntry> {
+    manifest
+        .files
+        .iter()
+        .filter(|entry| {
+            select(*entry) && crate::durable_plane::classes::in_object_checkpoint(&entry.path)
+        })
+        .collect()
+}
+
+/// Write every file of `manifest` that `select` accepts into `profile` (a
+/// boot hydrate).
 pub(crate) fn write_tree(
     store: &dyn ObjectStore,
     manifest: &Manifest,
     profile: &Path,
     select: impl Fn(&FileEntry) -> bool,
 ) -> Result<WriteReport, String> {
-    let packs: BTreeMap<&str, &PackRecord> = manifest
-        .packs
-        .iter()
-        .map(|pack| (pack.b3.as_str(), pack))
-        .collect();
-    let mut by_pack: BTreeMap<&str, Vec<&FileEntry>> = BTreeMap::new();
-    let mut units: Vec<Unit<'_>> = Vec::new();
+    let entries = hydrated_entries(manifest, select);
+    write_entries(store, &manifest.packs, &entries, profile, Fetch::Hydrate)
+}
+
+/// Create the directory each entry would be written into, without writing
+/// it: an object hydrate leaves cold files remote but makes their
+/// directories, so a presence check on a directory (a restore point's, a
+/// document's history) answers as it would with every file resident.
+pub(crate) fn create_parent_dirs<'e>(
+    profile: &Path,
+    entries: impl IntoIterator<Item = &'e FileEntry>,
+) -> Result<usize, String> {
     let mut parents: BTreeSet<PathBuf> = BTreeSet::new();
-    // A checkpoint taken before the classification existed may hold process-local files (a dead
-    // process's loopback manifest and token) or local secrets: they are never written back, so a
-    // fresh process writes its own (`durable_plane::classes`).
-    for entry in manifest.files.iter().filter(|entry| {
-        select(*entry) && crate::durable_plane::classes::in_object_checkpoint(&entry.path)
-    }) {
-        let path = target(profile, &entry.path)?;
-        if let Some(parent) = path.parent() {
+    for entry in entries {
+        if let Some(parent) = target(profile, &entry.path)?.parent() {
             parents.insert(parent.to_path_buf());
         }
+    }
+    for parent in &parents {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    Ok(parents.len())
+}
+
+/// Write `entries` (files of one manifest, whose pack list is `packs`) into
+/// `profile` from their objects, verified.
+pub(crate) fn write_entries(
+    store: &dyn ObjectStore,
+    packs: &[PackRecord],
+    entries: &[&FileEntry],
+    profile: &Path,
+    fetch: Fetch,
+) -> Result<WriteReport, String> {
+    let packs: BTreeMap<&str, &PackRecord> =
+        packs.iter().map(|pack| (pack.b3.as_str(), pack)).collect();
+    let mut by_pack: BTreeMap<&str, Vec<&FileEntry>> = BTreeMap::new();
+    let mut units: Vec<Unit<'_>> = Vec::new();
+    for entry in entries.iter().copied() {
         match &entry.loc {
             Location::Empty => units.push(Unit::Empty(entry)),
             Location::Chunks(_) => units.push(Unit::Chunked(entry)),
@@ -198,13 +261,22 @@ pub(crate) fn write_tree(
             .get(pack)
             .copied()
             .ok_or_else(|| format!("pack {pack} is not in the manifest's pack list"))?;
-        units.push(Unit::Pack { record, members });
+        let wanted: u64 = members
+            .iter()
+            .map(|entry| match &entry.loc {
+                Location::Pack(slice) => slice.size,
+                _ => 0,
+            })
+            .sum();
+        let ranged = fetch == Fetch::Cold && wanted.saturating_mul(2) < record.size;
+        units.push(Unit::Pack {
+            record,
+            members,
+            ranged,
+        });
     }
     units.sort_by(|a, b| (a.priority(), &a.first().path).cmp(&(b.priority(), &b.first().path)));
-    for parent in &parents {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("create {}: {error}", parent.display()))?;
-    }
+    create_parent_dirs(profile, entries.iter().copied())?;
 
     // Progress for a supervisor while a large graph hydrates (`cell_boot`, on `/health`).
     let unit_bytes = |unit: &Unit<'_>| -> u64 {
@@ -214,11 +286,14 @@ pub(crate) fn write_tree(
             Unit::Pack { members, .. } => members.iter().map(|entry| entry.size).sum(),
         }
     };
-    crate::cell_boot::hydrate_total(units.len() as u64, units.iter().map(unit_bytes).sum());
+    let progress = fetch == Fetch::Hydrate;
+    if progress {
+        crate::cell_boot::hydrate_total(units.len() as u64, units.iter().map(unit_bytes).sum());
+    }
     let budget = ByteBudget::new(TRANSFER_MEMORY);
     let results = run_parallel(&units, HYDRATE_PARALLELISM, |unit| {
         let written = write_unit(store, profile, unit, &budget);
-        if written.is_ok() {
+        if progress && written.is_ok() {
             crate::cell_boot::hydrate_unit_done(unit_bytes(unit));
         }
         written
@@ -249,7 +324,38 @@ fn write_unit(
             let identity = write_file(&path, &[], entry.mtime_ns)?;
             Ok((0, vec![(entry.path.clone(), 0, identity, entry.b3.clone())]))
         }
-        Unit::Pack { record, members } => {
+        Unit::Pack {
+            members,
+            ranged: true,
+            ..
+        } => {
+            let mut written = Vec::with_capacity(members.len());
+            for entry in members {
+                let Location::Pack(slice) = &entry.loc else {
+                    return Err(format!("{}: not a pack member", entry.path));
+                };
+                let _held = budget.acquire(slice.size.saturating_add(entry.size));
+                let key = pack_key(&slice.pack);
+                let stored = store
+                    .get(
+                        &key,
+                        Some(ByteRange {
+                            offset: slice.offset,
+                            len: slice.size,
+                        }),
+                        slice.size,
+                    )?
+                    .ok_or_else(|| format!("object {key} named by the manifest is missing"))?;
+                let raw = read_stored_member(&stored, slice, &entry.path, entry.size, &entry.b3)?;
+                let path = target(profile, &entry.path)?;
+                let identity = write_file(&path, &[&*raw], entry.mtime_ns)?;
+                written.push((entry.path.clone(), entry.size, identity, entry.b3.clone()));
+            }
+            Ok((members.len(), written))
+        }
+        Unit::Pack {
+            record, members, ..
+        } => {
             let _held = budget.acquire(record.size.saturating_mul(2));
             let bytes = fetch_verified(store, &pack_key(&record.b3), &record.b3, record.size)?;
             let mut written = Vec::with_capacity(members.len());

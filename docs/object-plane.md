@@ -32,14 +32,14 @@ A typical small change costs two PUTs: one pack and the manifest.
 
 ## Classes
 
-| Class | Paths (under the profile) | First ship |
+| Class | Paths (under the profile) | Hydrate |
 |---|---|---|
 | hot | everything not below, including `restore-points/index.json`, each restore point's `manifest.json`, each custody folder's `claim.json` | hydrated before the cell serves |
-| cold | `graphs/*/documents/*/history/snapshots/**`; `graphs/*/restore-points/*/**`; `graphs/*/.migration/*/**` | hydrated too |
+| cold | `graphs/*/documents/*/history/snapshots/**`; `graphs/*/restore-points/*/**`; `graphs/*/.migration/*/**` | left remote; fetched on first read through the cold seam (below). `GARDEN_OBJECT_COLD_HYDRATE=whole` hydrates them too |
 | not uploaded | process-local files and local secrets ([durable-plane.md](durable-plane.md), "What every file is") | never uploaded; never written by a hydrate, even from an older manifest that names them |
 
-An unknown path is hot. Cold files are recorded as cold in the manifest and packed apart from hot ones, so the cold seam
-can leave them remote without a format change (below).
+An unknown path is hot. Cold files are recorded as cold in the manifest and packed apart from hot ones, so a hydrate
+leaves them remote without a format change (below, "The cold seam").
 
 ## Manifest v1
 
@@ -116,9 +116,10 @@ then opened is clean at the first checkpoint and is carried forward, not backed 
 3. The manifest is fetched and verified. The marker is removed, so a hydrate that dies part way is never trusted.
 4. Work units (one pack, or one chunked file) are fetched 32 at once, in the order of their most urgent file: profile
    root files, `jobs/`, `worklog/` and each `graph.json`; `ydocs/workspace/`; `ledger/`; document records and
-   `ydocs/documents/`; RocksDB stores; `indexes/`; the rest; cold files last. The engine starts only after the last byte is
-   written and verified (readiness is all or nothing in the first ship), so the order matters for a staged-readiness
-   gardend, not this one.
+   `ydocs/documents/`; RocksDB stores; `indexes/`; the rest. Cold files are not fetched: each is recorded as absent in
+   the residency map and its directory is made (so a presence check answers as before); with
+   `GARDEN_OBJECT_COLD_HYDRATE=whole` they are written too, last. The engine starts only after the last hydrated byte is
+   written and verified (readiness is all or nothing), so the order matters for a staged-readiness gardend, not this one.
 5. Every object is verified against the manifest (size and hash of the stored bytes; size and hash of each file once
    decoded). A mismatch or a missing object fails the hydrate and names the object. Each file is written to a temp name,
    given the capture's modification time, synced, and renamed into place.
@@ -199,6 +200,7 @@ in one place: [durable-plane.md](durable-plane.md), "Environment". The object pl
 | `GARDEN_PLANE_EPOCH` | the epoch this cell writes for; required with an HTTP pointer; a file pointer defaults to the boot time in ms |
 | `GARDEN_PLANE_HOLDER` | this cell's holder within the epoch; required with an HTTP pointer; default `pid-{pid}` |
 | `GARDEN_OBJECT_STATE_DIR` | the plane's local state (profile-origin marker, skeleton); default `.{profile}.object-plane` beside the profile |
+| `GARDEN_OBJECT_COLD_HYDRATE` | `lazy` (default): a hydrate leaves cold files remote, fetched on first read; `whole`: it writes them too. Anything else refuses boot |
 
 A missing or malformed variable refuses boot with exit code 2 and names it.
 
@@ -299,14 +301,40 @@ answer as a plane that keeps no journal, and a write is durable once a committed
    file leaves the manifest only through `cold_delete` or by being deleted while resident.
 7. The store lifecycle gate is never held across hashing, uploads or the commit.
 
-## What remains for the cold seam
+## The cold seam
 
-The format, the classes, per-class packs, carrying absent files forward, `fetch_cold`, `cold_delete` and `materialize`
-are in place; the first ship evicts nothing. Still to do: eviction (which cold files leave the disk, and when); routing
-the eight history, time-travel and preservation call sites through `fetch_cold` (storage design section 5 row 11);
-hydrating hot files only (skip cold units in `write_tree`, mark them absent); range GETs of single pack members for
-fetch-on-miss; and, if manifests of the largest graphs grow too big, moving cold entries into per-prefix shards under
-`s/` (a format 2).
+A hydrate leaves the checkpoint's cold files remote (storage design section 4.4 rule 6) and registers its profile with
+`durable_plane::cold`, the one way engine code reaches a cold file. On every other plane each of its functions returns
+after one atomic load.
+
+| What the engine does | How it goes through the seam | Storage design section 2.2 |
+|---|---|---|
+| reads a history payload (history read, diff statistics, tail validation, restore metadata, source sync, forward restore) | `read_document_snapshot_payload` calls `cold::ensure_resident` first: one GET, verified | rows 3, 4 |
+| deletes a payload, a restore point, a graph | `hooks::journal` of every `FileRemove`/`TreeRemove` records the delete of the absent files at or under the path (the storage helpers, the hard delete's move to the trash, journal replay); removing an absent file or a remote-only directory succeeds and is journaled | row 5 |
+| reads a restore point's document bytes or workspace bundle | `time_travel_store::read_document_bytes`, `read_workspace_bundle` fetch first (absent, they used to read as empty) | row 6 |
+| dedupes a restore point against the newest one | `reusable_entry` answers presence and byte equality from the checkpoint (size and BLAKE3), with no fetch; the "link" writes the same bytes, which the next checkpoint finds by hash | row 6 |
+| checks that an import target holds no history | `directory_has_visible_entries` is true when absent files lie under the directory | row 7 |
+| duplicates a graph, backs one up while it runs | `cold::materialize(graph_dir)` before the walk | row 8 (and the backup, added) |
+| reports a graph's storage use | adds the absent bytes | (added) |
+| replays a journaled write in place | fetches the file first, never writes a fragment | (added) |
+
+A fetch of one file is a range GET of its pack member, verified by the file's own hash (a whole pack when the wanted
+members are half of it or more). A file the engine wrote locally since the hydrate is never overwritten by a fetch. A
+fetch that fails returns an error naming `cold file could not be fetched`; the history paths that repair a missing or
+corrupt payload away propagate it instead, so a network error never deletes history.
+
+A checkpoint carries forward the absent entries as they were when it began (`Attempt::cold`), minus those deleted
+before; one the capture holds after all (fetched, or written again) is resident from the commit on. On a same-disk
+restart (the checkpoint-only plane's `KeepDescendant`), every cold file of the checkpoint that is not on disk is absent
+if its directory is; a tombstone the earlier process held only in memory is lost, so a cold file it deleted after its
+last commit is carried once more as an orphan nothing names.
+
+Tests can arm a tripwire on a plane (`arm_cold_tripwire_for_test`): `storage::read_json` and
+`storage_file_ops::read_bytes` then panic on a direct read of an absent cold file (`durable_plane::cold_tests`).
+
+Still to do: eviction of resident cold files (which leave the disk, and when; nothing is evicted now, so the disk holds
+what was read since boot); and, if manifests of the largest graphs grow too big, moving cold entries into per-prefix
+shards under `s/` (a format 2).
 
 ## In gardend
 

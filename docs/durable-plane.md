@@ -134,6 +134,7 @@ and names it.
 | `GARDEN_PLANE_HOLDER` | this cell's holder within the epoch. Required with a remote authority; default `pid-{pid}` |
 | `GARDEN_CELL_GRAPH_ID`, `GARDEN_CELL_OWNER`, `GARDEN_CELL_GRAPH_GENERATION` | the graph every manifest binds (owner default empty, generation default 0) |
 | `GARDEN_OBJECT_STATE_DIR` | the object plane's local state (profile-origin marker, skeleton); default `.{profile name}.object-plane` beside the profile |
+| `GARDEN_OBJECT_COLD_HYDRATE` | `lazy` (default): hydrate leaves history payloads, restore-point bundles and `.migration` keepsakes remote and the cold seam fetches each on first read ([object-plane.md](object-plane.md), "The cold seam"); `whole`: hydrate writes them too |
 | `GARDEN_IDLE_TTL_SECONDS` | the idle period (unset: the cell never idles out); also how long a socket may carry no edit |
 | `GARDEN_CHECKPOINT_JOURNAL_BYTES`, `GARDEN_CHECKPOINT_MAX_AGE_SECONDS`, `GARDEN_CHECKPOINT_RETRY_SECONDS` | the periodic checkpoint's triggers (16 MiB, 600 s) and first retry delay (5 s) |
 | `GARDEN_STOP_DRAIN_SECONDS`, `GARDEN_STOP_SEAL_SECONDS`, `GARDEN_STOP_CHECKPOINT_SECONDS` | the stop sequence's bounds (60, 30, 480 s); the drain falls back to `GARDEN_QUIESCE_TIMEOUT_SECONDS` |

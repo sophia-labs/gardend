@@ -114,6 +114,7 @@
 
 pub(crate) mod cell;
 pub(crate) mod classes;
+pub(crate) mod cold;
 #[cfg(test)]
 mod engine_tests;
 pub(crate) mod hooks;
@@ -424,15 +425,19 @@ pub(crate) trait DurablePlane: Send + Sync {
     ) -> Result<Option<JournalSeq>, String>;
 
     /// Make a cold file resident before it is read (design section 2.2).
-    #[cfg_attr(not(test), allow(dead_code))] // called by the cold seam (row 11)
+    /// Engine code reaches it through `cold::ensure_resident`.
+    #[cfg_attr(not(test), allow(dead_code))] // the seam calls the object plane's directly
     fn fetch_cold(&self, path: &Path) -> Result<ColdFetch, String>;
 
-    /// Record that a cold file was deleted (design section 2.2 row 5).
-    #[cfg_attr(not(test), allow(dead_code))] // called by the cold seam (row 11)
+    /// Record that a cold file, or every cold file under a directory, was
+    /// deleted (design section 2.2 row 5). Engine code reaches it through
+    /// `cold::removed`.
+    #[cfg_attr(not(test), allow(dead_code))] // the seam calls the object plane's directly
     fn cold_delete(&self, path: &Path) -> Result<(), String>;
 
     /// Make every cold file under `prefix` resident (design section 2.2 row 8).
-    #[cfg_attr(not(test), allow(dead_code))] // called by the cold seam (row 11)
+    /// Engine code reaches it through `cold::materialize`.
+    #[cfg_attr(not(test), allow(dead_code))] // the seam calls the object plane's directly
     fn materialize(&self, prefix: &Path) -> Result<(), String>;
 }
 

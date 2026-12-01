@@ -769,6 +769,9 @@ fn hydrate_checkpoint(
         holder: "import-verify".into(),
         state_dir: Some(state_dir.to_path_buf()),
         layout: Layout::default(),
+        // Verification compares the hydrated profile file for file: every
+        // cold file too.
+        cold_hydrate: super::ColdHydrate::Whole,
     };
     let plane = ObjectPlane::from_config(config)?;
     let outcome = DurablePlane::hydrate(&plane, profile)?;

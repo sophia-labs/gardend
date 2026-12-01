@@ -127,6 +127,29 @@ pub(crate) fn read_member<'p>(
         .checked_add(len)
         .and_then(|end| pack.get(start..end))
         .ok_or_else(|| format!("{path}: its slice lies outside pack {}", slice.pack))?;
+    read_stored_member(stored, slice, path, size, b3)
+}
+
+/// Decode one member's stored bytes (a range GET of exactly its slice, or the
+/// slice cut out of a whole pack) and verify them against the file it is:
+/// its decoded bytes must have the file's size and hash. A range GET is
+/// verified by the member's own hash, so the cold seam fetches one member
+/// without the rest of its pack.
+pub(crate) fn read_stored_member<'p>(
+    stored: &'p [u8],
+    slice: &PackSlice,
+    path: &str,
+    size: u64,
+    b3: &str,
+) -> Result<std::borrow::Cow<'p, [u8]>, String> {
+    if stored.len() as u64 != slice.size {
+        return Err(format!(
+            "{path}: {} stored bytes from pack {}, expected {}",
+            stored.len(),
+            slice.pack,
+            slice.size
+        ));
+    }
     let raw = decode_object(stored, slice.encoding, size)
         .map_err(|error| format!("{path} in pack {}: {error}", slice.pack))?;
     if raw.len() as u64 != size || hash_hex(&raw) != b3 {

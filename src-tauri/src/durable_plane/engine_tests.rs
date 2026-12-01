@@ -46,12 +46,12 @@ use crate::journal::sink::JournalSink;
 use crate::journal::tests::FaultySink;
 use crate::journal::JournalConfig;
 
-const GRAPH: &str = "hooks-e2e";
+pub(super) const GRAPH: &str = "hooks-e2e";
 
 // ------------------------------------------------------------------ helpers
 
 /// The process-wide profile variable, then the durability serial (in that order everywhere here).
-fn serial() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+pub(super) fn serial() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
     let env = crate::tauri_runtime::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -61,11 +61,11 @@ fn serial() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
     (env, durability)
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     crate::app_runtime::async_runtime::block_on(future)
 }
 
-fn journal_config(lag_bound: Duration) -> JournalConfig {
+pub(super) fn journal_config(lag_bound: Duration) -> JournalConfig {
     JournalConfig {
         waiter_delay: Duration::from_millis(1),
         frame_delay: Duration::from_millis(20),
@@ -76,7 +76,7 @@ fn journal_config(lag_bound: Duration) -> JournalConfig {
     }
 }
 
-fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         if condition() {
@@ -91,20 +91,20 @@ fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
 
 /// The durable side of one graph: objects, pointer and journal, which outlive every process.
 /// The journal sink is opened once and shared, as the graph's Durable Object is.
-struct Cloud {
-    root: PathBuf,
-    sink: Arc<FileSink>,
+pub(super) struct Cloud {
+    pub(super) root: PathBuf,
+    pub(super) sink: Arc<FileSink>,
 }
 
 impl Cloud {
-    fn new(name: &str) -> Cloud {
+    pub(super) fn new(name: &str) -> Cloud {
         let root =
             std::env::temp_dir().join(format!("garden-hooks-{name}-{}", uuid::Uuid::new_v4()));
         let sink = Arc::new(FileSink::open(&root.join("journal")).expect("open the sink"));
         Cloud { root, sink }
     }
 
-    fn config(&self, epoch: u64) -> JoinedConfig {
+    pub(super) fn config(&self, epoch: u64) -> JoinedConfig {
         JoinedConfig {
             object: ObjectPlaneConfig {
                 store: Endpoint::Local(self.root.join("objects")),
@@ -120,13 +120,14 @@ impl Cloud {
                 holder: format!("holder-{epoch}"),
                 state_dir: None,
                 layout: Layout::default(),
+                cold_hydrate: Default::default(),
             },
             sink: Endpoint::Local(self.root.join("journal")),
             sink_token: None,
         }
     }
 
-    fn disk(&self, name: &str) -> PathBuf {
+    pub(super) fn disk(&self, name: &str) -> PathBuf {
         self.root.join(format!("disk-{name}")).join("profile")
     }
 
@@ -168,18 +169,18 @@ impl Drop for Cloud {
 }
 
 /// One process on one disk: its plane (hooks activated for its profile) and its app.
-struct Cell {
-    plane: JoinedPlane,
-    hop: Arc<FaultySink>,
-    app: AppHandle,
-    profile: PathBuf,
+pub(super) struct Cell {
+    pub(super) plane: JoinedPlane,
+    pub(super) hop: Arc<FaultySink>,
+    pub(super) app: AppHandle,
+    pub(super) profile: PathBuf,
 }
 
 impl Cell {
     /// The graph's authority admits `epoch`, the plane opens over the shared sink (behind a
     /// pass-through hop), hydrates and replays `disk`, and the app starts on it, its rooms
     /// registered with the plane, as gardend boots.
-    fn boot(cloud: &Cloud, epoch: u64, disk: &str, journal: JournalConfig) -> Cell {
+    pub(super) fn boot(cloud: &Cloud, epoch: u64, disk: &str, journal: JournalConfig) -> Cell {
         cloud
             .sink
             .claim_epoch(epoch)
@@ -207,7 +208,7 @@ impl Cell {
         }
     }
 
-    fn create_graph(&self) {
+    pub(super) fn create_graph(&self) {
         crate::graph_service::create_graph_service(
             &self.app,
             crate::graph_service::CreateGraphInput {
@@ -220,7 +221,7 @@ impl Cell {
         .expect("create the graph");
     }
 
-    fn create_document(&self, document_id: &str) {
+    pub(super) fn create_document(&self, document_id: &str) {
         block_on(
             crate::mcp_workspace_crdt_service::mcp_local_create_document(
                 self.app.clone(),
@@ -231,7 +232,7 @@ impl Cell {
     }
 
     /// `write_document` through the real MCP handler.
-    fn write(&self, document_id: &str, markdown: &str) -> Result<Value, String> {
+    pub(super) fn write(&self, document_id: &str, markdown: &str) -> Result<Value, String> {
         block_on(crate::document_mutation_service::mcp_local_write_document(
             self.app.clone(),
             &json!({"graph_id": GRAPH, "document_id": document_id,
@@ -239,7 +240,7 @@ impl Cell {
         ))
     }
 
-    fn read(&self, document_id: &str) -> String {
+    pub(super) fn read(&self, document_id: &str) -> String {
         crate::document_mcp_service::mcp_local_read_document(
             self.app.clone(),
             &json!({"graph_id": GRAPH, "document_id": document_id,
@@ -251,7 +252,7 @@ impl Cell {
             .to_string()
     }
 
-    fn graph_dir(&self) -> PathBuf {
+    pub(super) fn graph_dir(&self) -> PathBuf {
         self.profile.join("graphs").join(GRAPH)
     }
 
@@ -266,7 +267,7 @@ impl Cell {
     }
 
     /// What a reply waits for: every record issued so far off the machine.
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         assert_eq!(
             block_on(hooks::reply_wait(&self.profile)),
             Some(Ok(())),
@@ -274,7 +275,7 @@ impl Cell {
         );
     }
 
-    fn checkpoint(
+    pub(super) fn checkpoint(
         &self,
     ) -> Result<(crate::cell_durability::FlushOutcome, FlushAttemptOutcome), String> {
         crate::cell_durability::checkpoint_forced_through(
@@ -285,7 +286,7 @@ impl Cell {
     }
 
     /// See the module documentation, "The kill".
-    fn kill(self) {
+    pub(super) fn kill(self) {
         self.plane.journal_handle().shutdown();
         if let Some(registry) = self.app.try_state::<RoomRegistry>() {
             for key in registry.room_keys_for_test() {

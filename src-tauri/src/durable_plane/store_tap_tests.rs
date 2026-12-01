@@ -94,6 +94,7 @@ impl Cloud {
                 holder: format!("holder-{epoch}"),
                 state_dir: None,
                 layout: Layout::default(),
+                cold_hydrate: Default::default(),
             },
             sink: Endpoint::Local(self.0.join("journal")),
             sink_token: None,
