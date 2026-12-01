@@ -151,7 +151,11 @@ fn sidecar_text(path: &Path) -> Option<String> {
 /// (path, bytes). Y.Doc sidecars are left out and compared by what they say
 /// ([`sidecar_text`]): a sidecar rebuilt from deltas is the same document, not
 /// necessarily the same bytes. RocksDB stores are compared by opening them.
+/// Cold files a lazy hydrate left remote are part of the state: they are
+/// fetched first (`cold::materialize`), so the comparison is of what the
+/// graph holds, wherever its bytes are.
 fn files(profile: &Path) -> BTreeMap<String, Vec<u8>> {
+    crate::durable_plane::cold::materialize(profile).expect("fetch the cold files");
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

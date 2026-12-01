@@ -444,6 +444,9 @@ fn transport_http_store_and_pointer_speak_the_documented_protocol() {
         reader.hydrate(&hydrated).unwrap().mode,
         HydrateMode::Restored
     );
+    reader
+        .materialize(&hydrated)
+        .expect("fetch the cold files over HTTP");
     assert_eq!(tree(&hydrated), tree(&profile));
 
     // The pointer protocol's answers.
@@ -799,9 +802,9 @@ fn chunking_packs_and_chunks_at_their_size_boundaries() {
     assert_eq!(manifest.pack(&cold_pack).unwrap().class, FileClass::Cold);
 
     let hydrated = root.join("hydrated");
-    plane_with(&root, 2, layout)
-        .hydrate(&hydrated)
-        .expect("hydrate");
+    let reader = plane_with(&root, 2, layout);
+    reader.hydrate(&hydrated).expect("hydrate");
+    reader.materialize(&hydrated).expect("fetch the cold files");
     assert_eq!(tree(&hydrated), tree(&profile));
 }
 
@@ -893,6 +896,7 @@ fn capture_then_hydrate_reproduces_the_profile_byte_for_byte() {
     let outcome = reader.hydrate(&hydrated).expect("hydrate");
     assert_eq!(outcome.mode, HydrateMode::Restored);
     assert_eq!(outcome.snapshot_id, Some(checkpoint_id(&record)));
+    reader.materialize(&hydrated).expect("fetch the cold files");
     assert_eq!(
         files_outside_stores(&hydrated),
         files_outside_stores(&profile)
@@ -969,7 +973,9 @@ fn capture_a_second_checkpoint_uploads_only_what_changed() {
     assert!(outcome.bytes_copied < inserted.len() as u64 / 2);
 
     let hydrated = root.join("hydrated");
-    self::plane(&root, 4).hydrate(&hydrated).expect("hydrate");
+    let reader = self::plane(&root, 4);
+    reader.hydrate(&hydrated).expect("hydrate");
+    reader.materialize(&hydrated).expect("fetch the cold files");
     assert_eq!(tree(&hydrated), tree(&profile));
 }
 
@@ -1192,6 +1198,7 @@ fn kill_before_the_commit_leaves_the_previous_checkpoint_whole() {
             woken.hydrate(&hydrated).unwrap().mode,
             HydrateMode::Restored
         );
+        woken.materialize(&hydrated).expect("fetch the cold files");
         assert_eq!(tree(&hydrated), committed, "{point:?}: checkpoint 1, whole");
         write(
             &hydrated.join("graphs/g1/documents/doc-3/document.json"),
@@ -1232,6 +1239,7 @@ fn kill_after_the_commit_wakes_into_the_new_checkpoint() {
         woken.hydrate(&hydrated).unwrap().mode,
         HydrateMode::Restored
     );
+    woken.materialize(&hydrated).expect("fetch the cold files");
     assert_eq!(tree(&hydrated), expected);
 
     let adopted = checkpoint(&first, &profile).expect_err("its own commit is found current");
@@ -1273,6 +1281,7 @@ fn kill_a_commit_raced_by_a_newer_epoch_is_fenced_and_changes_nothing() {
         newer.hydrate(&hydrated).unwrap().mode,
         HydrateMode::Restored
     );
+    newer.materialize(&hydrated).expect("fetch the cold files");
     assert_eq!(tree(&hydrated), committed);
     write(
         &hydrated.join("graphs/g1/documents/doc-3/document.json"),
@@ -1297,7 +1306,14 @@ fn verify_a_corrupt_or_missing_object_fails_hydration_loudly() {
     let manifest = committed_manifest(&root);
     let store = dir_store(&root);
 
-    let pack = pack_key(&manifest.packs[0].b3);
+    let pack = pack_key(
+        &manifest
+            .packs
+            .iter()
+            .find(|pack| pack.class == FileClass::Hot)
+            .expect("a hot pack")
+            .b3,
+    );
     let pack_path = store.path(&pack).unwrap();
     let original = fs::read(&pack_path).unwrap();
     let mut damaged = original.clone();
@@ -1334,8 +1350,33 @@ fn verify_a_corrupt_or_missing_object_fails_hydration_loudly() {
     fs::write(&chunk_path, &chunk_bytes).unwrap();
 
     // With the objects whole again, the half-written profile is moved aside.
-    let outcome = plane(&root, 4).hydrate(&first).expect("hydrate");
+    let reader = plane(&root, 4);
+    let outcome = reader.hydrate(&first).expect("hydrate");
     assert_eq!(outcome.mode, HydrateMode::Restored);
+
+    // A corrupt cold pack does not stop a lazy hydrate; its fetch fails loudly, writing nothing.
+    let cold_b3 = manifest
+        .packs
+        .iter()
+        .find(|pack| pack.class == FileClass::Cold)
+        .expect("a cold pack")
+        .b3
+        .clone();
+    let cold_pack = pack_key(&cold_b3);
+    let cold_path = store.path(&cold_pack).unwrap();
+    let cold_original = fs::read(&cold_path).unwrap();
+    let mut cold_damaged = cold_original.clone();
+    let last = cold_damaged.len() - 1;
+    cold_damaged[last] ^= 0xff;
+    fs::write(&cold_path, &cold_damaged).unwrap();
+    let error = reader.materialize(&first).unwrap_err();
+    assert!(
+        error.contains(&cold_b3),
+        "the error names the pack: {error}"
+    );
+    assert_eq!(reader.absent_cold_files(), SEEDED_COLD.len());
+    fs::write(&cold_path, &cold_original).unwrap();
+    reader.materialize(&first).expect("fetch the cold files");
     assert_eq!(tree(&first), tree(&profile));
     assert!(fs::read_dir(&*root).unwrap().flatten().any(|entry| entry
         .file_name()
@@ -1404,9 +1445,13 @@ fn gc_keeps_everything_the_last_manifests_reference() {
     assert!(!report.deleted.is_empty());
 
     let hydrated = root.join("hydrated");
-    self::plane(&root, 2)
+    let reader = self::plane(&root, 2);
+    reader
         .hydrate(&hydrated)
         .expect("the newest still hydrates");
+    reader
+        .materialize(&hydrated)
+        .expect("its cold files are still there");
     assert_eq!(tree(&hydrated), newest);
     assert!(gc::collect_garbage(&store, &[], Duration::ZERO, now_ms()).is_err());
 }
@@ -1468,9 +1513,13 @@ fn gc_repack_rewrites_sparse_packs_and_collection_frees_them() {
     assert!(plan_repack(&repacked, &RepackPolicy::default()).is_empty());
 
     let hydrated = root.join("hydrated");
-    self::plane(&root, 2)
+    let reader = self::plane(&root, 2);
+    reader
         .hydrate(&hydrated)
         .expect("hydrate the repacked checkpoint");
+    reader
+        .materialize(&hydrated)
+        .expect("fetch the repacked cold files");
     assert_eq!(tree(&hydrated), tree(&profile));
     let roots = gc::retained_manifests(&store, &pointer, &graph(), 1).unwrap();
     let report = gc::collect_garbage(&store, &roots, Duration::ZERO, now_ms() + 1).unwrap();
@@ -1931,6 +1980,10 @@ fn trait_a_full_cycle_through_the_durable_plane_trait_object() {
     let outcome = woken.hydrate_and_replay(&hydrated).expect("wake");
     assert_eq!(outcome.mode, HydrateMode::Restored);
     assert!(outcome.hydrated_bytes.unwrap_or(0) > 0);
+    woken
+        .plane()
+        .materialize(&hydrated)
+        .expect("fetch the cold files");
     assert_eq!(
         files_outside_stores(&hydrated),
         files_outside_stores(&profile)

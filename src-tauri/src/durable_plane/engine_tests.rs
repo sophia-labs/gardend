@@ -1405,6 +1405,8 @@ fn lean_replay_rebuilds_derived_state_equal_to_no_kill() {
     one.kill();
 
     let two = Cell::boot(&cloud, 2, "two", journal_config(Duration::from_secs(30)));
+    // A lazy hydrate leaves the cold files remote: fetch them, to compare file for file.
+    super::cold::materialize(&two.profile).expect("fetch the cold files");
     let replayed = profile_files(&two.profile);
     let graph_prefix = format!("graphs/{GRAPH}/");
     let mut compared = 0;
