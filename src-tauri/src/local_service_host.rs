@@ -2515,15 +2515,28 @@ fn node_version(program: &Path, path_var: Option<&std::ffi::OsStr>) -> Result<No
 /// a bare name is looked up on `path_var`.
 fn find_program(command: &Path, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     if command.components().count() > 1 {
-        return is_executable_file(command).then(|| command.to_path_buf());
+        return program_candidates(command)
+            .into_iter()
+            .find(|candidate| is_executable_file(candidate));
     }
     let dirs: Vec<PathBuf> = path_var
         .map(|path| std::env::split_paths(path).collect())
         .unwrap_or_default();
     dirs.iter()
         .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| dir.join(command))
+        .flat_map(|dir| program_candidates(&dir.join(command)))
         .find(|candidate| is_executable_file(candidate))
+}
+
+/// The files a command names: on Windows, `<command>.exe` first when it has no
+/// extension (what `Command::new` runs there: `node` is `node.exe`), then the
+/// command itself.
+fn program_candidates(path: &Path) -> Vec<PathBuf> {
+    if cfg!(windows) && path.extension().is_none() {
+        vec![path.with_extension("exe"), path.to_path_buf()]
+    } else {
+        vec![path.to_path_buf()]
+    }
 }
 
 /// The manifest's command, and each `requires.commands` entry, must be there

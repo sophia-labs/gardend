@@ -115,10 +115,13 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
 
-fn title(place: Place) -> &'static str {
+/// The local place's name: this Mac, or this computer elsewhere.
+const THIS_COMPUTER: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This Computer" };
+
+fn title(place: Place) -> String {
     match place {
-        Place::Hosted => "Sophia",
-        Place::Local => "Sophia · This Mac",
+        Place::Hosted => "Sophia".to_string(),
+        Place::Local => format!("Sophia · {THIS_COMPUTER}"),
     }
 }
 
@@ -138,7 +141,7 @@ fn go_to(app: &AppHandle, place: Place) {
         }
     }
     if let Some(window) = main_window(app) {
-        let _ = window.set_title(title(place));
+        let _ = window.set_title(&title(place));
         let _ = window.navigate(home(app, place));
     }
     if place == Place::Local {
@@ -155,10 +158,16 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Place",
         true,
         &[
-            &CheckMenuItem::with_id(app, "place-local", "This Mac", true, place == Place::Local, None::<&str>)?,
+            &CheckMenuItem::with_id(app, "place-local", THIS_COMPUTER, true, place == Place::Local, None::<&str>)?,
             &CheckMenuItem::with_id(app, "place-hosted", format!("Hosted ({host})"), true, place == Place::Hosted, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "local-folder", "Show Local Data in Finder", true, None::<&str>)?,
+            &MenuItem::with_id(
+                app,
+                "local-folder",
+                if cfg!(target_os = "macos") { "Show Local Data in Finder" } else { "Show Local Data" },
+                true,
+                None::<&str>,
+            )?,
             &MenuItem::with_id(app, "local-log", "Show Log", true, None::<&str>)?,
         ],
     )?;

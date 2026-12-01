@@ -401,6 +401,21 @@ pub(crate) fn sync_parent_dir_with(
     parent: &Path,
     durability: Durability,
 ) -> Result<(), PersistenceError> {
+    // Windows cannot open a directory as a file (os error 5), and NTFS journals the names in a directory itself: a
+    // rename there is durable without a directory flush. The directory must still exist.
+    if cfg!(windows) {
+        return match fs::metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(PersistenceError::io(
+                std::io::Error::new(std::io::ErrorKind::NotADirectory, "not a directory"),
+                format!("sync parent {}", display_path(parent)),
+            )),
+            Err(error) => Err(PersistenceError::io(
+                error,
+                format!("sync parent {}", display_path(parent)),
+            )),
+        };
+    }
     fs::OpenOptions::new()
         .read(true)
         .open(parent)

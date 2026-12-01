@@ -4,8 +4,9 @@ Self-hosted Sophia in a native window, with everything it runs inside it: the `g
 (the Vehicle) and Sophia Compute (Choreograph), and the Node.js those two run on. Open it and it is Sophia on this Mac,
 as `gardend serve` gives it, on http://127.0.0.1:7674 (a link opened in a browser works too while the app runs).
 
-- **This Mac** (the default): the app starts `gardend serve` and opens its link. Data lives in gardend's own default
-  folder, `~/Library/Application Support/Sophia`, unless the one line of
+- **This Mac** (the default): the app starts `gardend serve` and opens its link. Data lives in the folder gardend's home rule
+  picks (`~/sophia` on a fresh Mac; one gardend already uses, such as `~/Library/Application Support/Sophia`, is
+  kept), unless the one line of
   `~/Library/Application Support/com.sophia-labs.sophia/profile` names another (`~/sophia`, say; an unpacked "Download
   my gardens" folder is a profile). Quitting the app stops gardend after its final flush. If a gardend already serves
   that folder (a `gardend service`, say), the app opens that one and leaves it running.
@@ -36,6 +37,13 @@ to sync.
 **The icon** is the Sophia Labs logo (Shrubbery's `apps/organism/public/sophialabslogo.png`) on Apple's icon grid:
 `swift shell/make-icon.swift <logo.png> icon-1024.png`, then `cargo tauri icon icon-1024.png -o <tmp>` and copy
 `32x32.png 128x128.png 128x128@2x.png icon.icns icon.ico icon.png` into `shell/src-tauri/icons/`.
+
+**Downloads for others** (macOS arm64 and x86_64, Linux, Windows) are built on GitHub's runners by
+`.github/workflows/app-release.yml`: each platform builds gardend, `shell/stage-app.sh` lays out the parts (the UI,
+both services with that platform's libSQL, the official Node.js and pdfium, pinned by sha256) and Tauri bundles them.
+Run it from the Actions tab or `gh workflow run app-release.yml -f version=X.Y.Z [-f release_tag=app-vX.Y.Z]`, or push
+a tag `app-vX.Y.Z`. A release made there is an unsigned pre-release and never gardend's latest (that stays the
+engine's, which `sophia up` reads).
 
 **Mac users:** the app is not notarized. The first time, right-click Sophia.app → Open → Open (or run
 `xattr -dr com.apple.quarantine ~/Applications/Sophia.app`).
