@@ -64,6 +64,7 @@ mod document_legacy_history;
 mod document_mcp_blocks;
 mod document_mcp_service;
 mod document_mcp_write_payloads;
+mod duration_text;
 #[cfg(test)]
 mod integrity_mcp_tests;
 mod loopback_commit_routes;
@@ -245,6 +246,8 @@ mod loopback_self_host_routes;
 mod loopback_semantic_routes;
 mod loopback_server;
 mod loopback_service_routes;
+// Service settings on the control plane share `gardend service`'s own code, which is gardend's alone.
+#[cfg(not(feature = "desktop"))]
 mod loopback_service_settings;
 mod loopback_session_door;
 mod loopback_state;
