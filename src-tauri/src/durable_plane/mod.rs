@@ -116,6 +116,8 @@ pub(crate) mod cell;
 pub(crate) mod classes;
 pub(crate) mod cold;
 #[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
 mod engine_tests;
 pub(crate) mod hooks;
 pub(crate) mod joined;
