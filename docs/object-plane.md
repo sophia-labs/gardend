@@ -34,12 +34,18 @@ A typical small change costs two PUTs: one pack and the manifest.
 
 | Class | Paths (under the profile) | Hydrate |
 |---|---|---|
-| hot | everything not below, including `restore-points/index.json`, each restore point's `manifest.json`, each custody folder's `claim.json` | hydrated before the cell serves |
-| cold | `graphs/*/documents/*/history/snapshots/**`; `graphs/*/restore-points/*/**`; `graphs/*/.migration/*/**` | left remote; fetched on first read through the cold seam (below). `GARDEN_OBJECT_COLD_HYDRATE=whole` hydrates them too |
+| hot | everything not below, including `restore-points/index.json`, each restore point's `manifest.json`, and every JSON file at a custody folder's root (`claim.json`, `unavailable-bodies.json`, `materialization-complete.json`, `document-history.json`, ...) | hydrated before the cell serves |
+| cold | `graphs/*/documents/*/history/snapshots/**`; `graphs/*/restore-points/*/**`; `graphs/*/.migration/*/**` except the JSON files at the custody folder's root (the archive and `source/**` stay cold) | left remote; fetched on first read through the cold seam (below). `GARDEN_OBJECT_COLD_HYDRATE=whole` hydrates them too |
 | not uploaded | process-local files and local secrets ([durable-plane.md](durable-plane.md), "What every file is") | never uploaded; never written by a hydrate, even from an older manifest that names them |
 
 An unknown path is hot. Cold files are recorded as cold in the manifest and packed apart from hot ones, so a hydrate
-leaves them remote without a format change (below, "The cold seam").
+leaves them remote without a format change (below, "The cold seam"). A hydrate leaves an entry remote only when the
+class the manifest recorded **and** today's rule both say cold: a checkpoint written before a path was reclassified hot
+still hydrates it (a cold pack's member is then read by range), and the next checkpoint records it hot.
+
+Small markers and indexes the engine reads on request paths belong in the hot class, not behind the seam. The 12-01
+incident: `unavailable-bodies.json` was classified cold, `document_body_availability` reads it on every document read and
+SPARQL fence, and every migrated graph with a preservation-v2 claim failed after a lazy hydrate.
 
 ## Manifest v1
 
@@ -316,6 +322,8 @@ after one atomic load.
 | checks that an import target holds no history | `directory_has_visible_entries` is true when absent files lie under the directory | row 7 |
 | duplicates a graph, backs one up while it runs | `cold::materialize(graph_dir)` before the walk | row 8 (and the backup, added) |
 | reports a graph's storage use | adds the absent bytes | (added) |
+| reads legacy history evidence from a custody folder | `document_legacy_history::read` fetches a `source/**` member first; the custody's root JSON files are hot | (added) |
+| checks a document's body availability | `unavailable-bodies.json` is hot; the read also asks the seam | (added, 12-01) |
 | replays a journaled write in place | fetches the file first, never writes a fragment | (added) |
 
 A fetch of one file is a range GET of its pack member, verified by the file's own hash (a whole pack when the wanted
@@ -330,7 +338,10 @@ if its directory is; a tombstone the earlier process held only in memory is lost
 last commit is carried once more as an orphan nothing names.
 
 Tests can arm a tripwire on a plane (`arm_cold_tripwire_for_test`): `storage::read_json` and
-`storage_file_ops::read_bytes` then panic on a direct read of an absent cold file (`durable_plane::cold_tests`).
+`storage_file_ops::read_bytes` then panic on a direct read of an absent cold file (`durable_plane::cold_tests`). A direct
+`std::fs::symlink_metadata`, `metadata` or `Path::exists` cannot be intercepted at run time without wrapping every call
+site, so the static half is a census (`cold_seam_census_every_source_naming_a_cold_location_was_reviewed`): a source
+file that starts naming a cold location fails it until its reads are checked and it is listed with the reason.
 
 Still to do: eviction of resident cold files (which leave the disk, and when; nothing is evicted now, so the disk holds
 what was read since boot); and, if manifests of the largest graphs grow too big, moving cold entries into per-prefix

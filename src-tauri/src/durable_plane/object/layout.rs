@@ -88,7 +88,17 @@ fn immutable(rel: &str) -> bool {
 ///
 /// Cold: `graphs/{g}/documents/{d}/history/snapshots/**`;
 /// `graphs/{g}/restore-points/{rp}/**` except its `manifest.json`;
-/// `graphs/{g}/.migration/{custody}/**` except its `claim.json`.
+/// `graphs/{g}/.migration/{custody}/**` except the JSON files at the custody
+/// folder's root.
+///
+/// Hot inside a custody folder: its root `*.json` files, the small markers and
+/// indexes the engine reads on request paths without the cold seam: `claim.json`
+/// and `unavailable-bodies.json` (`document_body_availability`, on every
+/// document read and every SPARQL fence; the 12-01 cold-tier incident), and
+/// `materialization-complete.json` and `document-history.json`
+/// (`document_legacy_history::catalog`). What stays cold is the bulk: the source
+/// `archive.tar.gz` and the unpacked `source/**` members, which
+/// `document_legacy_history` reads through the seam.
 pub(crate) fn file_class(rel: &str) -> FileClass {
     let parts: Vec<&str> = rel.split('/').collect();
     if parts.len() < 5 || parts[0] != "graphs" {
@@ -99,9 +109,17 @@ pub(crate) fn file_class(rel: &str) -> FileClass {
             FileClass::Cold
         }
         "restore-points" if !(parts.len() == 5 && parts[4] == "manifest.json") => FileClass::Cold,
-        ".migration" if !(parts.len() == 5 && parts[4] == "claim.json") => FileClass::Cold,
+        ".migration" if !(parts.len() == 5 && parts[4].ends_with(".json")) => FileClass::Cold,
         _ => FileClass::Hot,
     }
+}
+
+/// Whether a hydrate leaves this checkpoint entry remote: cold by the class the
+/// manifest recorded **and** by today's [`file_class`]. A checkpoint written
+/// before a path was reclassified hot still records it cold; the current rule
+/// wins, so that file is hydrated (and the next checkpoint records it hot).
+pub(crate) fn left_remote(rel: &str, recorded: FileClass) -> bool {
+    recorded == FileClass::Cold && file_class(rel) == FileClass::Cold
 }
 
 /// Whether zstd is worth trying. SSTs are compressed by RocksDB and are the

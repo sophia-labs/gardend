@@ -42,6 +42,10 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 fn read(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    // The custody folder's `source/**` members (and its archive) are cold: on an object cell the
+    // hydrate may have left this one remote, and the cold seam fetches it, verified, before the
+    // checks below look at the disk. Its root JSON files are hot (`object::layout::file_class`).
+    crate::durable_plane::cold::ensure_resident(&root.join(relative))?;
     let mut ancestor = Some(root);
     while let Some(path) = ancestor {
         let meta = fs::symlink_metadata(path).map_err(|_| "legacy history not found")?;

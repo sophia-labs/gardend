@@ -93,8 +93,8 @@ use crate::cell_durability::{
 use crate::cell_durability_trace::{FailedPhase, FlushTrace, TimingPhase};
 use layout::{is_under, Layout};
 use manifest::{
-    manifest_key, same_content, EngineStamp, FileClass, FileEntry, GraphBinding, Manifest,
-    ParentRef, StoreRecord, MANIFEST_FORMAT,
+    manifest_key, same_content, EngineStamp, FileEntry, GraphBinding, Manifest, ParentRef,
+    StoreRecord, MANIFEST_FORMAT,
 };
 use pointer::{
     now_ms, CheckpointPointer, CommitError, CommitRequest, FilePointer, HttpPointer, PointerRecord,
@@ -921,7 +921,9 @@ fn displace(profile_dir: &Path) -> Result<PathBuf, String> {
 /// still there, is carried again, as an orphan payload nothing names.
 fn residency_on_disk(profile_dir: &Path, manifest: &Manifest) -> Result<Residency, String> {
     let mut residency = Residency::all_resident();
-    for entry in hydrate::hydrated_entries(manifest, |entry| entry.class == FileClass::Cold) {
+    for entry in hydrate::hydrated_entries(manifest, |entry| {
+        layout::left_remote(&entry.path, entry.class)
+    }) {
         let path = hydrate::entry_path(profile_dir, &entry.path)?;
         let directory_kept = path.parent().is_some_and(Path::is_dir);
         if directory_kept && fs::symlink_metadata(&path).is_err() {
@@ -1235,13 +1237,14 @@ impl ObjectPlane {
         // directories are made, so a presence check answers as before.
         let lazy = self.inner.config.cold_hydrate == ColdHydrate::Lazy;
         let report = hydrate::write_tree(self.store(), &base.manifest, profile_dir, |entry| {
-            !(lazy && entry.class == FileClass::Cold)
+            !(lazy && layout::left_remote(&entry.path, entry.class))
         })?;
         let mut residency = Residency::all_resident();
         let mut cold_bytes = 0u64;
         if lazy {
-            let absent =
-                hydrate::hydrated_entries(&base.manifest, |entry| entry.class == FileClass::Cold);
+            let absent = hydrate::hydrated_entries(&base.manifest, |entry| {
+                layout::left_remote(&entry.path, entry.class)
+            });
             hydrate::create_parent_dirs(profile_dir, absent.iter().copied())?;
             for entry in absent {
                 cold_bytes += entry.size;

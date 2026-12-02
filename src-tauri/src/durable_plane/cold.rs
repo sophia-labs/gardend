@@ -15,6 +15,11 @@
 //! | [`any_absent_under`] | `import_archive_ops::directory_has_visible_entries` (preservation v2's and the archive restore's "target is empty" checks) | 7 |
 //! | [`materialize`] | graph duplicate before its walk; a running graph backup before its copy | 8 |
 //! | [`absent_bytes_under`] | a graph's storage usage | (added) |
+//! | [`ensure_resident`] | `document_legacy_history::read` (a custody folder's `source/**`), `document_body_availability::unavailable_documents` (hot since 12-01; the seam is the last guard) | (added) |
+//!
+//! Small markers and indexes the engine reads on request paths are kept hot
+//! instead (`object::layout::file_class`): restore-point `index.json` and
+//! `manifest.json`, and every JSON file at a custody folder's root.
 //!
 //! On every other plane, and for a path under no registered profile, every
 //! function returns after one atomic load: the file is resident, nothing is

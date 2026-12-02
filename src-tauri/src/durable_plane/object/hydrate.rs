@@ -49,15 +49,16 @@ pub(crate) struct WriteReport {
 }
 
 /// Why files are written: a boot hydrate, or the cold seam bringing absent
-/// files back (`ObjectPlane::fetch_cold`, `materialize`).
+/// files back (`ObjectPlane::fetch_cold`, `materialize`). Either way a pack
+/// whose wanted members are under half of it is read member by member, by
+/// range GET (each verified by its own hash), and whole otherwise: a hydrate
+/// wants every member of a hot pack, but only the markers of a cold pack that
+/// a checkpoint recorded before they were reclassified hot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fetch {
-    /// Whole packs (one GET serves every member), with boot progress on
-    /// `/health` (`cell_boot`).
+    /// With boot progress on `/health` (`cell_boot`).
     Hydrate,
-    /// A pack's members by range GET when they are under half of the pack
-    /// (one GET per file, each verified by its own hash), whole packs
-    /// otherwise; no boot progress.
+    /// Without boot progress.
     Cold,
 }
 
@@ -268,7 +269,7 @@ pub(crate) fn write_entries(
                 _ => 0,
             })
             .sum();
-        let ranged = fetch == Fetch::Cold && wanted.saturating_mul(2) < record.size;
+        let ranged = wanted.saturating_mul(2) < record.size;
         units.push(Unit::Pack {
             record,
             members,
