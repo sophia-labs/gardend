@@ -6,6 +6,11 @@
 //! tracker makes admission and the `Running -> Draining` transition one atomic
 //! decision under a single short-held lock.
 //!
+//! The state machine itself is `cell_lifecycle_core::LifecycleCore`, a plain
+//! value over an injected clock (and the subject of the Kani proofs). This file
+//! is its shell: the lock, the clock (`Instant`, read under the lock), and the
+//! wakeups.
+//!
 //! # The idle clock
 //!
 //! The clock (`last_external_activity`) answers one question: when did someone
@@ -15,95 +20,23 @@
 //! Everything the cell does for itself (flush timers, projection passes, the
 //! ledger fold and its retries, imports, durable jobs, backups, housekeeping)
 //! holds a lease that *blocks* a drain while it runs and never moves the clock,
-//! so no loop of internal work can keep a cell awake. The only writers of the
-//! clock are `touch_external` callers inside this file; there is deliberately no
-//! public "touch" method.
+//! so no loop of internal work can keep a cell awake. The only writer of the
+//! clock is the core's `touch_external`, called from its external-activity
+//! methods; there is deliberately no public "touch" method.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CellPhase {
-    Running,
-    Draining,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CellActivitySnapshot {
-    pub phase: CellPhase,
-    pub idle_for: Duration,
-    pub in_flight_requests: usize,
-    pub open_websockets: usize,
-    pub background_jobs: usize,
-    pub background_leases: usize,
-    /// The configured idle time-to-live; `None` when the cell never idles out.
-    pub idle_ttl: Option<Duration>,
-    /// Open sockets whose last document edit is inside the idle window (all
-    /// sockets that have ever edited when no idle time-to-live is set).
-    pub sockets_with_recent_edits: usize,
-}
-
-impl CellActivitySnapshot {
-    /// Whether the cell considers itself idle: running, an idle time-to-live is
-    /// set, nothing in flight or in the background, and no external activity for
-    /// at least the idle period. A socket that has carried no edit for that long
-    /// does not prevent it (the cell closes such sockets itself).
-    pub fn is_idle(&self) -> bool {
-        match self.idle_ttl {
-            Some(ttl) => {
-                self.phase == CellPhase::Running
-                    && self.in_flight_requests == 0
-                    && self.background_jobs == 0
-                    && self.background_leases == 0
-                    && self.idle_for >= ttl
-            }
-            None => false,
-        }
-    }
-
-    pub fn is_quiescent(&self) -> bool {
-        self.in_flight_requests == 0
-            && self.open_websockets == 0
-            && self.background_jobs == 0
-            && self.background_leases == 0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AdmissionClosed;
-
-impl std::fmt::Display for AdmissionClosed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cell is draining")
-    }
-}
-
-impl std::error::Error for AdmissionClosed {}
-
-struct SocketRecord {
-    opened: Instant,
-    last_edit: Option<Instant>,
-}
-
-struct LifecycleState {
-    phase: CellPhase,
-    /// Last external activity. Never written by background work.
-    last_external_activity: Instant,
-    idle_ttl: Option<Duration>,
-    next_socket_id: u64,
-    sockets: BTreeMap<u64, SocketRecord>,
-    in_flight_requests: usize,
-    open_websockets: usize,
-    background_jobs: BTreeSet<String>,
-    background_leases: usize,
-}
+use crate::cell_lifecycle_core::{nanos, LifecycleCore};
+pub use crate::cell_lifecycle_core::{AdmissionClosed, CellActivitySnapshot, CellPhase};
 
 pub struct CellLifecycle {
-    state: Mutex<LifecycleState>,
+    /// Zero on the core's clock.
+    origin: Instant,
+    state: Mutex<LifecycleCore>,
     changed: Notify,
 }
 
@@ -116,31 +49,34 @@ impl Default for CellLifecycle {
 impl CellLifecycle {
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(LifecycleState {
-                phase: CellPhase::Running,
-                last_external_activity: Instant::now(),
-                idle_ttl: None,
-                next_socket_id: 0,
-                sockets: BTreeMap::new(),
-                in_flight_requests: 0,
-                open_websockets: 0,
-                background_jobs: BTreeSet::new(),
-                background_leases: 0,
-            }),
+            origin: Instant::now(),
+            state: Mutex::new(LifecycleCore::new(0)),
             changed: Notify::new(),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, LifecycleState> {
+    fn lock(&self) -> MutexGuard<'_, LifecycleCore> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// `instant` on the core's clock: nanoseconds since `origin` (an earlier
+    /// instant reads as zero, as `saturating_duration_since` would).
+    fn clock(&self, instant: Instant) -> u64 {
+        nanos(instant.saturating_duration_since(self.origin))
+    }
+
+    /// The core's clock now. Read under the lock, so the clock's writes are
+    /// ordered as the lock orders them.
+    fn now(&self) -> u64 {
+        self.clock(Instant::now())
+    }
+
     /// Set the idle time-to-live (`None`: the cell never idles out and no quiet
     /// socket is closed). Called once at startup, before the API is exposed.
     pub fn set_idle_ttl(&self, idle_ttl: Option<Duration>) {
-        self.lock().idle_ttl = idle_ttl;
+        self.lock().set_idle_ttl(idle_ttl.map(nanos));
         self.changed.notify_waiters();
     }
 
@@ -148,61 +84,36 @@ impl CellLifecycle {
     /// not when the process started. Called once, when the bootstrap lease ends.
     pub fn mark_ready(&self) {
         let mut state = self.lock();
-        touch_external(&mut state);
+        let now = self.now();
+        state.mark_ready(now);
         drop(state);
         self.changed.notify_waiters();
     }
 
     pub fn snapshot(&self) -> CellActivitySnapshot {
-        self.snapshot_at(Instant::now())
-    }
-
-    fn snapshot_at(&self, now: Instant) -> CellActivitySnapshot {
         let state = self.lock();
-        let recent = |record: &SocketRecord| match (record.last_edit, state.idle_ttl) {
-            (Some(edit), Some(ttl)) => now.saturating_duration_since(edit) < ttl,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        CellActivitySnapshot {
-            phase: state.phase,
-            idle_for: now.saturating_duration_since(state.last_external_activity),
-            in_flight_requests: state.in_flight_requests,
-            open_websockets: state.open_websockets,
-            background_jobs: state.background_jobs.len(),
-            background_leases: state.background_leases,
-            idle_ttl: state.idle_ttl,
-            sockets_with_recent_edits: state
-                .sockets
-                .values()
-                .filter(|record| recent(*record))
-                .count(),
-        }
+        state.snapshot_at(self.now())
     }
 
     /// How much longer socket `id` may stay quiet before the idle period ends;
     /// `None` when there is no idle time-to-live or the socket is gone.
     fn socket_quiet_wait(&self, id: u64) -> Option<Duration> {
         let state = self.lock();
-        let ttl = state.idle_ttl?;
-        let record = state.sockets.get(&id)?;
-        let since = record.last_edit.unwrap_or(record.opened);
-        Some(ttl.saturating_sub(Instant::now().saturating_duration_since(since)))
+        state
+            .socket_quiet_wait(id, self.now())
+            .map(Duration::from_nanos)
     }
 
     pub fn is_draining(&self) -> bool {
-        self.lock().phase == CellPhase::Draining
+        self.lock().is_draining()
     }
 
     /// Admit one non-probe HTTP request. The check and increment share the same
     /// lock as `try_begin_idle_drain`, closing the accept-vs-drain race.
     pub fn admit_request(self: &Arc<Self>) -> Result<RequestLease, AdmissionClosed> {
         let mut state = self.lock();
-        if state.phase == CellPhase::Draining {
-            return Err(AdmissionClosed);
-        }
-        state.in_flight_requests += 1;
-        touch_external(&mut state);
+        let now = self.now();
+        state.admit_request(now)?;
         drop(state);
         self.changed.notify_waiters();
         Ok(RequestLease {
@@ -215,20 +126,8 @@ impl CellLifecycle {
     /// interval between HTTP admission and the upgraded connection.
     pub fn open_websocket(self: &Arc<Self>) -> Result<WebSocketLease, AdmissionClosed> {
         let mut state = self.lock();
-        if state.phase == CellPhase::Draining {
-            return Err(AdmissionClosed);
-        }
-        state.open_websockets += 1;
-        touch_external(&mut state);
-        let id = state.next_socket_id;
-        state.next_socket_id += 1;
-        state.sockets.insert(
-            id,
-            SocketRecord {
-                opened: Instant::now(),
-                last_edit: None,
-            },
-        );
+        let now = self.now();
+        let id = state.open_websocket(now)?;
         drop(state);
         self.changed.notify_waiters();
         Ok(WebSocketLease {
@@ -238,26 +137,13 @@ impl CellLifecycle {
     }
 
     /// Hold an anonymous internal-work lease (imports, projection work, or a
-    /// periodic durability flush). New work is refused after draining begins.
+    /// periodic durability flush). New work is refused after draining begins,
+    /// except work an admitted request or socket still registers (see the core).
     pub fn begin_background(
         self: &Arc<Self>,
         _name: &'static str,
     ) -> Result<BackgroundLease, AdmissionClosed> {
-        let mut state = self.lock();
-        // A signal can fence admission while an already-admitted request or
-        // socket is still registering the durable work it owns. Let that
-        // child work become visible to quiescence; idle-driven draining cannot
-        // reach this branch because it requires both counters to be zero.
-        if state.phase == CellPhase::Draining
-            && state.in_flight_requests == 0
-            && state.open_websockets == 0
-        {
-            return Err(AdmissionClosed);
-        }
-        // Internal work: it blocks a drain while it runs and never moves the
-        // idle clock, at start or at drop.
-        state.background_leases += 1;
-        drop(state);
+        self.lock().begin_background()?;
         self.changed.notify_waiters();
         Ok(BackgroundLease {
             lifecycle: Arc::clone(self),
@@ -272,12 +158,7 @@ impl CellLifecycle {
         self: &Arc<Self>,
         _name: &'static str,
     ) -> Result<BackgroundLease, AdmissionClosed> {
-        let mut state = self.lock();
-        if state.phase == CellPhase::Draining {
-            return Err(AdmissionClosed);
-        }
-        state.background_leases += 1;
-        drop(state);
+        self.lock().begin_maintenance()?;
         self.changed.notify_waiters();
         Ok(BackgroundLease {
             lifecycle: Arc::clone(self),
@@ -287,72 +168,42 @@ impl CellLifecycle {
     /// Register a durable local job by id. A set makes repeated observation of
     /// the same queued/running record idempotent instead of over-counting.
     pub fn job_started(&self, job_id: &str) -> Result<(), AdmissionClosed> {
-        let mut state = self.lock();
-        if state.phase == CellPhase::Draining
-            && state.in_flight_requests == 0
-            && state.open_websockets == 0
-        {
-            return Err(AdmissionClosed);
-        }
-        // A durable job is internal work: it blocks a drain, never moves the clock.
-        state.background_jobs.insert(job_id.to_string());
-        drop(state);
+        self.lock().job_started(job_id)?;
         self.changed.notify_waiters();
         Ok(())
     }
 
     pub fn job_finished(&self, job_id: &str) {
-        let mut state = self.lock();
-        state.background_jobs.remove(job_id);
-        drop(state);
+        self.lock().job_finished(job_id);
         self.changed.notify_waiters();
     }
 
     /// Atomically enter `Draining` iff the TTL has elapsed and every counted
     /// activity class is empty.
     pub fn try_begin_idle_drain(&self, now: Instant, idle_ttl: Duration) -> bool {
-        let mut state = self.lock();
-        if state.phase == CellPhase::Draining
-            || state.in_flight_requests != 0
-            || state.open_websockets != 0
-            || !state.background_jobs.is_empty()
-            || state.background_leases != 0
-            || now.saturating_duration_since(state.last_external_activity) < idle_ttl
-        {
-            return false;
+        let began = self
+            .lock()
+            .try_begin_idle_drain(self.clock(now), nanos(idle_ttl));
+        if began {
+            self.changed.notify_waiters();
         }
-        state.phase = CellPhase::Draining;
-        drop(state);
-        self.changed.notify_waiters();
-        true
+        began
     }
 
     /// Signal-driven shutdown does not wait for the idle TTL, but it uses the
     /// same admission fence before waiting for already-admitted work.
     pub fn begin_draining(&self) -> bool {
-        let mut state = self.lock();
-        if state.phase == CellPhase::Draining {
-            return false;
+        let began = self.lock().begin_draining();
+        if began {
+            self.changed.notify_waiters();
         }
-        state.phase = CellPhase::Draining;
-        drop(state);
-        self.changed.notify_waiters();
-        true
+        began
     }
 
     fn next_idle_wait(&self, now: Instant, idle_ttl: Duration) -> Option<Duration> {
-        let state = self.lock();
-        if state.phase == CellPhase::Draining {
-            return Some(Duration::ZERO);
-        }
-        if state.in_flight_requests != 0
-            || state.open_websockets != 0
-            || !state.background_jobs.is_empty()
-            || state.background_leases != 0
-        {
-            return None;
-        }
-        Some(idle_ttl.saturating_sub(now.saturating_duration_since(state.last_external_activity)))
+        self.lock()
+            .next_idle_wait(self.clock(now), nanos(idle_ttl))
+            .map(Duration::from_nanos)
     }
 
     pub async fn wait_until_idle(self: &Arc<Self>, idle_ttl: Duration) {
@@ -406,27 +257,19 @@ impl CellLifecycle {
 
     fn request_finished(&self) {
         let mut state = self.lock();
-        state.in_flight_requests = state.in_flight_requests.saturating_sub(1);
-        touch_external(&mut state);
+        let now = self.now();
+        state.request_finished(now);
         drop(state);
         self.changed.notify_waiters();
     }
 
     fn websocket_finished(&self, id: u64) {
-        let mut state = self.lock();
-        state.open_websockets = state.open_websockets.saturating_sub(1);
-        // Closing is not activity: the socket's own opening and edits already
-        // moved the clock, and a quiet socket the cell closes must not postpone
-        // the idle exit by a whole period.
-        state.sockets.remove(&id);
-        drop(state);
+        self.lock().websocket_finished(id);
         self.changed.notify_waiters();
     }
 
     fn background_finished(&self) {
-        let mut state = self.lock();
-        state.background_leases = state.background_leases.saturating_sub(1);
-        drop(state);
+        self.lock().background_finished();
         self.changed.notify_waiters();
     }
 }
@@ -478,10 +321,8 @@ impl SocketActivity {
     /// this socket's own quiet timer.
     pub fn edit_received(&self) {
         let mut state = self.lifecycle.lock();
-        touch_external(&mut state);
-        if let Some(record) = state.sockets.get_mut(&self.id) {
-            record.last_edit = Some(Instant::now());
-        }
+        let now = self.lifecycle.now();
+        state.edit_received(self.id, now);
     }
 
     /// Resolves once the cell has begun draining (a stop): the socket loop of a cell that
@@ -510,12 +351,6 @@ impl SocketActivity {
             }
         }
     }
-}
-
-/// The one place the idle clock is written. Callers are the external-activity
-/// paths in this file only.
-fn touch_external(state: &mut LifecycleState) {
-    state.last_external_activity = Instant::now();
 }
 
 #[must_use = "background work remains active until this lease is dropped"]

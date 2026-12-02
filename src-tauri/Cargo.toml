@@ -40,8 +40,14 @@ required-features = ["headless"]
 # The ledger crate (W5) lives beside the app; the root package depends on it from W6 (the ledger room).
 [workspace]
 members = ["crates/garden-ledger"]
-# Vendored crates patched in below are path dependencies, never members.
-exclude = ["vendor"]
+# Vendored crates patched in below are path dependencies, never members. The Kani proof crates
+# (`kani/*`) are their own workspaces: each compiles one std-only file of this crate alone.
+exclude = ["vendor", "kani"]
+
+# `cfg(kani)` is set only when Kani compiles a proof crate that includes a file of this crate
+# (`src/cell_lifecycle_core.rs` from `kani/cell-lifecycle`); here it is never set.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [features]
 default = ["desktop"]

@@ -22,6 +22,7 @@ mod cell_durability_trace;
 mod cell_graph_boundary;
 mod cell_lease;
 mod cell_lifecycle;
+mod cell_lifecycle_core;
 mod cell_registry_authority;
 mod chat_persistence;
 mod clock;
