@@ -806,3 +806,225 @@ fn cold_seam_presence_and_tree_removal_answer_from_the_checkpoint() {
     ));
     two.kill();
 }
+
+// ------------------------------------------------------------------ preservation v2 (12-01)
+
+/// A preservation-v2 custody folder as the importer leaves it after a source whose bodies were
+/// partly unavailable (`preservation_v2`, "custody"): the claim, the unavailable-bodies marker
+/// bound to it by hash, and the bulk (the archive and an unpacked source member).
+fn write_custody(graph_dir: &Path) {
+    use sha2::{Digest, Sha256};
+    let custody = graph_dir.join(".migration/preservation-v2");
+    std::fs::create_dir_all(custody.join("source/history/documents")).unwrap();
+    let mut claim = serde_json::json!({"schemaVersion": 1, "operationId": "import-cold-tier",
+        "archiveSha256": "a".repeat(64), "sourceUserId": "owner-test", "sourceGraphId": GRAPH,
+        "targetGraphIncarnation": "incarnation-test", "targetGeneration": 1});
+    let rows = serde_json::json!([{"documentId": "missing-slot",
+        "reason": "absent-current-saved-object", "sourceUserId": "owner-test",
+        "sourceGraphId": GRAPH, "inventorySha256": "b".repeat(64),
+        "metadata": {"title": "Unavailable source", "readOnly": false}}]);
+    claim["unavailableBodiesSha256"] = Value::String(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&rows).unwrap())
+    ));
+    std::fs::write(
+        custody.join("claim.json"),
+        serde_json::to_vec(&claim).unwrap(),
+    )
+    .unwrap();
+    let mut index = claim;
+    index["state"] = Value::String("source-body-unavailable".into());
+    index["documents"] = rows;
+    std::fs::write(
+        graph_dir.join(crate::document_body_availability::RELATIVE_PATH),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(custody.join("archive.tar.gz"), vec![7u8; 50_000]).unwrap();
+    std::fs::write(
+        custody.join("source/history/documents/index.json"),
+        b"[]".repeat(1000),
+    )
+    .unwrap();
+}
+
+/// The 12-01 cold-tier incident: a migrated graph carrying a preservation-v2 claim with
+/// unavailable bodies, lazily hydrated, must serve document reads, listings and SPARQL (every one
+/// of them consults the unavailable-bodies marker), with the custody's bulk still remote.
+#[test]
+fn cold_seam_a_migrated_graph_with_unavailable_bodies_serves_after_a_lazy_wake() {
+    let _serial = serial();
+    let cloud = Cloud::new("cold-custody");
+    let (one, _) = boot(&cloud, 1, "one", ColdHydrate::Lazy);
+    one.create_graph();
+    one.create_document("d1");
+    one.write("d1", "# Migrated\n\nA body that came across.")
+        .expect("write d1");
+    write_custody(&graph_dir(&one, GRAPH));
+    let expected = one.read("d1");
+    one.settle();
+    let (_, attempt) = one.checkpoint().expect("checkpoint");
+    assert_eq!(attempt, FlushAttemptOutcome::Published);
+    one.kill();
+
+    let (two, _) = boot(&cloud, 2, "two", ColdHydrate::Lazy);
+    two.plane.object().arm_cold_tripwire_for_test();
+    let dir = graph_dir(&two, GRAPH);
+    // Each of these consults the unavailable-bodies marker; all are tried, and all must answer.
+    let read = crate::document_mcp_service::mcp_local_read_document(
+        two.app.clone(),
+        &serde_json::json!({"graph_id": GRAPH, "document_id": "d1",
+            "format": "markdown", "maxChars": 1_000_000}),
+    )
+    .map(|reply| reply["content"].as_str().unwrap_or_default().to_string());
+    let listed = crate::document_mcp_service::mcp_local_list_documents(
+        two.app.clone(),
+        &serde_json::json!({"graphId": GRAPH}),
+    );
+    let sparql = block_on(crate::rdf_service::mcp_local_sparql_query(
+        two.app.clone(),
+        &serde_json::json!({"graphId": GRAPH,
+            "query": "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }"}),
+    ))
+    .map_err(|error| error.to_string());
+    let failures: Vec<String> = [
+        ("document read", read.as_ref().err().cloned()),
+        ("document list", listed.as_ref().err().cloned()),
+        ("SPARQL query", sparql.as_ref().err().cloned()),
+    ]
+    .into_iter()
+    .filter_map(|(what, error)| error.map(|error| format!("{what}: {error}")))
+    .collect();
+    assert!(failures.is_empty(), "after a lazy wake: {failures:?}");
+    assert_eq!(read.unwrap(), expected, "a document read");
+    let listed = listed.unwrap();
+    assert!(
+        listed.to_string().contains("missing-slot"),
+        "the unavailable body is listed as unavailable: {listed}"
+    );
+    assert!(sparql.unwrap().to_string().contains('n'));
+    let custody = dir.join(".migration/preservation-v2");
+    assert!(
+        dir.join(crate::document_body_availability::RELATIVE_PATH)
+            .is_file(),
+        "the unavailable-bodies marker is hydrated"
+    );
+    assert!(custody.join("claim.json").is_file());
+    assert!(cold::is_absent(&custody.join("archive.tar.gz")));
+    assert!(cold::is_absent(
+        &custody.join("source/history/documents/index.json")
+    ));
+
+    let refused = crate::document_body_availability::require_available(&dir, "missing-slot")
+        .expect_err("an unavailable body is refused, as with every file resident");
+    assert!(refused.starts_with("source_body_unavailable"), "{refused}");
+    two.kill();
+}
+
+/// The census of source files that name a cold location (a history payload, a restore point's
+/// bundle, a custody folder). A direct `std::fs` call or `Path` probe cannot be intercepted at
+/// run time without wrapping every call site, so this is the static half of the tripwire: a
+/// file that starts naming a cold location fails here until someone has checked that each of
+/// its reads goes through `durable_plane::cold` or reads a path `object::layout::file_class`
+/// keeps hot, and added it with the reason. Test code is not scanned.
+#[test]
+fn cold_seam_census_every_source_naming_a_cold_location_was_reviewed() {
+    const NEEDLES: &[&str] = &[
+        ".migration",
+        "preservation-v2",
+        "restore-points",
+        "RESTORE_POINTS_DIR",
+        "restore_points_dir(",
+        "restore_point_dir(",
+        "restore_point_documents_dir",
+        "restore_point_document_bytes_path",
+        "restore_point_workspace_bytes_path",
+        "restore_point_workspace_snapshot_path",
+        "history/snapshots",
+        "\"snapshots\"",
+        "document_snapshot_payload_path",
+        "document_history_snapshots_dir",
+    ];
+    let reviewed: BTreeMap<&str, &str> = [
+        ("crdt_engine/import_archive_ops.rs", "the archive-restore marker sits at .migration/'s root (hot); directory_has_visible_entries asks the seam"),
+        ("crdt_engine/preservation_v2.rs", "writes custody, history and restore points into an empty target; presence through directory_has_visible_entries"),
+        ("document_body_availability.rs", "unavailable-bodies.json and claim.json are hot; the read also asks the seam"),
+        ("document_history_file_store.rs", "the seam's payload reader (ensure_resident) and remover (the helpers' hook)"),
+        ("document_history_mcp.rs", "a response field named snapshots, not a path"),
+        ("document_history_service.rs", "writes payloads; reads them only through document_history_file_store"),
+        ("document_history_store.rs", "path constructors and the index's snapshots field"),
+        ("document_legacy_history.rs", "custody root JSON files are hot; read() asks the seam for source/** members"),
+        ("durable_plane/classes.rs", "the classification"),
+        ("durable_plane/cold.rs", "the seam"),
+        ("durable_plane/object/layout.rs", "the hot/cold split"),
+        ("durable_plane/object/mod.rs", "the plane"),
+        ("entity_embedder.rs", "a model cache's snapshots directory, not graph state"),
+        ("graph_duplicate_storage.rs", "materializes the source graph before its walk"),
+        ("loopback_time_travel_routes.rs", "a route path, not a file"),
+        ("time_travel_paths.rs", "path constructors"),
+        ("time_travel_service.rs", "reusable_entry answers presence and equality through the seam"),
+        ("time_travel_store.rs", "every bundle read, link and delete goes through the seam"),
+    ]
+    .into_iter()
+    .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .expect("read the source tree")
+            .flatten()
+        {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "tests" {
+                    pending.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read a source file");
+            // Everything from the first inline `#[cfg(test)] mod name {` on is test code (a
+            // `#[cfg(test)] mod name;` declaration is not).
+            let cut = source
+                .match_indices("#[cfg(test)]")
+                .find(|&(at, _)| {
+                    let rest = source[at + "#[cfg(test)]".len()..].trim_start();
+                    let declaration = rest.split(['{', ';']).next().unwrap_or_default();
+                    declaration.split_whitespace().any(|word| word == "mod")
+                        && rest[declaration.len()..].starts_with('{')
+                })
+                .map_or(source.len(), |(at, _)| at);
+            if NEEDLES.iter().any(|needle| source[..cut].contains(needle)) {
+                let rel = path
+                    .strip_prefix(&root)
+                    .expect("under src")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                found.insert(rel);
+            }
+        }
+    }
+    let unreviewed: Vec<&String> = found
+        .iter()
+        .filter(|rel| !reviewed.contains_key(rel.as_str()))
+        .collect();
+    assert!(
+        unreviewed.is_empty(),
+        "these files name a cold location (history payloads, restore-point bundles, custody \
+         folders) and were never reviewed for the cold seam: {unreviewed:?}. Route each read \
+         through durable_plane::cold (ensure_resident, exists, materialize, ...) or keep the \
+         path hot in object::layout::file_class, then add the file here with the reason."
+    );
+    let stale: Vec<&&str> = reviewed
+        .keys()
+        .filter(|rel| !found.contains(**rel))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "no longer name a cold location: {stale:?}"
+    );
+}

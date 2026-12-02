@@ -1728,6 +1728,92 @@ fn cold_a_same_disk_restart_after_a_lazy_hydrate_keeps_the_remote_files() {
     }
 }
 
+/// Custody markers the engine reads on request paths are hot (the 12-01
+/// incident: after a lazy hydrate, a graph with a preservation-v2 claim failed
+/// every document read and SPARQL query, because `unavailable-bodies.json`
+/// was left remote); the custody's bulk stays cold. A checkpoint that recorded
+/// a marker cold, before the reclassification, still hydrates it.
+#[test]
+fn cold_custody_markers_are_hot_even_where_an_older_checkpoint_recorded_them_cold() {
+    let custody = "graphs/g1/.migration/preservation-v2";
+    for (name, expected) in [
+        ("claim.json", FileClass::Hot),
+        ("unavailable-bodies.json", FileClass::Hot),
+        ("materialization-complete.json", FileClass::Hot),
+        ("document-history.json", FileClass::Hot),
+        ("disposition.json", FileClass::Hot),
+        ("custody-complete.json", FileClass::Hot),
+        ("archive.tar.gz", FileClass::Cold),
+        ("source/history/documents/index.json", FileClass::Cold),
+        ("source/history/documents/doc-1/s1.json", FileClass::Cold),
+    ] {
+        assert_eq!(
+            layout::file_class(&format!("{custody}/{name}")),
+            expected,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        layout::file_class("graphs/g1/.migration/archive-restore-v1.json"),
+        FileClass::Hot
+    );
+
+    let _serial = serial();
+    let root = Root::new("cold-custody");
+    let profile = root.join("profile");
+    seed_profile(&profile);
+    let marker = format!("{custody}/unavailable-bodies.json");
+    write(&profile.join(&marker), b"{\"documents\":[]}");
+    write(
+        &profile.join(format!("{custody}/source/history/documents/index.json")),
+        &text(2000),
+    );
+    let writer = plane(&root, 1);
+    writer.hydrate(&profile).expect("first boot");
+    checkpoint(&writer, &profile).expect("checkpoint 1");
+    let record = current(&root).expect("committed");
+
+    // The checkpoint an older gardend wrote: the marker recorded cold.
+    let mut older = committed_manifest(&root);
+    older
+        .files
+        .iter_mut()
+        .find(|entry| entry.path == marker)
+        .expect("the marker is checkpointed")
+        .class = FileClass::Cold;
+    older.seq = record.seq + 1;
+    older.parent = Some(ParentRef {
+        seq: record.seq,
+        b3: record.manifest_b3.clone(),
+    });
+    gc::publish_manifest(
+        &dir_store(&root),
+        &pointer_file(&root),
+        &older,
+        "holder-1",
+        record.seq,
+    )
+    .expect("publish the older-shaped checkpoint");
+
+    let fresh = root.join("fresh");
+    let waker = plane(&root, 2);
+    waker.hydrate(&fresh).expect("a lazy hydrate");
+    assert_eq!(
+        fs::read(fresh.join(&marker)).expect("the marker is on disk"),
+        b"{\"documents\":[]}"
+    );
+    assert!(fresh.join("graphs/g1/.migration/c1/claim.json").is_file());
+    assert!(
+        !fresh
+            .join(format!("{custody}/source/history/documents/index.json"))
+            .exists(),
+        "the custody's bulk stays remote"
+    );
+    assert!(!fresh
+        .join("graphs/g1/.migration/c1/archive.tar.gz")
+        .exists());
+}
+
 /// `GARDEN_OBJECT_COLD_HYDRATE`: lazy by default, `whole` on request,
 /// anything else refused at boot.
 #[test]
