@@ -1,0 +1,23 @@
+# Kani proofs of the cell's idle state machine (`../../src/cell_lifecycle_core.rs`).
+#
+# A crate of its own (and its own workspace) so that `cargo kani` compiles one std-only file,
+# not gardend and its dependencies. The proofs are in that file, under `#[cfg(kani)]`:
+#
+#   cd src-tauri/kani/cell-lifecycle && cargo kani
+#
+# (Kani 0.67 looks for its artifacts under target/kani: with a global cargo `build.build-dir`,
+# run `CARGO_BUILD_BUILD_DIR=$PWD/target/kani cargo kani`.) Each harness runs eight symbolic
+# operations; expect minutes of CPU per harness.
+[package]
+name = "cell-lifecycle-proofs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

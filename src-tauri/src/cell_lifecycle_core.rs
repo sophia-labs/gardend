@@ -90,12 +90,13 @@ pub struct LifecycleCore {
     last_external_activity: u64,
     idle_ttl: Option<u64>,
     next_socket_id: u64,
-    /// Open sockets by id, in the order they opened (ids only grow).
+    /// Open sockets by id (in no particular order).
     sockets: Vec<SocketRecord>,
     in_flight_requests: usize,
     open_websockets: usize,
-    /// Durable local jobs by id (a set: no id twice).
-    background_jobs: Vec<String>,
+    /// Durable local jobs registered (the shell keeps their ids, a set, and says
+    /// when one is added or removed).
+    background_jobs: usize,
     background_leases: usize,
 }
 
@@ -110,7 +111,7 @@ impl LifecycleCore {
             sockets: Vec::new(),
             in_flight_requests: 0,
             open_websockets: 0,
-            background_jobs: Vec::new(),
+            background_jobs: 0,
             background_leases: 0,
         }
     }
@@ -142,7 +143,7 @@ impl LifecycleCore {
             idle_for: Duration::from_nanos(now.saturating_sub(self.last_external_activity)),
             in_flight_requests: self.in_flight_requests,
             open_websockets: self.open_websockets,
-            background_jobs: self.background_jobs.len(),
+            background_jobs: self.background_jobs,
             background_leases: self.background_leases,
             idle_ttl: self.idle_ttl.map(Duration::from_nanos),
             sockets_with_recent_edits: self.sockets.iter().filter(|record| recent(record)).count(),
@@ -201,7 +202,9 @@ impl LifecycleCore {
     /// the idle exit by a whole period.
     pub fn websocket_finished(&mut self, id: u64) {
         release(&mut self.open_websockets);
-        self.sockets.retain(|record| record.id != id);
+        if let Some(index) = self.sockets.iter().position(|record| record.id == id) {
+            self.sockets.swap_remove(index);
+        }
     }
 
     /// The peer of socket `id` sent a document edit: external activity, and
@@ -243,23 +246,26 @@ impl LifecycleCore {
         release(&mut self.background_leases);
     }
 
-    /// Register a durable local job by id (idempotent). Internal work: it blocks
-    /// a drain, never moves the clock.
-    pub fn job_started(&mut self, job_id: &str) -> Result<(), AdmissionClosed> {
+    /// Whether a durable local job may be registered now (the same fence as
+    /// `begin_background`). Internal work: it blocks a drain, never moves the clock.
+    pub fn admit_job(&self) -> Result<(), AdmissionClosed> {
         if self.phase == CellPhase::Draining
             && self.in_flight_requests == 0
             && self.open_websockets == 0
         {
             return Err(AdmissionClosed);
         }
-        if !self.background_jobs.iter().any(|job| job == job_id) {
-            self.background_jobs.push(job_id.to_string());
-        }
         Ok(())
     }
 
-    pub fn job_finished(&mut self, job_id: &str) {
-        self.background_jobs.retain(|job| job != job_id);
+    /// A job id not registered before was admitted (`admit_job`) and registered.
+    pub fn job_registered(&mut self) {
+        self.background_jobs += 1;
+    }
+
+    /// A registered job id was removed.
+    pub fn job_finished(&mut self) {
+        release(&mut self.background_jobs);
     }
 
     /// Enter `Draining` iff the idle period has elapsed and every counted
@@ -268,7 +274,7 @@ impl LifecycleCore {
         if self.phase == CellPhase::Draining
             || self.in_flight_requests != 0
             || self.open_websockets != 0
-            || !self.background_jobs.is_empty()
+            || self.background_jobs != 0
             || self.background_leases != 0
             || now.saturating_sub(self.last_external_activity) < idle_ttl
         {
@@ -295,7 +301,7 @@ impl LifecycleCore {
         }
         if self.in_flight_requests != 0
             || self.open_websockets != 0
-            || !self.background_jobs.is_empty()
+            || self.background_jobs != 0
             || self.background_leases != 0
         {
             return None;
@@ -310,12 +316,242 @@ impl LifecycleCore {
 fn release(counter: &mut usize) {
     #[cfg(kani)]
     {
-        *counter = counter
-            .checked_sub(1)
-            .expect("a counter is released more often than it was acquired");
+        assert!(
+            *counter > 0,
+            "a counter is released more often than it was acquired"
+        );
+        *counter -= 1;
     }
     #[cfg(not(kani))]
     {
         *counter = counter.saturating_sub(1);
+    }
+}
+
+/// Kani proofs (`cd src-tauri/kani/cell-lifecycle && cargo kani`): every sequence of
+/// `STEPS` operations, each at an arbitrary time after the last, from a cell with an
+/// arbitrary idle period. The harness holds the leases a caller would hold (its ghost
+/// counts), and releases only what it holds, as the lease guards' `Drop` does.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    const STEPS: usize = 8;
+
+    struct World {
+        core: LifecycleCore,
+        now: u64,
+        ttl: u64,
+        requests: usize,
+        sockets: Vec<u64>,
+        leases: usize,
+        jobs: usize,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let ttl: u64 = kani::any();
+            kani::assume(ttl > 0 && ttl < 1 << 40);
+            // Room for every socket a run can open, so no push reallocates (a reallocation
+            // is a new heap object on every path, which CBMC then has to track).
+            let mut core = LifecycleCore {
+                sockets: Vec::with_capacity(STEPS),
+                ..LifecycleCore::new(0)
+            };
+            core.set_idle_ttl(Some(ttl));
+            World {
+                core,
+                now: 0,
+                ttl,
+                requests: 0,
+                sockets: Vec::with_capacity(STEPS),
+                leases: 0,
+                jobs: 0,
+            }
+        }
+
+        fn held_socket(&self) -> Option<usize> {
+            if self.sockets.is_empty() {
+                return None;
+            }
+            let index: usize = kani::any();
+            kani::assume(index < self.sockets.len());
+            Some(index)
+        }
+
+        /// Time passes, then one operation. Checks what the operation may do to the
+        /// clock, the phase and the counters.
+        fn step(&mut self) {
+            let dt: u64 = kani::any();
+            kani::assume(dt < 1 << 40);
+            self.now += dt;
+            let now = self.now;
+            let clock = self.core.last_external_activity;
+            let phase = self.core.phase;
+            let op: u8 = kani::any();
+            kani::assume(op < 13);
+            // Whether this operation is external activity (it must move the clock to now).
+            let mut external = false;
+            match op {
+                0 => match self.core.admit_request(now) {
+                    Ok(()) => {
+                        self.requests += 1;
+                        external = true;
+                    }
+                    Err(AdmissionClosed) => assert!(phase == CellPhase::Draining),
+                },
+                1 => {
+                    if self.requests > 0 {
+                        self.core.request_finished(now);
+                        self.requests -= 1;
+                        external = true;
+                    }
+                }
+                2 => match self.core.open_websocket(now) {
+                    Ok(id) => {
+                        self.sockets.push(id);
+                        external = true;
+                    }
+                    Err(AdmissionClosed) => assert!(phase == CellPhase::Draining),
+                },
+                3 => {
+                    if let Some(index) = self.held_socket() {
+                        let id = self.sockets.swap_remove(index);
+                        self.core.websocket_finished(id);
+                    }
+                }
+                4 => {
+                    if let Some(index) = self.held_socket() {
+                        self.core.edit_received(self.sockets[index], now);
+                        external = true;
+                    }
+                }
+                5 => match self.core.begin_background() {
+                    Ok(()) => self.leases += 1,
+                    Err(AdmissionClosed) => assert!(
+                        phase == CellPhase::Draining
+                            && self.requests == 0
+                            && self.sockets.is_empty()
+                    ),
+                },
+                6 => match self.core.begin_maintenance() {
+                    Ok(()) => self.leases += 1,
+                    Err(AdmissionClosed) => assert!(phase == CellPhase::Draining),
+                },
+                7 => {
+                    if self.leases > 0 {
+                        self.core.background_finished();
+                        self.leases -= 1;
+                    }
+                }
+                8 => match self.core.admit_job() {
+                    // A new id is registered; a known one changes nothing (the shell's set).
+                    Ok(()) => {
+                        if kani::any() {
+                            self.core.job_registered();
+                            self.jobs += 1;
+                        }
+                    }
+                    Err(AdmissionClosed) => assert!(
+                        phase == CellPhase::Draining
+                            && self.requests == 0
+                            && self.sockets.is_empty()
+                    ),
+                },
+                9 => {
+                    if self.jobs > 0 {
+                        self.core.job_finished();
+                        self.jobs -= 1;
+                    }
+                }
+                10 => {
+                    if self.core.try_begin_idle_drain(now, self.ttl) {
+                        // A drain implies the idle period passed with nothing in flight.
+                        assert!(phase == CellPhase::Running);
+                        assert!(now - clock >= self.ttl);
+                        assert!(self.requests == 0 && self.leases == 0);
+                        assert!(self.jobs == 0);
+                        assert!(self.sockets.is_empty());
+                    }
+                }
+                11 => {
+                    let began = self.core.begin_draining();
+                    assert!(began == (phase == CellPhase::Running));
+                }
+                _ => {
+                    self.core.mark_ready(now);
+                    external = true;
+                }
+            }
+            // Only external activity (and the end of boot) moves the clock, to now; every
+            // other operation (internal work, closing a socket, a drain) leaves it alone.
+            if external {
+                assert!(self.core.last_external_activity == now);
+            } else {
+                assert!(self.core.last_external_activity == clock);
+            }
+            assert!(self.core.last_external_activity <= now);
+            // Draining is absorbing.
+            if phase == CellPhase::Draining {
+                assert!(self.core.phase == CellPhase::Draining);
+            }
+            // No counter is released more often than acquired (`release` is checked under
+            // Kani), and each counts exactly what the caller holds.
+            assert!(self.core.in_flight_requests == self.requests);
+            assert!(self.core.open_websockets == self.sockets.len());
+            assert!(self.core.sockets.len() == self.sockets.len());
+            assert!(self.core.background_leases == self.leases);
+            assert!(self.core.background_jobs == self.jobs);
+        }
+    }
+
+    /// Only external activity moves the idle clock; a drain implies the idle period passed
+    /// with nothing in flight; `Draining` is absorbing and refuses admission; no counter is
+    /// released twice.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn the_idle_clock_moves_only_on_external_activity() {
+        let mut world = World::new();
+        for _ in 0..STEPS {
+            world.step();
+        }
+    }
+
+    /// What the cell reports as idle (`/health`'s `activity.idle`) is what its own idle exit
+    /// does: after any run of up to `STEPS` operations, if the snapshot says idle, an idle
+    /// drain with the same period begins.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn the_idle_report_implies_an_idle_drain() {
+        let mut world = World::new();
+        let steps: usize = kani::any();
+        kani::assume(steps <= STEPS);
+        for step in 0..STEPS {
+            if step < steps {
+                world.step();
+            }
+        }
+        if world.core.snapshot_at(world.now).is_idle() {
+            assert!(world.core.try_begin_idle_drain(world.now, world.ttl));
+        }
+    }
+
+    /// The README's form, which states the difference rather than hiding it: with no socket
+    /// open, the idle report implies an idle drain.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn the_idle_report_with_no_socket_open_implies_an_idle_drain() {
+        let mut world = World::new();
+        let steps: usize = kani::any();
+        kani::assume(steps <= STEPS);
+        for step in 0..STEPS {
+            if step < steps {
+                world.step();
+            }
+        }
+        let snapshot = world.core.snapshot_at(world.now);
+        if snapshot.is_idle() && snapshot.open_websockets == 0 {
+            assert!(world.core.try_begin_idle_drain(world.now, world.ttl));
+        }
     }
 }

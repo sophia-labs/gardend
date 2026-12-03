@@ -25,6 +25,8 @@
 //! methods; there is deliberately no public "touch" method.
 
 use std::{
+    collections::BTreeSet,
+    ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant},
 };
@@ -36,8 +38,28 @@ pub use crate::cell_lifecycle_core::{AdmissionClosed, CellActivitySnapshot, Cell
 pub struct CellLifecycle {
     /// Zero on the core's clock.
     origin: Instant,
-    state: Mutex<LifecycleCore>,
+    state: Mutex<State>,
     changed: Notify,
+}
+
+/// What the lock guards: the core, and the ids of the durable jobs it counts (a set, so
+/// observing the same queued or running record again does not count it twice).
+struct State {
+    core: LifecycleCore,
+    job_ids: BTreeSet<String>,
+}
+
+impl Deref for State {
+    type Target = LifecycleCore;
+    fn deref(&self) -> &LifecycleCore {
+        &self.core
+    }
+}
+
+impl DerefMut for State {
+    fn deref_mut(&mut self) -> &mut LifecycleCore {
+        &mut self.core
+    }
 }
 
 impl Default for CellLifecycle {
@@ -50,12 +72,15 @@ impl CellLifecycle {
     pub fn new() -> Self {
         Self {
             origin: Instant::now(),
-            state: Mutex::new(LifecycleCore::new(0)),
+            state: Mutex::new(State {
+                core: LifecycleCore::new(0),
+                job_ids: BTreeSet::new(),
+            }),
             changed: Notify::new(),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, LifecycleCore> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -168,13 +193,22 @@ impl CellLifecycle {
     /// Register a durable local job by id. A set makes repeated observation of
     /// the same queued/running record idempotent instead of over-counting.
     pub fn job_started(&self, job_id: &str) -> Result<(), AdmissionClosed> {
-        self.lock().job_started(job_id)?;
+        let mut state = self.lock();
+        state.admit_job()?;
+        if state.job_ids.insert(job_id.to_string()) {
+            state.job_registered();
+        }
+        drop(state);
         self.changed.notify_waiters();
         Ok(())
     }
 
     pub fn job_finished(&self, job_id: &str) {
-        self.lock().job_finished(job_id);
+        let mut state = self.lock();
+        if state.job_ids.remove(job_id) {
+            state.job_finished();
+        }
+        drop(state);
         self.changed.notify_waiters();
     }
 

@@ -6,3 +6,6 @@
 
 # written by the differential tests when they run
 prototypes/ontology-to-lean/differential/out/
+
+# Kani proof crates build here
+/src-tauri/kani/*/target/
