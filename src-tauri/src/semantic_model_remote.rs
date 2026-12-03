@@ -21,6 +21,31 @@ pub(crate) fn remote_embeddings_endpoint() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Env var with the bearer token the embeddings pool requires (hosted Sophia: the engine token
+/// the door checks). When set, every request to the pool (`/health`, `/embed`, `/info`) carries
+/// `Authorization: Bearer <token>`, so the token stays out of `GARDEN_EMBEDDINGS_URL`, which
+/// error messages and access logs show. Unset: no header is sent, and a pool that takes its
+/// token in the URL path (the older form, `.../embeddings/<token>`) keeps working.
+pub(crate) const REMOTE_EMBEDDINGS_TOKEN_ENV: &str = "GARDEN_EMBEDDINGS_TOKEN";
+
+pub(crate) fn remote_embeddings_token() -> Option<String> {
+    std::env::var(REMOTE_EMBEDDINGS_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// `request`, with the pool's bearer token when one is configured.
+pub(crate) fn with_pool_token<B>(
+    request: ureq::RequestBuilder<B>,
+    token: Option<&str>,
+) -> ureq::RequestBuilder<B> {
+    match token {
+        Some(token) => request.header("authorization", format!("Bearer {token}")),
+        None => request,
+    }
+}
+
 /// Fixed routing key: what `read_semantic_model_config` writes as
 /// `selected_model_id` on the remote path, and what `semantic_model_spec_by_id`
 /// pattern-matches to enter the remote branch. NEVER derived from the pool —
@@ -68,11 +93,14 @@ pub(crate) fn remote_pool_identity(endpoint: &str) -> Result<RemotePoolIdentity,
 /// Reuses the *exact* request shape `RemoteEmbedder::embed` already sends
 /// (`POST {endpoint}/embed`, `{"inputs": [..], "truncate": true}`), so the
 /// probe exercises the identical code path production traffic will hit.
-fn probe_dimensions(agent: &ureq::Agent, endpoint: &str) -> Result<usize, String> {
+fn probe_dimensions(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    token: Option<&str>,
+) -> Result<usize, String> {
     const REMOTE_PROBE_INPUT: &str = "garden-embeddings-dimension-probe";
     let url = format!("{endpoint}/embed");
-    let mut response = agent
-        .post(&url)
+    let mut response = with_pool_token(agent.post(&url), token)
         .send_json(serde_json::json!({ "inputs": [REMOTE_PROBE_INPUT], "truncate": true }))
         .map_err(|error| format!("embeddings pool dimension probe failed ({url}): {error}"))?;
     let vectors: Vec<Vec<f32>> = response.body_mut().read_json().map_err(|error| {
@@ -92,8 +120,10 @@ fn probe_dimensions(agent: &ureq::Agent, endpoint: &str) -> Result<usize, String
 
 /// `GET {endpoint}/info` (best-effort, `model_id` field) supplies the dynamic
 /// pool-reported model id.
-fn fetch_pool_model_id(agent: &ureq::Agent, endpoint: &str) -> Option<String> {
-    let mut response = agent.get(&format!("{endpoint}/info")).call().ok()?;
+fn fetch_pool_model_id(agent: &ureq::Agent, endpoint: &str, token: Option<&str>) -> Option<String> {
+    let mut response = with_pool_token(agent.get(&format!("{endpoint}/info")), token)
+        .call()
+        .ok()?;
     let body: serde_json::Value = response.body_mut().read_json().ok()?;
     body.get("model_id")?.as_str().map(str::to_string)
 }
@@ -124,8 +154,10 @@ fn fetch_pool_model_id(agent: &ureq::Agent, endpoint: &str) -> Option<String> {
 ///     compat check has.
 fn probe_remote_pool_identity(endpoint: &str) -> Result<RemotePoolIdentity, String> {
     let agent = ureq::Agent::new_with_defaults();
-    let dimensions = probe_dimensions(&agent, endpoint)?;
-    let pool_model_id: &'static str = match fetch_pool_model_id(&agent, endpoint) {
+    let token = remote_embeddings_token();
+    let dimensions = probe_dimensions(&agent, endpoint, token.as_deref())?;
+    let pool_model_id: &'static str = match fetch_pool_model_id(&agent, endpoint, token.as_deref())
+    {
         Some(id) => Box::leak(id.into_boxed_str()),
         None => {
             log::warn!(
@@ -191,7 +223,59 @@ pub(crate) mod test_support {
         format!("http://127.0.0.1:{port}")
     }
 
+    /// One request a [`spawn_recording_pool`] received.
+    #[derive(Clone, Debug)]
+    pub(crate) struct PoolRequest {
+        pub(crate) method: String,
+        pub(crate) path: String,
+        /// The `Authorization` header, as sent.
+        pub(crate) authorization: Option<String>,
+        pub(crate) body: Vec<u8>,
+    }
+
+    /// A pool that answers nothing on its own (not even `GET /health`): `handler` answers every
+    /// request, and every request is recorded, headers included, in the returned list.
+    pub(crate) fn spawn_recording_pool<F>(
+        mut handler: F,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<PoolRequest>>>)
+    where
+        F: FnMut(&PoolRequest) -> (u16, String) + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind recording embeddings pool");
+        let port = listener
+            .local_addr()
+            .expect("recording pool local addr")
+            .port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = std::sync::Arc::clone(&seen);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Some((method, path, body, authorization)) = read_request_with_auth(&mut stream)
+                else {
+                    continue;
+                };
+                let request = PoolRequest {
+                    method,
+                    path,
+                    authorization,
+                    body,
+                };
+                record.lock().unwrap().push(request.clone());
+                let (status, response_body) = handler(&request);
+                write_response(&mut stream, status, &response_body);
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), seen)
+    }
+
     fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+        read_request_with_auth(stream).map(|(method, path, body, _)| (method, path, body))
+    }
+
+    fn read_request_with_auth(
+        stream: &mut TcpStream,
+    ) -> Option<(String, String, Vec<u8>, Option<String>)> {
         let mut reader = BufReader::new(stream.try_clone().ok()?);
         let mut request_line = String::new();
         if reader.read_line(&mut request_line).ok()? == 0 {
@@ -201,6 +285,7 @@ pub(crate) mod test_support {
         let method = parts.next()?.to_string();
         let path = parts.next()?.to_string();
         let mut content_length = 0usize;
+        let mut authorization = None;
         loop {
             let mut line = String::new();
             let read = reader.read_line(&mut line).ok()?;
@@ -210,17 +295,23 @@ pub(crate) mod test_support {
             if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                 content_length = value.trim().parse().unwrap_or(0);
             }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("authorization") {
+                    authorization = Some(value.trim().to_string());
+                }
+            }
         }
         let mut body = vec![0u8; content_length];
         if content_length > 0 {
             reader.read_exact(&mut body).ok()?;
         }
-        Some((method, path, body))
+        Some((method, path, body, authorization))
     }
 
     fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
         let status_text = match status {
             200 => "OK",
+            401 => "Unauthorized",
             404 => "Not Found",
             500 => "Internal Server Error",
             _ => "OK",
