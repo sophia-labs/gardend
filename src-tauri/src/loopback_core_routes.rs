@@ -62,6 +62,8 @@ fn activity_json(lifecycle: &crate::cell_lifecycle::CellLifecycle) -> serde_json
         "openWebsockets": snapshot.open_websockets,
         "socketsWithEditsInWindow": snapshot.sockets_with_recent_edits,
         "inFlightRequests": snapshot.in_flight_requests,
+        // Of those, requests marked `x-sophia-activity: background` (they never move the clock).
+        "backgroundRequests": snapshot.background_requests,
         "backgroundJobs": snapshot.background_jobs,
         "backgroundLeases": snapshot.background_leases,
         "idle": snapshot.is_idle(),

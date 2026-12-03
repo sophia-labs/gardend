@@ -27,14 +27,14 @@ pub(super) const OWNER: &str = "user:viewer-rooms-owner-20261026";
 const EDITOR: &str = "user:viewer-rooms-editor-20261026";
 const VIEWER: &str = "user:viewer-rooms-viewer-20261026";
 const SECRET: &[u8] = b"viewer-rooms-cell-test-secret-at-least-32-bytes";
-const TOKEN: &str = "viewer-rooms-cell-disposable-token";
+pub(super) const TOKEN: &str = "viewer-rooms-cell-disposable-token";
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 const FOLDER: &str = "shelf";
 pub(super) const DOC: &str = "the-guide";
 
 /// A gateway lease for `sub` as `role` ("viewer", "editor" or "owner") on the
 /// owner's graph.
-fn lease(sub: &str, role: &str) -> String {
+pub(super) fn lease(sub: &str, role: &str) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

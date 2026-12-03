@@ -5,8 +5,8 @@
 //! `GET /health`. With no idle time-to-live set (the desktop app, plain `gardend serve`) nothing
 //! closes. The room helpers are the Viewer rooms tests'. No mocks.
 use super::viewer_rooms_cell_tests::{
-    block_on, connect, create_fixture_graph, fill, paragraph, send_awareness, serve, state_for,
-    sync, with_cell, Socket, DOC, GRAPH, OWNER,
+    block_on, connect, create_fixture_graph, fill, lease, paragraph, send_awareness, serve,
+    state_for, sync, with_cell, Socket, DOC, GRAPH, OWNER, TOKEN,
 };
 use super::*;
 use crate::crdt_engine::rooms::SOCKET_IDLE_CLOSE;
@@ -268,6 +268,94 @@ fn the_health_snapshot_is_additive_and_a_probe_is_not_activity() {
                 second["activity"]["idleForMs"].as_u64().unwrap()
                     >= first["activity"]["idleForMs"].as_u64().unwrap() + 350,
                 "a health probe moved the idle clock: {first} then {second}"
+            );
+        });
+    });
+}
+
+/// Poll the cell over real HTTP for `within`, every 300 ms: a document read and an MCP call, each
+/// marked `x-sophia-activity: <mark>` when a mark is given (as the door passes it on). Every poll
+/// must be served. Returns how many rounds were.
+async fn poll(base: &str, mark: Option<&str>, within: Duration) -> usize {
+    let client = reqwest::Client::new();
+    let started = Instant::now();
+    let mut rounds = 0;
+    while started.elapsed() < within {
+        let read = client.get(format!("{base}/documents/{GRAPH}/{DOC}"));
+        let mcp = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({"jsonrpc": "2.0", "id": rounds, "method": "tools/list"}));
+        for request in [read, mcp] {
+            let mut request = request
+                .bearer_auth(TOKEN)
+                .header("x-sophia-cell-lease", lease(OWNER, "owner"));
+            if let Some(mark) = mark {
+                request = request.header("x-sophia-activity", mark);
+            }
+            let response = request.send().await.expect("the cell answers");
+            let status = response.status();
+            // Read the whole body: the request's lease lives until its body ends.
+            let body = response.text().await.expect("the whole reply");
+            assert_eq!(status.as_u16(), 200, "{body}");
+        }
+        rounds += 1;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    rounds
+}
+
+/// A machine's requests marked `x-sophia-activity: background` (a poll, a mirror's re-read: no
+/// person waits on them), HTTP and MCP alike, are served and do not move the idle clock: polled
+/// every 300 ms for one and a half idle periods, the cell reports the whole time as idle
+/// (`idleForMs`, the fact the door's idle verdict reads, and `idle`). The same requests unmarked are
+/// a person's: the clock follows them and the cell is not idle.
+#[test]
+fn a_background_poller_does_not_move_the_idle_clock_and_a_person_does() {
+    with_cell("background", |profile| {
+        block_on(async {
+            create_fixture_graph();
+            let state = state_for(profile);
+            fill(&state).await;
+            state.lifecycle.set_idle_ttl(Some(TTL));
+            let base = serve(&state).await.replacen("ws://", "http://", 1);
+            let ttl_ms = TTL.as_millis() as u64;
+
+            // The mark is read as the door writes it: trimmed, any case.
+            let polling = TTL + TTL / 2;
+            for mark in ["background", " Background "] {
+                let rounds = poll(&base, Some(mark), polling).await;
+                assert!(rounds >= 5, "{rounds} rounds");
+                // (`idle` also waits for any internal lease a read started to end.)
+                let activity = health_activity_until(&state, Duration::from_secs(5), |a| {
+                    a["idle"] == json!(true)
+                })
+                .await;
+                assert_eq!(activity["idle"], json!(true), "{activity}");
+                // Had any poll moved the clock, it would be younger than the polling.
+                assert!(
+                    activity["idleForMs"].as_u64().unwrap() >= polling.as_millis() as u64,
+                    "a background request moved the idle clock ({mark:?}): {activity}"
+                );
+                assert!(activity["idleForMs"].as_u64().unwrap() >= ttl_ms);
+                assert_eq!(activity["inFlightRequests"], json!(0), "{activity}");
+            }
+
+            // A person polling the same way: never idle.
+            poll(&base, None, TTL + TTL / 2).await;
+            let activity = health(&state).await["activity"].clone();
+            assert!(
+                activity["idleForMs"].as_u64().unwrap() < 1_000,
+                "a person's request is activity: {activity}"
+            );
+            assert_eq!(activity["idle"], json!(false), "{activity}");
+
+            // Any other value of the header is not the mark.
+            tokio::time::sleep(TTL).await;
+            poll(&base, Some("foreground"), Duration::from_millis(1)).await;
+            let activity = health(&state).await["activity"].clone();
+            assert!(
+                activity["idleForMs"].as_u64().unwrap() < 1_000,
+                "{activity}"
             );
         });
     });

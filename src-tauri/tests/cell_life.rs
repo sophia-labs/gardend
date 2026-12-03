@@ -590,6 +590,139 @@ fn cell_life_a_socket_that_keeps_editing_keeps_the_cell_awake() {
     assert!(logs(&root, "one").contains("stop (idle)"));
 }
 
+/// One request of a poller: a document read, or an MCP call, marked `x-sophia-activity: <mark>`
+/// when a mark is given (as the door passes it on). `None` when the cell did not answer; else
+/// the status and the body.
+async fn poll_once(
+    client: &reqwest::Client,
+    api: &LoopbackEndpoint,
+    mark: Option<&str>,
+    mcp: bool,
+) -> Option<(StatusCode, String)> {
+    let base = format!("http://127.0.0.1:{}", api.port);
+    let request = if mcp {
+        client
+            .post(format!("{base}/mcp"))
+            .json(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+    } else {
+        client.get(format!("{base}/documents/{GRAPH}/polled-0"))
+    };
+    let mut request = request.bearer_auth(&api.token);
+    if let Some(mark) = mark {
+        request = request.header("x-sophia-activity", mark);
+    }
+    let response = request.send().await.ok()?;
+    let status = response.status();
+    // The whole body: the request counts as in flight until its body ends.
+    let body = response.text().await.ok()?;
+    Some((status, body))
+}
+
+/// A machine's poll marked `x-sophia-activity: background` (Shrubbery's room mirror; a keepwarm
+/// agent, once it marks itself) is served and does not keep the cell awake. With a 3 s idle period:
+/// a person's requests every 500 ms for 6 s keep the cell up; then the same poller, marked (reads
+/// and MCP calls alike), is served while the cell stops itself by its idle rule, still polling.
+#[test]
+fn cell_life_a_background_poller_does_not_keep_the_cell_awake() {
+    let root = ScratchDir::new("cell-background");
+    let cloud = root.child("cloud");
+    let runtime = runtime();
+    let profile = disk(&root, "one");
+    let mut one = spawn(
+        &root,
+        "one",
+        &profile,
+        &cloud,
+        &[("GARDEN_IDLE_TTL_SECONDS", "3".into())],
+    );
+    let api = ready(&root, &profile, &runtime);
+    write_some(&runtime, &api, "polled", 1, "read by a poller");
+    let client = reqwest::Client::new();
+
+    // A person, every 500 ms for twice the idle period: the cell stays up.
+    let person_until = Instant::now() + Duration::from_secs(6);
+    let mut round = 0;
+    while Instant::now() < person_until {
+        let reply = runtime.block_on(poll_once(&client, &api, None, round % 2 == 1));
+        assert_eq!(
+            reply.as_ref().map(|(status, _)| *status),
+            Some(StatusCode::OK),
+            "{reply:?}\n{}",
+            logs(&root, "one")
+        );
+        let (_, health) = runtime.block_on(api.health());
+        assert!(
+            health["activity"]["idleForMs"].as_u64().unwrap() < 3_000,
+            "{health}"
+        );
+        round += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(one.is_running(), "the cell slept while a person polled");
+
+    // The same poller, marked background, until the process is gone. Every poll is served until
+    // the stop begins (then admission is closed: 503 cell_draining, or no answer).
+    let machine_from = Instant::now();
+    let (mut served, mut refused, mut unanswered) = (0, 0, 0);
+    let mut last_start: Option<Instant> = None;
+    let mut widest_gap = Duration::ZERO;
+    while one.is_running() {
+        assert!(
+            machine_from.elapsed() < Duration::from_secs(30),
+            "a background poller kept the cell awake for {:?} ({served} polls served)\n{}",
+            machine_from.elapsed(),
+            logs(&root, "one")
+        );
+        let start = Instant::now();
+        if let Some(last) = last_start {
+            widest_gap = widest_gap.max(start - last);
+        }
+        last_start = Some(start);
+        match runtime.block_on(poll_once(&client, &api, Some("background"), round % 2 == 1)) {
+            Some((StatusCode::OK, body)) => {
+                assert_eq!(refused, 0, "served after the stop began: {body}");
+                served += 1
+            }
+            Some((StatusCode::SERVICE_UNAVAILABLE, body)) if body.contains("cell_draining") => {
+                refused += 1
+            }
+            None => unanswered += 1,
+            other => panic!(
+                "unexpected reply to a background poll: {other:?}\n{}",
+                logs(&root, "one")
+            ),
+        }
+        round += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let stopped_after = machine_from.elapsed();
+    // The poller never left the cell alone for an idle period: the cell slept while it polled.
+    assert!(
+        widest_gap < Duration::from_millis(2_500),
+        "the poller paused {widest_gap:?}; the run proves nothing"
+    );
+    assert!(
+        served >= 3,
+        "{served} background polls served, {refused} refused, {unanswered} unanswered"
+    );
+    eprintln!(
+        "background poller: {served} served, {refused} refused while draining, {unanswered} \
+         unanswered; the cell stopped {stopped_after:?} after the person's last request; widest \
+         gap between polls {widest_gap:?}"
+    );
+    assert_eq!(
+        exit_code(&mut one, Duration::from_secs(60)),
+        Some(Some(0)),
+        "{}",
+        logs(&root, "one")
+    );
+    assert!(
+        logs(&root, "one").contains("stop (idle)"),
+        "{}",
+        logs(&root, "one")
+    );
+}
+
 /// A second SIGTERM during the stop sequence hurries it and harms nothing. The object store is
 /// unreachable, so the final checkpoint would spend seconds retrying; the second signal arrives
 /// once the journal is sealed and shipped, the stop stops waiting for the checkpoint, the cell

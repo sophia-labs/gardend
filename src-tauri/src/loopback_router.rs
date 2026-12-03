@@ -275,7 +275,17 @@ async fn cell_activity_middleware(
             .into_response();
     }
 
-    let request_lease = match state.lifecycle.admit_request() {
+    // A request its client marks `x-sophia-activity: background` (a poll, a mirror's re-read: no
+    // person waits on it) is served and counted in flight, but never moves the idle clock, so a
+    // machine cannot keep a graph awake by asking (runaway-hazards R1, the engine's half; the door
+    // passes the mark on). A WebSocket upgrade's socket is activity whatever its mark.
+    let activity = crate::cell_lifecycle::RequestActivity::from_mark(
+        request
+            .headers()
+            .get(crate::cell_lifecycle::ACTIVITY_HEADER)
+            .map(|value| value.as_bytes()),
+    );
+    let request_lease = match state.lifecycle.admit(activity) {
         Ok(lease) => lease,
         Err(_) => {
             let mut response = (

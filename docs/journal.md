@@ -316,8 +316,8 @@ The hooks (`durable_plane::hooks`) reach the journaled plane activated for the p
   under that lock, so this waits out a write in between), then waits until every record issued so far has committed
   (at most 4 s, inside the delivery's 5 s bound); otherwise the socket is closed with 4503 and its client reconnects.
   A socket that connects in the middle of a commit is therefore never sent a frame a crash could still lose.
-- **Socket close codes.** 4408 `idle`: the socket carried no document edit for the idle period (do not reconnect until
-  the person is active again). 4503: this cell cannot store changes now, reconnect and re-send: the journal lags or
+- **Socket close codes.** 4408 `idle`: the socket carried no document edit for the idle period, closed on its own or
+  when the cell's idle rule fires (do not reconnect until the person is active again). 4503: this cell cannot store changes now, reconnect and re-send: the journal lags or
   has stopped (the reason says which), the room's state could not be stored in time for a sync reply, or the cell is
   stopping (`the cell is stopping; reconnect to resend`; the next connection reaches the graph's next cell). 4403,
   4409, 4410, 4400 are the visitor and ledger codes, unchanged.

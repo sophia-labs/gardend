@@ -17,6 +17,7 @@ use super::ledger_room::LedgerRoom;
 use crate::app_error::PersistenceError;
 use crate::app_runtime::AppHandle;
 use crate::app_runtime::Manager;
+use crate::cell_lifecycle::DrainCause;
 use crate::storage_atomic::{
     atomic_temp_path, sync_parent_dir, write_bytes_atomic_durable, Durability,
 };
@@ -3932,19 +3933,26 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                 .await;
                 break;
             }
-            // The cell is stopping (a journaled plane only): the client reconnects, through the
-            // graph's authority, to the next cell, and re-sends what it holds (4503).
-            _ = async {
-                if journaled {
-                    activity.cell_stopping().await
-                } else {
-                    std::future::pending::<()>().await
+            // The cell is draining. An idle drain (any plane): this socket has carried no edit
+            // for the idle period, so it is closed as a quiet socket is (4408: do not reconnect
+            // until the person acts), as the door's idle sleep closes it. A stop (a journaled
+            // plane only): the client reconnects, through the graph's authority, to the next
+            // cell, and re-sends what it holds (4503).
+            cause = async {
+                match activity.cell_stopping().await {
+                    DrainCause::Idle => DrainCause::Idle,
+                    DrainCause::Stop if journaled => DrainCause::Stop,
+                    DrainCause::Stop => std::future::pending().await,
                 }
             } => {
-                log::info!("closing websocket room for {graph_id}: the cell is stopping");
+                let (code, reason) = match cause {
+                    DrainCause::Idle => (SOCKET_IDLE_CLOSE, "idle"),
+                    DrainCause::Stop => (JOURNAL_UNAVAILABLE_CLOSE, CELL_STOPPING_REASON),
+                };
+                log::info!("closing websocket room for {graph_id}: the cell is draining ({cause:?})");
                 let _ = tokio::time::timeout(
                     WS_STATE_SEND_TIMEOUT,
-                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, CELL_STOPPING_REASON)),
+                    sink.send(close_with(code, reason)),
                 )
                 .await;
                 break;

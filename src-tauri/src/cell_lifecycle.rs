@@ -17,6 +17,8 @@
 //! outside last use this cell? Only external activity moves it: an admitted
 //! HTTP/MCP request (and the end of its response), a WebSocket upgrade, and a
 //! document edit a peer sends over a socket (`SocketActivity::edit_received`).
+//! A request its client marks `x-sophia-activity: background` (a poll, a
+//! mirror's re-read) is served and counted in flight, but never moves it.
 //! Everything the cell does for itself (flush timers, projection passes, the
 //! ledger fold and its retries, imports, durable jobs, backups, housekeeping)
 //! holds a lease that *blocks* a drain while it runs and never moves the clock,
@@ -33,7 +35,13 @@ use std::{
 use tokio::sync::Notify;
 
 use crate::cell_lifecycle_core::{nanos, LifecycleCore};
-pub use crate::cell_lifecycle_core::{AdmissionClosed, CellActivitySnapshot, CellPhase};
+pub use crate::cell_lifecycle_core::{
+    AdmissionClosed, CellActivitySnapshot, CellPhase, DrainCause, RequestActivity,
+};
+
+/// The request header a client marks machine traffic with (`background`), as the door passes it
+/// on (`RequestActivity::from_mark` reads it as the door does).
+pub(crate) const ACTIVITY_HEADER: &str = "x-sophia-activity";
 
 pub struct CellLifecycle {
     /// Zero on the core's clock.
@@ -133,16 +141,32 @@ impl CellLifecycle {
         self.lock().is_draining()
     }
 
-    /// Admit one non-probe HTTP request. The check and increment share the same
-    /// lock as `try_begin_idle_drain`, closing the accept-vs-drain race.
+    /// Why the cell is draining; `None` while it runs.
+    pub fn drain_cause(&self) -> Option<DrainCause> {
+        self.lock().drain_cause()
+    }
+
+    /// Admit one non-probe HTTP request (external activity). The check and
+    /// increment share the same lock as `try_begin_idle_drain`, closing the
+    /// accept-vs-drain race.
     pub fn admit_request(self: &Arc<Self>) -> Result<RequestLease, AdmissionClosed> {
+        self.admit(RequestActivity::External)
+    }
+
+    /// Admit one non-probe HTTP request as `activity`: a background request is
+    /// counted in flight like any other and never moves the idle clock.
+    pub fn admit(
+        self: &Arc<Self>,
+        activity: RequestActivity,
+    ) -> Result<RequestLease, AdmissionClosed> {
         let mut state = self.lock();
         let now = self.now();
-        state.admit_request(now)?;
+        state.admit_request(now, activity)?;
         drop(state);
         self.changed.notify_waiters();
         Ok(RequestLease {
             lifecycle: Arc::clone(self),
+            activity,
         })
     }
 
@@ -212,8 +236,9 @@ impl CellLifecycle {
         self.changed.notify_waiters();
     }
 
-    /// Atomically enter `Draining` iff the TTL has elapsed and every counted
-    /// activity class is empty.
+    /// Atomically enter `Draining` (cause `Idle`) iff the TTL has elapsed with no
+    /// request, background lease or job in flight. A socket still open has been
+    /// quiet for the whole period; the drain closes it (4408).
     pub fn try_begin_idle_drain(&self, now: Instant, idle_ttl: Duration) -> bool {
         let began = self
             .lock()
@@ -289,10 +314,10 @@ impl CellLifecycle {
         }
     }
 
-    fn request_finished(&self) {
+    fn request_finished(&self, activity: RequestActivity) {
         let mut state = self.lock();
         let now = self.now();
-        state.request_finished(now);
+        state.request_finished(now, activity);
         drop(state);
         self.changed.notify_waiters();
     }
@@ -311,11 +336,12 @@ impl CellLifecycle {
 #[must_use = "the request remains active until this lease is dropped"]
 pub struct RequestLease {
     lifecycle: Arc<CellLifecycle>,
+    activity: RequestActivity,
 }
 
 impl Drop for RequestLease {
     fn drop(&mut self) {
-        self.lifecycle.request_finished();
+        self.lifecycle.request_finished(self.activity);
     }
 }
 
@@ -359,15 +385,17 @@ impl SocketActivity {
         state.edit_received(self.id, now);
     }
 
-    /// Resolves once the cell has begun draining (a stop): the socket loop of a cell that
-    /// comes and goes then closes the socket so the client reconnects to the graph's next cell.
-    pub async fn cell_stopping(&self) {
+    /// Resolves once the cell has begun draining, with why. An idle drain: the socket
+    /// has been quiet for the idle period, and its loop closes it with 4408 (do not
+    /// reconnect until the person acts). A stop: the socket loop of a cell that comes and
+    /// goes closes it so the client reconnects to the graph's next cell.
+    pub async fn cell_stopping(&self) -> DrainCause {
         loop {
             let changed = self.lifecycle.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.lifecycle.is_draining() {
-                return;
+            if let Some(cause) = self.lifecycle.drain_cause() {
+                return cause;
             }
             changed.await;
         }
@@ -437,20 +465,24 @@ mod tests {
         assert!(lifecycle.admit_request().is_err());
     }
 
+    /// A socket's opening is activity: no idle drain for a whole period after it. Once it
+    /// has been quiet for the period it does not hold the cell (see
+    /// `a_quiet_open_socket_does_not_hold_the_idle_drain`).
     #[test]
-    fn websocket_holds_activity_through_an_otherwise_idle_window() {
+    fn a_socket_opening_is_activity_for_a_whole_idle_period() {
         let lifecycle = Arc::new(CellLifecycle::new());
         let socket = lifecycle.open_websocket().expect("socket opens");
         assert!(!lifecycle.try_begin_idle_drain(
-            Instant::now() + Duration::from_secs(600),
+            Instant::now() + Duration::from_secs(29),
             Duration::from_secs(30)
         ));
-        drop(socket);
-        assert_eq!(lifecycle.snapshot().open_websockets, 0);
+        assert_eq!(lifecycle.snapshot().open_websockets, 1);
         assert!(lifecycle.try_begin_idle_drain(
             Instant::now() + Duration::from_secs(31),
             Duration::from_secs(30)
         ));
+        assert_eq!(lifecycle.drain_cause(), Some(DrainCause::Idle));
+        drop(socket);
     }
 
     #[test]
@@ -635,6 +667,105 @@ mod tests {
         let activity = socket.activity();
         let quiet = tokio::time::timeout(WINDOW * 3, activity.quiet_past_idle_period()).await;
         assert!(quiet.is_err(), "with no idle TTL nothing is ever quiet");
+    }
+
+    /// What the cell reports as idle is what its own idle exit does (the Kani harness
+    /// `the_idle_report_implies_an_idle_drain` found where they differed): a socket open that has
+    /// carried no edit for the idle period does not hold the cell, as the door's idle sleep does not
+    /// wait for it either.
+    #[test]
+    fn a_quiet_open_socket_does_not_hold_the_idle_drain() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        lifecycle.set_idle_ttl(Some(WINDOW));
+        let socket = lifecycle.open_websocket().unwrap();
+        std::thread::sleep(WINDOW + HALF);
+        let snapshot = lifecycle.snapshot();
+        assert!(snapshot.is_idle(), "{snapshot:?}");
+        assert!(
+            lifecycle.try_begin_idle_drain(Instant::now(), WINDOW),
+            "the cell reports itself idle and refuses its idle drain: {snapshot:?}"
+        );
+        // The socket learns why, and its loop closes it with 4408 (rooms.rs).
+        let cause = futures_util::FutureExt::now_or_never(socket.activity().cell_stopping());
+        assert_eq!(cause, Some(DrainCause::Idle));
+        drop(socket);
+    }
+
+    /// The engine's own idle exit (`wait_until_idle`) does not wait for a quiet socket.
+    #[tokio::test]
+    async fn the_idle_exit_comes_with_a_quiet_socket_open() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        lifecycle.set_idle_ttl(Some(WINDOW));
+        let socket = lifecycle.open_websocket().unwrap();
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(5), lifecycle.wait_until_idle(WINDOW))
+            .await
+            .expect("the idle exit comes with a quiet socket open");
+        assert!(started.elapsed() >= WINDOW - Duration::from_millis(20));
+        assert_eq!(lifecycle.drain_cause(), Some(DrainCause::Idle));
+        assert_eq!(socket.activity().cell_stopping().await, DrainCause::Idle);
+        drop(socket);
+    }
+
+    /// A stop says so: the socket's loop closes it for a reconnect, not as idle.
+    #[tokio::test]
+    async fn a_stop_tells_the_socket_it_is_a_stop() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        let socket = lifecycle.open_websocket().unwrap();
+        assert!(lifecycle.begin_draining());
+        assert!(!lifecycle.try_begin_idle_drain(
+            Instant::now() + Duration::from_secs(600),
+            Duration::from_secs(1)
+        ));
+        assert_eq!(socket.activity().cell_stopping().await, DrainCause::Stop);
+        drop(socket);
+    }
+
+    /// A request marked background is counted in flight (a drain waits for it) and never moves
+    /// the idle clock, at admission or when its response ends; a person's request does both.
+    #[test]
+    fn a_background_request_is_in_flight_but_never_moves_the_idle_clock() {
+        let lifecycle = Arc::new(CellLifecycle::new());
+        std::thread::sleep(HALF);
+        let machine = lifecycle.admit(RequestActivity::Background).unwrap();
+        let snapshot = lifecycle.snapshot();
+        assert_eq!(snapshot.in_flight_requests, 1);
+        assert_eq!(snapshot.background_requests, 1);
+        assert!(!lifecycle.try_begin_idle_drain(Instant::now() + WINDOW, WINDOW));
+        std::thread::sleep(HALF);
+        drop(machine);
+        assert_eq!(lifecycle.snapshot().background_requests, 0);
+        // 240 ms since the lifecycle began, nothing external since: idle.
+        assert!(
+            lifecycle.try_begin_idle_drain(Instant::now(), WINDOW),
+            "a background request moved the idle clock: {:?}",
+            lifecycle.snapshot()
+        );
+
+        let lifecycle = Arc::new(CellLifecycle::new());
+        std::thread::sleep(HALF);
+        drop(lifecycle.admit(RequestActivity::External).unwrap());
+        std::thread::sleep(HALF);
+        assert!(!lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+    }
+
+    #[test]
+    fn the_background_mark_is_read_as_the_door_writes_it() {
+        for mark in ["background", "Background", " BACKGROUND\t"] {
+            assert_eq!(
+                RequestActivity::from_mark(Some(mark.as_bytes())),
+                RequestActivity::Background,
+                "{mark:?}"
+            );
+        }
+        for mark in ["", "foreground", "backgrounds", "back ground"] {
+            assert_eq!(
+                RequestActivity::from_mark(Some(mark.as_bytes())),
+                RequestActivity::External,
+                "{mark:?}"
+            );
+        }
+        assert_eq!(RequestActivity::from_mark(None), RequestActivity::External);
     }
 
     #[tokio::test]

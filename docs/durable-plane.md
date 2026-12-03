@@ -228,11 +228,16 @@ checkpoint refused on the epoch stops the journal as fenced, so the cell exits 4
 
 The idle rule (edge design section 5.2): with `GARDEN_IDLE_TTL_SECONDS` set, the cell stops that long after the later
 of the last external request and the last document edit on any socket. Only external activity moves the clock: an
-admitted request, a socket opening, a peer's document edit (a frame applied to a room, so a journaled edit). Journal
+admitted request, a socket opening, a peer's document edit (a frame applied to a room, so a journaled edit). A request
+marked `x-sophia-activity: background` (a poll, a mirror's re-read; the door passes the mark on) is served and counted
+in flight, but never moves the clock (`activity.backgroundRequests` on `/health` counts those in flight). Journal
 shipping, checkpoints, replay, re-projection, the ledger fold and every other background job never do; they hold a
 lease that delays the stop while they run. A socket that carries no edit for the idle period is closed with **4408**
-and stops counting. When the rule fires the cell runs the stop sequence and exits 0. The supervisor can also decide on
-its own (`cell.idle` on `/health`) and send SIGTERM.
+and stops counting; it never holds the rule back (its opening and edits move the clock, so when the rule fires every
+socket still open has been quiet that long, and the stop closes it with 4408 too). `activity.idle` on `/health` is
+true exactly when the rule would fire (a Kani proof, `src-tauri/kani/cell-lifecycle`). When the rule fires the cell
+runs the stop sequence and exits 0. The supervisor can also decide on its own (`activity.idleForMs` on `/health`) and
+send SIGTERM.
 
 ### Stop
 
@@ -240,7 +245,7 @@ On SIGTERM (Cloudflare allows 15 minutes, then SIGKILL), SIGINT, or the idle rul
 
 | Step | Bound | |
 |---|---|---|
-| Admission closes | at once | a write is refused before any effect with `storage unavailable: the cell is stopping; retry shortly`; new requests get `503 cell_draining`; every socket on a journaled room is closed with **4503** (`the cell is stopping; reconnect to resend`) |
+| Admission closes | at once | a write is refused before any effect with `storage unavailable: the cell is stopping; retry shortly`; new requests get `503 cell_draining`; on a stop, every socket on a journaled room is closed with **4503** (`the cell is stopping; reconnect to resend`); on the idle rule, every socket still open (quiet for the idle period) is closed with **4408** |
 | Drain | `GARDEN_STOP_DRAIN_SECONDS`, else `GARDEN_QUIESCE_TIMEOUT_SECONDS`, else 60 s | admitted requests finish (their writes are confirmed or refused); background work in flight ends |
 | Seal and ship | `GARDEN_STOP_SEAL_SECONDS` (30 s) | the dirty rooms are written, the open batch sealed, every batch committed in the sink: from here nothing acknowledged or applied is only on this machine |
 | Final checkpoint | `GARDEN_STOP_CHECKPOINT_SECONDS` (480 s) | shortens the next boot's replay; if it cannot be taken (the object store is unreachable, the bound passes) the stop goes on and the log says `the final checkpoint could not be taken ...; the journal holds every acknowledged write` |
