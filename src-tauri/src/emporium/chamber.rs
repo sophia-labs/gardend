@@ -106,6 +106,10 @@ fn ok_result(
         "namespace": contract.primary_namespace(),
         "classCatalog": crate::emporium::type_catalog::class_catalog(contract, version),
     });
+    let traits = crate::emporium::type_catalog::trait_catalog(contract);
+    if !traits.is_empty() {
+        result["traits"] = json!(traits);
+    }
     let warnings = crate::emporium::type_catalog::schema_size_warnings(contract);
     if !warnings.is_empty() {
         result["warnings"] = json!(warnings);
@@ -145,24 +149,40 @@ pub(crate) async fn propose_domain_ontology(
         .map_err(|e| AppError::internal(format!("propose_domain_ontology: open store: {e}")))?;
 
     // ── parse the proposed contract (object, JSON string, or compact classes) ──
-    let contract_value: Value = if let Some(obj) =
-        arguments.get("contract").filter(|v| v.is_object())
-    {
-        obj.clone()
-    } else if let Some(s) = str_arg(arguments, &["contractJson", "contract_json"]) {
-        serde_json::from_str(&s).map_err(|e| {
-            AppError::validation(format!(
-                "propose_domain_ontology: contractJson is not valid JSON: {e}"
-            ))
-        })?
-    } else if let Some(classes) = arguments.get("classes").and_then(Value::as_array) {
-        compact_contract_value(&store, &graph_id, arguments, classes)?
-    } else {
-        return Err(AppError::validation(
-            "propose_domain_ontology: provide the proposed ontology as 'contract' (object), \
-             'contractJson' (string), or the compact form 'classes' (a list, with an optional 'vocab')",
-        ));
-    };
+    let compact_classes = arguments.get("classes").and_then(Value::as_array);
+    let compact_traits = arguments.get("traits").and_then(Value::as_array);
+    let mut contract_value: Value =
+        if let Some(obj) = arguments.get("contract").filter(|v| v.is_object()) {
+            obj.clone()
+        } else if let Some(s) = str_arg(arguments, &["contractJson", "contract_json"]) {
+            serde_json::from_str(&s).map_err(|e| {
+                AppError::validation(format!(
+                    "propose_domain_ontology: contractJson is not valid JSON: {e}"
+                ))
+            })?
+        } else if compact_classes.is_some() || compact_traits.is_some() {
+            compact_contract_value(
+                &store,
+                &graph_id,
+                arguments,
+                compact_classes.map(Vec::as_slice).unwrap_or_default(),
+                compact_traits.map(Vec::as_slice).unwrap_or_default(),
+            )?
+        } else {
+            return Err(AppError::validation(
+                "propose_domain_ontology: provide the proposed ontology as 'contract' (object), \
+             'contractJson' (string), or the compact form 'classes' (a list, with optional \
+             'traits' and 'vocab')",
+            ));
+        };
+    // Traits (E1): every class carries the fields of the traits it uses, so
+    // the stored contract is flat for every reader. (The compact form has
+    // already done this; expanding again changes nothing.)
+    if contract_value.is_object() {
+        crate::emporium::type_catalog::expand_traits(&mut contract_value).map_err(|reason| {
+            AppError::validation(format!("propose_domain_ontology rejected: {reason}"))
+        })?;
+    }
 
     // The canonical contractJson literal we STORE: serialize the parsed object
     // deterministically (serde_json::to_string sorts nothing, but the value came
@@ -294,10 +314,11 @@ pub(crate) async fn propose_domain_ontology(
 }
 
 /// The compact definition form (D3): `{vocab?, version?, title?,
-/// description?, classes:[{name, label?, plural?, description?, fields:[{key,
-/// label?, datatype, required?, multi?, description?, class?}],
-/// presentation?}], removeClasses?}` → the full contract JSON
-/// ([`crate::emporium::type_catalog::compact_types_contract`]): namespace
+/// description?, traits?:[{name, description?, fields}], classes:[{name,
+/// label?, plural?, description?, uses?, fields:[{key, label?, datatype,
+/// required?, multi?, description?, class?, oneOf?, to?}], presentation?}],
+/// removeClasses?}` → the full contract JSON
+/// ([`crate::emporium::type_catalog::compact_types_contract_with_traits`]): namespace
 /// `urn:sophia:type:<graphId>:<vocab>#`, prefix `t-<graph-slug>`,
 /// `write_target` `projection:types`, the next whole version of `vocab`
 /// (default `workspace`), the prior active version's classes kept unless
@@ -307,9 +328,10 @@ fn compact_contract_value(
     graph_id: &str,
     arguments: &Value,
     classes: &[Value],
+    traits: &[Value],
 ) -> AppResult<Value> {
     use crate::emporium::type_catalog::{
-        compact_types_contract, next_types_version, DEFAULT_TYPES_VOCAB,
+        compact_types_contract_with_traits, next_types_version, DEFAULT_TYPES_VOCAB,
     };
     let reject = |reason: String| {
         AppError::validation(format!("propose_domain_ontology rejected: {reason}"))
@@ -339,13 +361,14 @@ fn compact_contract_value(
         .map(str::to_string)
         .collect();
     let build = |version: &str| {
-        compact_types_contract(
+        compact_types_contract_with_traits(
             graph_id,
             &vocab,
             version,
             str_arg(arguments, &["title"]).as_deref(),
             str_arg(arguments, &["description"]).as_deref(),
             classes,
+            traits,
             &remove,
             prior_value.as_ref(),
         )

@@ -20,7 +20,11 @@
 //! The definition-time gate ([`validate_type_contract`]) refuses what these
 //! faces cannot derive honestly: a nested class that is not in the
 //! vocabulary, a cycle, nesting deeper than three, two fields with one key,
-//! and a presentation that names a field the class does not have.
+//! a field named with a record key the write lane reserves, a link to a class
+//! the vocabulary lacks, `oneOf` off a text field, an undeclared trait, and a
+//! presentation that names a field the class does not have. Traits (E1) are
+//! expanded into the classes that use them before anything is stored
+//! ([`expand_traits`]).
 
 use oxigraph::store::Store;
 use serde_json::{json, Map, Value};
@@ -178,11 +182,31 @@ pub(crate) fn ordered_fields(class: &ClassSpec) -> Vec<Field<'_>> {
 /// What `propose_domain_ontology` refuses beyond its namespace and SHACL
 /// gates, so every derived face is honest: nesting (a nested class must be a
 /// class of this vocabulary with a shape, no cycle, depth at most three), keys
-/// (two fields of one class may not share a local name), and presentation
-/// (every key it names is a field of the class; kinds are DisplayKinds; roles
-/// name text fields). Built-in goldens are never run through it.
+/// (two fields of one class may not share a local name; no field may use a
+/// record key the write lane reserves), links (`to` names classes of this
+/// vocabulary with a shape, or `"any"`), controlled values (`oneOf` only on a
+/// `string` field, non-empty, distinct), traits (a class uses declared ones),
+/// and presentation (every key it names is a field of the class; kinds are
+/// DisplayKinds; roles name text fields). Built-in goldens are never run
+/// through it.
 pub(crate) fn validate_type_contract(contract: &VocabularyContract) -> Result<(), String> {
+    validate_reserved_keys(contract)?;
+    for (trait_name, spec) in &contract.traits {
+        for (curie, pred) in &spec.predicates {
+            validate_field(
+                contract,
+                &format!("trait {trait_name}"),
+                predicate_key(curie),
+                pred,
+            )?;
+        }
+    }
     for (class_name, class) in &contract.classes {
+        for used in &class.uses {
+            if !contract.traits.contains_key(used) {
+                return Err(unknown_trait(contract, class_name, used));
+            }
+        }
         let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
         for (curie, pred) in &class.predicates {
             let key = predicate_key(curie);
@@ -192,37 +216,7 @@ pub(crate) fn validate_type_contract(contract: &VocabularyContract) -> Result<()
                      give each field its own local name"
                 ));
             }
-            match (pred.datatype, pred.class.as_deref()) {
-                (Datatype::object, None) => {
-                    return Err(format!(
-                        "{class_name}.{key} is a nested object but names no class \
-                         (datatype \"object\" needs \"class\": another class of this vocabulary)"
-                    ))
-                }
-                (Datatype::object, Some(nested)) => {
-                    if !contract.classes.contains_key(nested) {
-                        return Err(format!(
-                            "{class_name}.{key} nests {nested}, which is not a class of \
-                             vocabulary {}",
-                            contract.name
-                        ));
-                    }
-                    if !class_has_shape(contract, nested) {
-                        return Err(format!(
-                            "{class_name}.{key} nests {nested}, which has no rdf:type in the \
-                             vocabulary's own namespace, so it has no shape to conform to"
-                        ));
-                    }
-                }
-                (_, Some(_)) => {
-                    return Err(format!(
-                        "{class_name}.{key} names a class but its datatype is {}; \
-                         only datatype \"object\" nests a class",
-                        pred.datatype.token()
-                    ))
-                }
-                _ => {}
-            }
+            validate_field(contract, class_name, key, pred)?;
         }
         validate_presentation(class_name, class)?;
     }
@@ -232,6 +226,201 @@ pub(crate) fn validate_type_contract(contract: &VocabularyContract) -> Result<()
             return Err(format!(
                 "{class_name} nests {depth} levels deep; at most {MAX_NESTING_DEPTH} levels of \
                  nested objects are allowed (link deeper structure by IRI instead)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// E1 item 1: no field (of a class, or of a trait) may be named with a
+/// record key the typed write lane reads itself
+/// ([`crate::emporium::write::reserved_record_keys`], the lists the lane
+/// refuses and consumes): no record could carry it. Every offending field is
+/// named at once, with the whole reserved list.
+fn validate_reserved_keys(contract: &VocabularyContract) -> Result<(), String> {
+    let reserved = crate::emporium::write::reserved_record_keys();
+    let mut offenders: Vec<String> = Vec::new();
+    // A field a trait supplies is named once, on the trait (where it is fixed).
+    for (class_name, class) in &contract.classes {
+        for (curie, pred) in &class.predicates {
+            let key = predicate_key(curie);
+            if reserved.contains(&key) && pred.from_trait.is_none() {
+                offenders.push(format!("class {class_name} field {key:?}"));
+            }
+        }
+    }
+    for (trait_name, spec) in &contract.traits {
+        for curie in spec.predicates.keys() {
+            let key = predicate_key(curie);
+            if reserved.contains(&key) {
+                offenders.push(format!("trait {trait_name} field {key:?}"));
+            }
+        }
+    }
+    if offenders.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: a field may not use a record key the typed write lane reserves (emporium_write \
+         reads these keys itself, so no record could ever carry such a field); rename the \
+         field. Reserved keys: {}",
+        offenders.join(", "),
+        reserved.join(", ")
+    ))
+}
+
+/// "class X uses trait Y, which this ontology does not declare …".
+fn unknown_trait(contract: &VocabularyContract, class_name: &str, used: &str) -> String {
+    let declared: Vec<&str> = contract.traits.keys().map(String::as_str).collect();
+    format!(
+        "class {class_name} uses trait {used:?}, which this ontology does not declare{} \
+         (its traits: {})",
+        crate::emporium::typed_values::did_you_mean(used, &declared),
+        if declared.is_empty() {
+            "none".to_string()
+        } else {
+            declared.join(", ")
+        }
+    )
+}
+
+/// One field's own rules, wherever it is declared (`owner` is a class name,
+/// or `trait <Name>`): a nested `object` names a class of this vocabulary
+/// with a shape; only `object` names a `class`; a `link` names its targets
+/// with `to` (classes of this vocabulary with a shape, or `"any"`); only a
+/// `string` field has `oneOf`, a non-empty list of distinct values.
+fn validate_field(
+    contract: &VocabularyContract,
+    owner: &str,
+    key: &str,
+    pred: &PredicateSpec,
+) -> Result<(), String> {
+    match (pred.datatype, pred.class.as_deref()) {
+        (Datatype::object, None) => {
+            return Err(format!(
+                "{owner}.{key} is a nested object but names no class \
+                 (datatype \"object\" needs \"class\": another class of this vocabulary)"
+            ))
+        }
+        (Datatype::object, Some(nested)) => {
+            if !contract.classes.contains_key(nested) {
+                return Err(format!(
+                    "{owner}.{key} nests {nested}, which is not a class of \
+                     vocabulary {}",
+                    contract.name
+                ));
+            }
+            if !class_has_shape(contract, nested) {
+                return Err(format!(
+                    "{owner}.{key} nests {nested}, which has no rdf:type in the \
+                     vocabulary's own namespace, so it has no shape to conform to"
+                ));
+            }
+        }
+        (Datatype::link, Some(_)) => {
+            return Err(format!(
+                "{owner}.{key} is a link: name the classes it may point at with \"to\" \
+                 (a list of class names of this vocabulary, or \"any\"), not with \"class\""
+            ))
+        }
+        (_, Some(_)) => {
+            return Err(format!(
+                "{owner}.{key} names a class but its datatype is {}; \
+                 only datatype \"object\" nests a class",
+                pred.datatype.token()
+            ))
+        }
+        _ => {}
+    }
+    match (pred.datatype, pred.to.as_ref()) {
+        (Datatype::link, None) => {
+            return Err(format!(
+                "{owner}.{key} is a link but says nothing about its target: give \"to\", a \
+                 list of class names of this vocabulary, or \"any\""
+            ))
+        }
+        (Datatype::link, Some(to)) => validate_link_to(contract, owner, key, to)?,
+        (_, Some(_)) => {
+            return Err(format!(
+                "{owner}.{key} has \"to\" but its datatype is {}; only datatype \"link\" \
+                 takes \"to\" (datatype \"uri\" is an unchecked IRI)",
+                pred.datatype.token()
+            ))
+        }
+        (_, None) => {}
+    }
+    if let Some(values) = &pred.one_of {
+        if pred.datatype != Datatype::string {
+            return Err(format!(
+                "{owner}.{key} has oneOf but its datatype is {}; controlled values are for \
+                 datatype \"string\"",
+                pred.datatype.token()
+            ));
+        }
+        if values.is_empty() {
+            return Err(format!(
+                "{owner}.{key}: oneOf is empty; list the values {key} may take"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for value in values {
+            if value.trim().is_empty() {
+                return Err(format!("{owner}.{key}: oneOf lists an empty value"));
+            }
+            if !seen.insert(value.as_str()) {
+                return Err(format!("{owner}.{key}: oneOf lists {value:?} twice"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A link's `to`: `"any"` alone, or classes of this vocabulary that have a
+/// type in its own namespace (what a target's `rdf:type` is checked against).
+fn validate_link_to(
+    contract: &VocabularyContract,
+    owner: &str,
+    key: &str,
+    to: &crate::emporium::contract::LinkTo,
+) -> Result<(), String> {
+    use crate::emporium::contract::{LinkTo, LINK_TO_ANY};
+    let names: Vec<&str> = match to {
+        LinkTo::One(name) => vec![name.as_str()],
+        LinkTo::Many(names) => names.iter().map(String::as_str).collect(),
+    };
+    if names.is_empty() {
+        return Err(format!(
+            "{owner}.{key}: \"to\" is empty; name the classes a {key} may point at, or \"any\""
+        ));
+    }
+    if to.classes().is_none() {
+        return Ok(());
+    }
+    let classes: Vec<&str> = contract.classes.keys().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if name == LINK_TO_ANY {
+            return Err(format!(
+                "{owner}.{key}: \"any\" stands alone in \"to\" (any typed object), never \
+                 beside class names"
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(format!("{owner}.{key}: \"to\" names {name} twice"));
+        }
+        if !contract.classes.contains_key(name) {
+            return Err(format!(
+                "{owner}.{key} links to {name}, which is not a class of vocabulary {}{} \
+                 (its classes: {})",
+                contract.name,
+                crate::emporium::typed_values::did_you_mean(name, &classes),
+                classes.join(", ")
+            ));
+        }
+        if !class_has_shape(contract, name) {
+            return Err(format!(
+                "{owner}.{key} links to {name}, which has no rdf:type in the vocabulary's own \
+                 namespace, so no object can be checked to be one"
             ));
         }
     }
@@ -385,6 +574,10 @@ fn class_object_schema(
             scalar => {
                 let mut schema = Map::new();
                 schema.insert("type".into(), json!(json_type(scalar)));
+                // Controlled values (E1): the only strings the class takes.
+                if let Some(values) = field.spec.one_of.as_ref().filter(|v| !v.is_empty()) {
+                    schema.insert("enum".into(), json!(values));
+                }
                 if !field.spec.multi {
                     if let Some(description) = &description {
                         schema.insert("description".into(), json!(description));
@@ -432,7 +625,7 @@ fn class_object_schema(
 
 fn json_type(datatype: Datatype) -> &'static str {
     match datatype {
-        Datatype::string | Datatype::uri | Datatype::dateTime => "string",
+        Datatype::string | Datatype::uri | Datatype::link | Datatype::dateTime => "string",
         Datatype::integer | Datatype::long => "integer",
         Datatype::float | Datatype::double => "number",
         Datatype::boolean => "boolean",
@@ -452,8 +645,12 @@ fn field_description(field: Field<'_>) -> Option<String> {
         (None, None) => String::new(),
     };
     let hint = match field.spec.datatype {
-        Datatype::uri => Some("an absolute IRI"),
-        Datatype::dateTime => Some("ISO 8601 date-time"),
+        Datatype::uri => Some("an absolute IRI".to_string()),
+        Datatype::link => Some(format!(
+            "the IRI of {}",
+            crate::emporium::typed_values::link_wanted(field.spec)
+        )),
+        Datatype::dateTime => Some("ISO 8601 date-time".to_string()),
         _ => None,
     };
     match (base.is_empty(), hint) {
@@ -504,10 +701,19 @@ pub(crate) fn class_catalog_entry(
                 let nested = field.spec.class.as_deref().unwrap_or_default();
                 entry.insert("class".into(), json!(class_iri(contract, nested)));
             }
+            if field.spec.datatype == Datatype::link {
+                entry.insert("to".into(), link_to_iris(contract, field.spec));
+            }
+            if let Some(values) = &field.spec.one_of {
+                entry.insert("oneOf".into(), json!(values));
+            }
+            if let Some(from) = &field.spec.from_trait {
+                entry.insert("trait".into(), json!(from));
+            }
             Value::Object(entry)
         })
         .collect();
-    json!({
+    let mut entry = json!({
         "iri": class_iri(contract, class_name),
         "name": class_name,
         "vocab": contract.name,
@@ -523,7 +729,50 @@ pub(crate) fn class_catalog_entry(
             .map(|p| serde_json::to_value(p).unwrap_or_else(|_| json!({})))
             .unwrap_or_else(|| json!({})),
         "jsonSchema": contract_class_to_json_schema(contract, class_name),
-    })
+    });
+    if !class.uses.is_empty() {
+        entry["uses"] = json!(class.uses);
+    }
+    entry
+}
+
+/// A link field's `to` as the catalogue gives it: the target classes' IRIs,
+/// or `"any"`.
+fn link_to_iris(contract: &VocabularyContract, spec: &PredicateSpec) -> Value {
+    match spec.to.as_ref().and_then(|to| to.classes()) {
+        Some(names) => json!(names
+            .iter()
+            .map(|name| class_iri(contract, name))
+            .collect::<Vec<_>>()),
+        None => json!(crate::emporium::contract::LINK_TO_ANY),
+    }
+}
+
+/// The vocabulary's traits (E1), each `{name, description, fields:[key…]}`:
+/// what `propose_domain_ontology` answers beside the class catalogue. The
+/// fields themselves are in every class that uses the trait.
+pub(crate) fn trait_catalog(contract: &VocabularyContract) -> Vec<Value> {
+    contract
+        .traits
+        .iter()
+        .map(|(name, spec)| {
+            json!({
+                "name": name,
+                "description": non_empty(spec.description.as_deref()),
+                "fields": spec
+                    .predicates
+                    .keys()
+                    .map(|curie| predicate_key(curie))
+                    .collect::<Vec<_>>(),
+                "usedBy": contract
+                    .classes
+                    .iter()
+                    .filter(|(_, class)| class.uses.contains(name))
+                    .map(|(class_name, _)| class_name.as_str())
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 /// Every class's catalogue entry, in class-name order.
@@ -861,29 +1110,128 @@ fn identifier(text: &str) -> bool {
         && text.len() <= 64
 }
 
-/// One compact class `{name, label?, plural?, description?, fields:[{key,
-/// label?, datatype, required?, multi?, description?, class?}],
-/// presentation?}` as the contract's class JSON, with every Emporium detail
-/// filled in: `rdf_types` in the graph's namespace, `subject_rule`
-/// `{graph_subject}:projection:types:<class-slug>:{localId}`, and the
-/// signature of a current-state, halt-enforced, materialized class. A
-/// `presentation` without `fieldOrder` takes the fields' order.
-fn compact_class(prefix: &str, value: &Value, index: usize) -> Result<(String, Value), String> {
+/// The datatypes a compact field may name (E1 adds `link`).
+pub(crate) const FIELD_DATATYPES: [&str; 10] = [
+    "string", "uri", "integer", "long", "float", "double", "boolean", "dateTime", "object", "link",
+];
+/// The keys a compact field takes.
+pub(crate) const FIELD_KEYS: [&str; 9] = [
+    "key",
+    "label",
+    "datatype",
+    "required",
+    "multi",
+    "description",
+    "class",
+    "oneOf",
+    "to",
+];
+
+/// One compact field `{key, label?, datatype, required?, multi?,
+/// description?, class?, oneOf?, to?}` as `(key, predicate spec)`. `at`
+/// names where it stands (`class Work fields[2]`). The rules that need the
+/// whole vocabulary (a nested or linked class exists, `oneOf` only on text)
+/// are [`validate_type_contract`]'s.
+fn compact_field(field: &Value, fat: &str) -> Result<(String, Map<String, Value>), String> {
+    let field = field
+        .as_object()
+        .ok_or_else(|| format!("{fat} must be an object"))?;
+    if let Some(unknown) = field.keys().find(|k| !FIELD_KEYS.contains(&k.as_str())) {
+        return Err(format!(
+            "{fat} has an unknown field {unknown:?}{}; a field takes {}",
+            crate::emporium::typed_values::did_you_mean(unknown, &FIELD_KEYS),
+            FIELD_KEYS.join(", ")
+        ));
+    }
+    let key = take_text(field, "key", fat)?.ok_or_else(|| format!("{fat} needs key"))?;
+    if !identifier(&key) {
+        return Err(format!(
+            "{fat}: key {key:?} is not a field key (a letter, then letters, digits or _)"
+        ));
+    }
+    let datatype = take_text(field, "datatype", fat)?
+        .ok_or_else(|| format!("{fat} ({key}) needs datatype"))?;
+    if !FIELD_DATATYPES.contains(&datatype.as_str()) {
+        return Err(format!(
+            "{fat} ({key}): datatype {datatype:?} is not one of {}{}",
+            FIELD_DATATYPES.join(", "),
+            crate::emporium::typed_values::did_you_mean(&datatype, &FIELD_DATATYPES)
+        ));
+    }
+    let mut spec = Map::new();
+    spec.insert("datatype".into(), json!(datatype));
+    spec.insert("required".into(), json!(take_bool(field, "required", fat)?));
+    spec.insert("multi".into(), json!(take_bool(field, "multi", fat)?));
+    if let Some(label) = take_text(field, "label", fat)? {
+        spec.insert("label".into(), json!(label));
+    }
+    if let Some(description) = take_text(field, "description", fat)? {
+        spec.insert("description".into(), json!(description));
+    }
+    if let Some(class) = take_text(field, "class", fat)? {
+        spec.insert("class".into(), json!(class));
+    }
+    match field.get("oneOf") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(values)) if values.iter().all(Value::is_string) => {
+            spec.insert("oneOf".into(), Value::Array(values.clone()));
+        }
+        Some(other) => {
+            return Err(format!(
+                "{fat} ({key}): oneOf must be the list of values {key} may take, as text, \
+                 not {other}"
+            ))
+        }
+    }
+    match field.get("to") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(name)) => {
+            spec.insert("to".into(), json!(name.trim()));
+        }
+        Some(Value::Array(names)) if names.iter().all(Value::is_string) => {
+            spec.insert("to".into(), Value::Array(names.clone()));
+        }
+        Some(other) => {
+            return Err(format!(
+                "{fat} ({key}): to must be a list of class names, or \"any\", not {other}"
+            ))
+        }
+    }
+    Ok((key, spec))
+}
+
+/// One compact class `{name, label?, plural?, description?, uses?,
+/// fields:[{key, label?, datatype, required?, multi?, description?, class?,
+/// oneOf?, to?}], presentation?}` as the contract's class JSON, with every
+/// Emporium detail filled in: `rdf_types` in the graph's namespace,
+/// `subject_rule` `{graph_subject}:projection:types:<class-slug>:{localId}`,
+/// and the signature of a current-state, halt-enforced, materialized class. A
+/// `presentation` without `fieldOrder` takes the fields' order, then the
+/// fields of the traits it uses (`trait_keys`: each trait's keys in order).
+/// The traits' fields themselves are added by [`expand_traits`].
+fn compact_class(
+    prefix: &str,
+    value: &Value,
+    index: usize,
+    trait_keys: &BTreeMap<String, Vec<String>>,
+) -> Result<(String, Value), String> {
     let at = format!("classes[{index}]");
     let object = value
         .as_object()
         .ok_or_else(|| format!("{at} must be an object"))?;
-    const CLASS_KEYS: [&str; 6] = [
+    const CLASS_KEYS: [&str; 7] = [
         "name",
         "label",
         "plural",
         "description",
+        "uses",
         "fields",
         "presentation",
     ];
     if let Some(unknown) = object.keys().find(|k| !CLASS_KEYS.contains(&k.as_str())) {
         return Err(format!(
-            "{at} has an unknown field {unknown:?}; a class takes {}",
+            "{at} has an unknown field {unknown:?}{}; a class takes {}",
+            crate::emporium::typed_values::did_you_mean(unknown, &CLASS_KEYS),
             CLASS_KEYS.join(", ")
         ));
     }
@@ -895,71 +1243,44 @@ fn compact_class(prefix: &str, value: &Value, index: usize) -> Result<(String, V
         ));
     }
     let at = format!("class {name}");
-    let fields = object
-        .get("fields")
-        .and_then(Value::as_array)
-        .filter(|fields| !fields.is_empty())
-        .ok_or_else(|| format!("{at} needs fields: a non-empty list"))?;
+    let uses: Vec<String> = match object.get("uses") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(names)) => names
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .map(|name| name.trim().to_string())
+                    .filter(|name| identifier(name))
+                    .ok_or_else(|| format!("{at}: uses lists {name}, which is not a trait name"))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(other) => {
+            return Err(format!(
+                "{at}: uses must be a list of trait names, not {other}"
+            ))
+        }
+    };
+    let fields: &[Value] = match object.get("fields") {
+        Some(Value::Array(fields)) if !fields.is_empty() || !uses.is_empty() => fields.as_slice(),
+        None | Some(Value::Null) if !uses.is_empty() => &[],
+        _ => return Err(format!("{at} needs fields: a non-empty list")),
+    };
     let mut predicates = Map::new();
     let mut order: Vec<Value> = Vec::new();
     for (i, field) in fields.iter().enumerate() {
-        let fat = format!("{at} fields[{i}]");
-        let field = field
-            .as_object()
-            .ok_or_else(|| format!("{fat} must be an object"))?;
-        const FIELD_KEYS: [&str; 7] = [
-            "key",
-            "label",
-            "datatype",
-            "required",
-            "multi",
-            "description",
-            "class",
-        ];
-        if let Some(unknown) = field.keys().find(|k| !FIELD_KEYS.contains(&k.as_str())) {
-            return Err(format!(
-                "{fat} has an unknown field {unknown:?}; a field takes {}",
-                FIELD_KEYS.join(", ")
-            ));
-        }
-        let key = take_text(field, "key", &fat)?.ok_or_else(|| format!("{fat} needs key"))?;
-        if !identifier(&key) {
-            return Err(format!(
-                "{fat}: key {key:?} is not a field key (a letter, then letters, digits or _)"
-            ));
-        }
-        let datatype = take_text(field, "datatype", &fat)?
-            .ok_or_else(|| format!("{fat} ({key}) needs datatype"))?;
-        const TOKENS: [&str; 9] = [
-            "string", "uri", "integer", "long", "float", "double", "boolean", "dateTime", "object",
-        ];
-        if !TOKENS.contains(&datatype.as_str()) {
-            return Err(format!(
-                "{fat} ({key}): datatype {datatype:?} is not one of {}",
-                TOKENS.join(", ")
-            ));
-        }
-        let mut spec = Map::new();
-        spec.insert("datatype".into(), json!(datatype));
-        spec.insert(
-            "required".into(),
-            json!(take_bool(field, "required", &fat)?),
-        );
-        spec.insert("multi".into(), json!(take_bool(field, "multi", &fat)?));
-        if let Some(label) = take_text(field, "label", &fat)? {
-            spec.insert("label".into(), json!(label));
-        }
-        if let Some(description) = take_text(field, "description", &fat)? {
-            spec.insert("description".into(), json!(description));
-        }
-        if let Some(class) = take_text(field, "class", &fat)? {
-            spec.insert("class".into(), json!(class));
-        }
+        let (key, spec) = compact_field(field, &format!("{at} fields[{i}]"))?;
         let curie = format!("{prefix}:{key}");
         if predicates.insert(curie, Value::Object(spec)).is_some() {
             return Err(format!("{at} has two fields with the key {key:?}"));
         }
         order.push(json!(key));
+    }
+    for used in &uses {
+        for key in trait_keys.get(used).into_iter().flatten() {
+            if !order.iter().any(|k| k == key) {
+                order.push(json!(key));
+            }
+        }
     }
     let mut presentation = match object.get("presentation") {
         None | Some(Value::Null) => Map::new(),
@@ -994,9 +1315,193 @@ fn compact_class(prefix: &str, value: &Value, index: usize) -> Result<(String, V
     class.insert("enforcement".into(), json!("halt"));
     class.insert("reconciliation_strategy".into(), json!("codeBacked"));
     class.insert("dispatch_mode".into(), json!("current-state-materialize"));
+    if !uses.is_empty() {
+        class.insert("uses".into(), json!(uses));
+    }
     class.insert("predicates".into(), Value::Object(predicates));
     class.insert("presentation".into(), Value::Object(presentation));
     Ok((name, Value::Object(class)))
+}
+
+/// One compact trait `{name, description?, fields:[…]}` (E1: fields several
+/// classes share) as `(name, {description?, predicates})`, the full form a
+/// contract's `traits` holds.
+fn compact_trait(prefix: &str, value: &Value, index: usize) -> Result<(String, Value), String> {
+    let at = format!("traits[{index}]");
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{at} must be an object"))?;
+    const TRAIT_KEYS: [&str; 3] = ["name", "description", "fields"];
+    if let Some(unknown) = object.keys().find(|k| !TRAIT_KEYS.contains(&k.as_str())) {
+        return Err(format!(
+            "{at} has an unknown field {unknown:?}; a trait takes {}",
+            TRAIT_KEYS.join(", ")
+        ));
+    }
+    let name = take_text(object, "name", &at)?
+        .ok_or_else(|| format!("{at} needs name (e.g. \"Witnessed\")"))?;
+    if !identifier(&name) {
+        return Err(format!(
+            "{at}: name {name:?} is not a trait name (a letter, then letters, digits or _)"
+        ));
+    }
+    let at = format!("trait {name}");
+    let fields = object
+        .get("fields")
+        .and_then(Value::as_array)
+        .filter(|fields| !fields.is_empty())
+        .ok_or_else(|| format!("{at} needs fields: a non-empty list"))?;
+    let mut predicates = Map::new();
+    for (i, field) in fields.iter().enumerate() {
+        let (key, spec) = compact_field(field, &format!("{at} fields[{i}]"))?;
+        if predicates
+            .insert(format!("{prefix}:{key}"), Value::Object(spec))
+            .is_some()
+        {
+            return Err(format!("{at} has two fields with the key {key:?}"));
+        }
+    }
+    let mut spec = Map::new();
+    if let Some(description) = take_text(object, "description", &at)? {
+        spec.insert("description".into(), json!(description));
+    }
+    spec.insert("predicates".into(), Value::Object(predicates));
+    Ok((name, Value::Object(spec)))
+}
+
+/// Put each trait's fields into every class that uses it (E1), on a full
+/// contract's JSON, before it is stored: the stored contract is flat, so
+/// validation, SHACL and every face read one class. Each supplied field is
+/// marked `"trait": "<Name>"`; fields so marked are dropped and supplied
+/// again on every expansion, so a trait's new definition reaches the classes
+/// a new version keeps. Refuses a class that uses an undeclared trait (or
+/// one twice), a field both a class and a trait it uses define, two traits a
+/// class uses that define one field, and a field marked from a trait the
+/// class does not use.
+pub(crate) fn expand_traits(contract: &mut Value) -> Result<(), String> {
+    let traits: Map<String, Value> = match contract.get("traits") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(traits)) => traits.clone(),
+        Some(other) => {
+            return Err(format!(
+                "traits must be an object, trait name → {{description?, predicates}} (in the \
+                 compact form, a list of {{name, description?, fields}}), not {other}"
+            ))
+        }
+    };
+    let declared: Vec<String> = traits.keys().cloned().collect();
+    let mut trait_predicates: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for (name, spec) in &traits {
+        if !identifier(name) {
+            return Err(format!(
+                "trait name {name:?} is not a name (a letter, then letters, digits or _)"
+            ));
+        }
+        let predicates = spec
+            .get("predicates")
+            .and_then(Value::as_object)
+            .filter(|predicates| !predicates.is_empty())
+            .ok_or_else(|| format!("trait {name} needs predicates: its fields"))?;
+        trait_predicates.insert(name.clone(), predicates.clone());
+    }
+    let Some(classes) = contract.get_mut("classes").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    for (class_name, class) in classes.iter_mut() {
+        let Some(class) = class.as_object_mut() else {
+            continue;
+        };
+        let uses: Vec<String> = match class.get("uses") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(names)) => names
+                .iter()
+                .map(|name| {
+                    name.as_str().map(str::to_string).ok_or_else(|| {
+                        format!("class {class_name}: uses must list trait names, not {name}")
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            Some(other) => {
+                return Err(format!(
+                    "class {class_name}: uses must be a list of trait names, not {other}"
+                ))
+            }
+        };
+        let predicates = class
+            .entry("predicates")
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(predicates) = predicates.as_object_mut() else {
+            continue;
+        };
+        let marked: Vec<(String, String)> = predicates
+            .iter()
+            .filter_map(|(curie, spec)| {
+                spec.get("trait")
+                    .and_then(Value::as_str)
+                    .map(|from| (curie.clone(), from.to_string()))
+            })
+            .collect();
+        for (curie, from) in &marked {
+            if !uses.contains(from) {
+                return Err(format!(
+                    "class {class_name}: field {:?} says it comes from trait {from}, which \
+                     {class_name} does not use; add {from} to uses, or drop \"trait\" from the \
+                     field to make it {class_name}'s own",
+                    predicate_key(curie)
+                ));
+            }
+            predicates.shift_remove(curie);
+        }
+        let own: BTreeSet<String> = predicates
+            .keys()
+            .map(|curie| predicate_key(curie).to_string())
+            .collect();
+        let mut supplied: BTreeMap<String, String> = BTreeMap::new();
+        for (position, used) in uses.iter().enumerate() {
+            if uses[..position].contains(used) {
+                return Err(format!("class {class_name} uses trait {used} twice"));
+            }
+            let Some(fields) = trait_predicates.get(used) else {
+                let mut text = format!(
+                    "class {class_name} uses trait {used:?}, which this ontology does not \
+                     declare{}",
+                    crate::emporium::typed_values::did_you_mean(used, &declared)
+                );
+                text.push_str(&format!(
+                    " (its traits: {})",
+                    if declared.is_empty() {
+                        "none; declare one in traits".to_string()
+                    } else {
+                        declared.join(", ")
+                    }
+                ));
+                return Err(text);
+            };
+            for (curie, spec) in fields {
+                let key = predicate_key(curie).to_string();
+                if own.contains(&key) {
+                    return Err(format!(
+                        "class {class_name} defines field {key:?}, which trait {used} (that it \
+                         uses) also defines; drop the field from the class (the trait supplies \
+                         it) or rename it"
+                    ));
+                }
+                if let Some(other) = supplied.get(&key) {
+                    return Err(format!(
+                        "class {class_name} uses traits {other} and {used}, which both define \
+                         field {key:?}; a field comes from one trait only"
+                    ));
+                }
+                supplied.insert(key, used.clone());
+                let mut spec = spec.clone();
+                if let Some(spec) = spec.as_object_mut() {
+                    spec.insert("trait".into(), json!(used));
+                }
+                predicates.insert(curie.clone(), spec);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The graph-local CURIE prefix of a graph's own vocabulary: `t-<graph-slug>`
@@ -1037,7 +1542,9 @@ pub(crate) fn next_types_version(
 /// replacing its namesake wholesale and each of `remove_classes` dropped. The
 /// prior version must itself be a compact-built one (same namespace and
 /// prefix); a vocabulary proposed as a full contract is extended with a full
-/// contract.
+/// contract. (The engine calls [`compact_types_contract_with_traits`]; this
+/// traitless form is what the tests build fixtures with.)
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compact_types_contract(
     graph_id: &str,
@@ -1046,6 +1553,35 @@ pub(crate) fn compact_types_contract(
     title: Option<&str>,
     description: Option<&str>,
     classes: &[Value],
+    remove_classes: &[String],
+    prior: Option<&Value>,
+) -> Result<Value, String> {
+    compact_types_contract_with_traits(
+        graph_id,
+        vocab,
+        version,
+        title,
+        description,
+        classes,
+        &[],
+        remove_classes,
+        prior,
+    )
+}
+
+/// [`compact_types_contract`] with `traits` (E1): `[{name, description?,
+/// fields}]`, each replacing the prior version's trait of that name (the
+/// prior's other traits are kept). Every class's trait fields are then put in
+/// it ([`expand_traits`]), the prior's kept classes included.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compact_types_contract_with_traits(
+    graph_id: &str,
+    vocab: &str,
+    version: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    classes: &[Value],
+    traits: &[Value],
     remove_classes: &[String],
     prior: Option<&Value>,
 ) -> Result<Value, String> {
@@ -1063,6 +1599,7 @@ pub(crate) fn compact_types_contract(
     let prefix = types_prefix(graph_id);
     let namespace = type_namespace(graph_id, vocab);
     let mut merged = Map::new();
+    let mut merged_traits = Map::new();
     let mut prior_title = None;
     let mut prior_description = None;
     if let Some(prior) = prior {
@@ -1078,6 +1615,9 @@ pub(crate) fn compact_types_contract(
         if let Some(classes) = prior["classes"].as_object() {
             merged = classes.clone();
         }
+        if let Some(traits) = prior["traits"].as_object() {
+            merged_traits = traits.clone();
+        }
         prior_title = prior["title"].as_str().map(str::to_string);
         prior_description = prior["description"].as_str().map(str::to_string);
     }
@@ -1088,8 +1628,26 @@ pub(crate) fn compact_types_contract(
             ));
         }
     }
+    for (index, value) in traits.iter().enumerate() {
+        let (name, spec) = compact_trait(&prefix, value, index)?;
+        merged_traits.insert(name, spec);
+    }
+    // Each trait's keys in order, for the default fieldOrder of a class
+    // that uses it.
+    let trait_keys: BTreeMap<String, Vec<String>> = merged_traits
+        .iter()
+        .map(|(name, spec)| {
+            let keys = spec["predicates"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(curie, _)| predicate_key(curie).to_string())
+                .collect();
+            (name.clone(), keys)
+        })
+        .collect();
     for (index, class) in classes.iter().enumerate() {
-        let (name, class) = compact_class(&prefix, class, index)?;
+        let (name, class) = compact_class(&prefix, class, index, &trait_keys)?;
         merged.insert(name, class);
     }
     if merged.is_empty() {
@@ -1122,8 +1680,13 @@ pub(crate) fn compact_types_contract(
     contract.insert("namespaces".into(), Value::Object(namespaces));
     contract.insert("primary_prefix".into(), json!(prefix));
     contract.insert("write_target".into(), json!(TYPES_WRITE_TARGET));
+    if !merged_traits.is_empty() {
+        contract.insert("traits".into(), Value::Object(merged_traits));
+    }
     contract.insert("classes".into(), Value::Object(merged));
-    Ok(Value::Object(contract))
+    let mut contract = Value::Object(contract);
+    expand_traits(&mut contract)?;
+    Ok(contract)
 }
 
 // ── the typed projection of an item ─────────────────────────────────────────
@@ -1319,6 +1882,21 @@ fn project_node(
                     paths,
                 );
                 continue;
+            }
+            // Controlled values (E1): named here, with the nearest allowed
+            // value; the derived shape's `sh:in` says the same in SHACL.
+            if let (Some(allowed), Some(text)) = (
+                field.spec.one_of.as_ref().filter(|a| !a.is_empty()),
+                value.as_str(),
+            ) {
+                if !allowed.iter().any(|a| a == text) {
+                    problems.push(crate::emporium::typed_values::one_of_problem(
+                        &value_path,
+                        text,
+                        allowed,
+                    ));
+                    continue;
+                }
             }
             match generic_value_strict(value, field.spec.datatype) {
                 Ok(Some(coerced)) => triples.push((

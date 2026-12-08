@@ -69,6 +69,7 @@ pub(crate) mod terms;
 pub(crate) mod type_catalog;
 #[cfg(test)]
 mod type_catalog_tests;
+pub(crate) mod typed_values;
 pub(crate) mod violation_ledger;
 pub(crate) mod vocab_routes;
 pub(crate) mod vocabs;

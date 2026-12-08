@@ -50,6 +50,12 @@ pub(crate) enum Datatype {
     /// uses it; the paths that cannot hold a nested node (generic-lane writes,
     /// criteria) treat it as an IRI reference.
     object,
+    /// A typed link (E1, plans/2026-12-08-tragoedie-trauerspiel): the IRI of
+    /// an EXISTING typed object of this graph, of one of the classes
+    /// [`PredicateSpec::to`] names (or of any class). The write lane checks
+    /// the target against the store and the batch; everywhere else a link is
+    /// an IRI reference, exactly like `uri` (which stays unchecked).
+    link,
 }
 
 impl Datatype {
@@ -65,8 +71,48 @@ impl Datatype {
             Datatype::boolean => "boolean",
             Datatype::dateTime => "dateTime",
             Datatype::object => "object",
+            Datatype::link => "link",
         }
     }
+}
+
+/// What a `link` field may point at (`to`): `"any"` (any typed object of the
+/// graph), one class name, or a list of class names of the same vocabulary.
+/// `["any"]` means the same as `"any"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum LinkTo {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// The word `to` takes for "a typed object of any class".
+pub(crate) const LINK_TO_ANY: &str = "any";
+
+impl LinkTo {
+    /// The class names a link may point at; `None` for any typed object.
+    pub(crate) fn classes(&self) -> Option<Vec<&str>> {
+        match self {
+            LinkTo::One(name) if name == LINK_TO_ANY => None,
+            LinkTo::One(name) => Some(vec![name.as_str()]),
+            LinkTo::Many(names) if names.len() == 1 && names[0] == LINK_TO_ANY => None,
+            LinkTo::Many(names) => Some(names.iter().map(String::as_str).collect()),
+        }
+    }
+}
+
+/// A trait (E1): fields several classes share, declared once on the
+/// vocabulary (`traits`) and named by each class that has them (`uses`).
+/// When a proposal is stored, every class's predicates already include the
+/// fields of the traits it uses, each marked with [`PredicateSpec::from_trait`]
+/// ([`crate::emporium::type_catalog::expand_traits`]), so validation, SHACL
+/// and every face read one flat class.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct TraitSpec {
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    #[serde(default)]
+    pub(crate) predicates: BTreeMap<String, PredicateSpec>,
 }
 
 /// One predicate on one class, keyed by CURIE in [`ClassSpec::predicates`].
@@ -97,6 +143,18 @@ pub(crate) struct PredicateSpec {
     /// of the same vocabulary (D2 "Nesting"). Ignored for scalar datatypes.
     #[serde(default)]
     pub(crate) class: Option<String>,
+    /// For a `string` field: the only values a record may give it (E1,
+    /// controlled values). SHACL derives `sh:in`; the write lane refuses
+    /// another value and names the nearest allowed one.
+    #[serde(default, rename = "oneOf", alias = "one_of")]
+    pub(crate) one_of: Option<Vec<String>>,
+    /// For a `link` field: the classes its target may be ([`LinkTo`]).
+    #[serde(default)]
+    pub(crate) to: Option<LinkTo>,
+    /// Set by the engine, never by hand: the trait this field comes from
+    /// (the class `uses` it). Absent on a class's own fields.
+    #[serde(default, rename = "trait")]
+    pub(crate) from_trait: Option<String>,
     /// How the ledger fold merges concurrent writes to this predicate (W7
     /// decision 1.2): `lww` (functional, highest HLC wins), `add-wins` (set,
     /// union minus observed removals) or `contested` (lww plus a loud flag when
@@ -364,6 +422,10 @@ pub(crate) struct ClassSpec {
     /// How people see an instance (D2). Absent on every built-in golden.
     #[serde(default)]
     pub(crate) presentation: Option<ClassPresentation>,
+    /// The traits (vocabulary `traits`) whose fields this class has (E1).
+    /// Their fields are already among `predicates` in a stored contract.
+    #[serde(default)]
+    pub(crate) uses: Vec<String>,
 }
 
 /// Label → URI/doc-id slug rule (must match any reverse parse downstream).
@@ -443,6 +505,10 @@ pub(crate) struct VocabularyContract {
     pub(crate) folders: BTreeMap<String, FolderRule>,
     #[serde(default)]
     pub(crate) classes: BTreeMap<String, ClassSpec>,
+    /// Shared fields several classes use (E1). Only domain ontologies have
+    /// them; the classes that use one already carry its fields.
+    #[serde(default)]
+    pub(crate) traits: BTreeMap<String, TraitSpec>,
     #[serde(default)]
     #[allow(dead_code)]
     pub(crate) wires: BTreeMap<String, WireRule>,

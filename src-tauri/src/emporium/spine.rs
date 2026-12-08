@@ -166,6 +166,17 @@ pub(crate) fn gather_and_plan_with(
         let resolved = resolve_ingest_contract(&store, graph_id, &request.vocab)
             .map_err(AppError::validation)?;
         let plan = plan_generic_compute(&resolved, graph_id, records).map_err(plan_error_to_app)?;
+        // Typed links (E1): each `link` value names an existing typed object
+        // of an allowed class, in the store or in this batch. Here, before
+        // any caller branches on dry_run, so a preview and a write agree.
+        crate::emporium::typed_values::check_links(
+            &store,
+            graph_id,
+            &resolved,
+            records,
+            &plan.desired_inserts,
+        )
+        .map_err(plan_error_to_app)?;
         // The `&'static` placeholder (apply re-resolves the real chamber contract).
         let placeholder = get_vocabulary("emporium-chamber")
             .ok_or_else(|| AppError::internal("emporium-chamber pack must be registered"))?;

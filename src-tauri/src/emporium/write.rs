@@ -86,6 +86,34 @@ struct RecordOutcome {
     flags: Option<Value>,
 }
 
+/// Record keys the generic lane reads as a record's ADDRESS, never as a
+/// field: the class discriminator, the subject_rule binding and its aliases.
+pub(crate) const ADDRESS_RECORD_KEYS: [&str; 4] = ["kind", "localId", "clientRef", "client_ref"];
+/// Record keys every lane refuses (Law 2): the client never mints identity,
+/// and a batch is single-vocab by construction.
+pub(crate) const IDENTITY_RECORD_KEYS: [&str; 2] = ["subject", "vocab"];
+/// Record keys the generic lane refuses (Law 3): it has no lineage machinery.
+pub(crate) const LINEAGE_RECORD_KEYS: [&str; 6] = [
+    "supersedes",
+    "supersedesRef",
+    "supersedes_ref",
+    "contradicts",
+    "contradictsRef",
+    "contradicts_ref",
+];
+
+/// Every record key the typed (generic) write lane reserves, in the order
+/// errors list them. No field of a domain class may use one: no record could
+/// carry it (`propose_domain_ontology` refuses such a field, from this list).
+pub(crate) fn reserved_record_keys() -> Vec<&'static str> {
+    ADDRESS_RECORD_KEYS
+        .iter()
+        .chain(IDENTITY_RECORD_KEYS.iter())
+        .chain(LINEAGE_RECORD_KEYS.iter())
+        .copied()
+        .collect()
+}
+
 /// A SHACL violation is BLOCKING iff its shape declared `sh:Violation`
 /// severity — the SAME tier signal `memory_applier::is_blocking` reads,
 /// duplicated here (deliberately: this is a READ-ONLY preview, and reusing
@@ -225,7 +253,7 @@ pub(crate) async fn emporium_write(
     // Law 2, universal: the client never mints identity, and a batch is
     // single-vocab BY CONSTRUCTION (one `vocab` argument) — a per-record
     // 'vocab' key would smuggle a second vocab past that structural guarantee.
-    reject_forbidden_keys(records_raw, &["subject", "vocab"])?;
+    reject_forbidden_keys(records_raw, &IDENTITY_RECORD_KEYS)?;
 
     let store = open_memory_store(app, graph_id).map_err(ObjectError::Internal)?;
     let contract = resolve_ingest_contract(&store, graph_id, vocab)
@@ -586,17 +614,7 @@ async fn write_generic_lane(
     // (the existing subject-scoped upsert). supersedes/contradicts have no
     // lineage machinery here, so their presence is a loud rejection, not a
     // silent no-op.
-    reject_forbidden_keys(
-        records_raw,
-        &[
-            "supersedes",
-            "supersedesRef",
-            "supersedes_ref",
-            "contradicts",
-            "contradictsRef",
-            "contradicts_ref",
-        ],
-    )?;
+    reject_forbidden_keys(records_raw, &LINEAGE_RECORD_KEYS)?;
 
     let mut generic_records: Vec<GenericRecordIn> = Vec::with_capacity(records_raw.len());
     let mut subjects: Vec<String> = Vec::with_capacity(records_raw.len());

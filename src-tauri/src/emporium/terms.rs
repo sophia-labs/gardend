@@ -213,7 +213,8 @@ pub(crate) fn term_for(value: &Value, datatype: Datatype) -> Term {
     match datatype {
         // A nested object's node is named by an IRI, minted by the caller
         // (`<parent>/<key>`); as a term it is an IRI like any reference.
-        Datatype::uri | Datatype::object => match value {
+        // A link is an IRI too (its target is checked by the write lane).
+        Datatype::uri | Datatype::object | Datatype::link => match value {
             Value::Placeholder(name) => Term::Placeholder(name.clone()),
             Value::Uri(s) | Value::Str(s) => Term::Uri(NamedNode::new(s).unwrap_or_else(|_| {
                 NamedNode::new("urn:wf-emit:invalid-uri").expect("fallback IRI is valid")

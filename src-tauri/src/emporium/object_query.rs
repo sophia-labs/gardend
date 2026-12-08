@@ -171,6 +171,7 @@ fn legal_ops_for(datatype: Datatype) -> &'static [CriteriaOp] {
         Datatype::dateTime => &[CriteriaOp::Eq, CriteriaOp::Before, CriteriaOp::After],
         Datatype::uri
         | Datatype::object
+        | Datatype::link
         | Datatype::integer
         | Datatype::long
         | Datatype::float
@@ -301,7 +302,7 @@ fn format_literal_criterion(
     value: &Value,
 ) -> Result<String, QueryEmitError> {
     match datatype {
-        Datatype::uri | Datatype::object => {
+        Datatype::uri | Datatype::object | Datatype::link => {
             unreachable!("uri eq is a direct triple pattern, handled by the caller before here")
         }
         Datatype::string => {
@@ -388,7 +389,7 @@ fn build_criteria_body(
         let var = format!("?v{var_idx}");
         match (pred_spec.datatype, op) {
             // A nested object is a node: matched by its IRI, as a reference is.
-            (Datatype::uri | Datatype::object, CriteriaOp::Eq) => {
+            (Datatype::uri | Datatype::object | Datatype::link, CriteriaOp::Eq) => {
                 let uri = parse_uri_criterion_value(key, &value)?;
                 body.push_str(&format!("?s <{predicate_uri}> <{uri}> . "));
             }

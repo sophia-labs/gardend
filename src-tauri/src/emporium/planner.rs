@@ -2335,8 +2335,9 @@ fn generic_value(json: &Json, datatype: crate::emporium::contract::Datatype) -> 
     }
     Some(match datatype {
         // The generic lane takes no nested object (it is not a node minter):
-        // an `object` value there is the IRI of the node, as for `uri`.
-        Datatype::uri | Datatype::object => Value::Uri(
+        // an `object` value there is the IRI of the node, as for `uri`; a
+        // `link` is an IRI too (its target is checked before planning).
+        Datatype::uri | Datatype::object | Datatype::link => Value::Uri(
             json.as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| json.to_string()),
@@ -2392,7 +2393,7 @@ pub(crate) fn generic_value_strict(
     let what = |expected: &str| format!("expected {expected}, got {json}");
     let fits = match datatype {
         Datatype::string => json.is_string() || json.is_number() || json.is_boolean(),
-        Datatype::uri => json
+        Datatype::uri | Datatype::link => json
             .as_str()
             .is_some_and(|iri| oxigraph::model::NamedNode::new(iri).is_ok() && (iri.contains(':'))),
         Datatype::integer | Datatype::long => {
@@ -2422,7 +2423,7 @@ pub(crate) fn generic_value_strict(
     if !fits {
         return Err(what(match datatype {
             Datatype::string => "text",
-            Datatype::uri => "an absolute IRI",
+            Datatype::uri | Datatype::link => "an absolute IRI",
             Datatype::integer | Datatype::long => "a whole number",
             Datatype::double | Datatype::float => "a number",
             Datatype::boolean => "true or false",
@@ -2488,6 +2489,8 @@ pub(crate) fn plan_generic_compute(
     // De-dupe identical subjects across the batch (a re-listed localId collapses to
     // one subject — last write wins on its predicate values within render order).
     let mut seen_subjects: BTreeSet<String> = BTreeSet::new();
+    // Controlled values (E1): every record's, named together at the end.
+    let mut one_of_problems: Vec<String> = Vec::new();
 
     for (idx, record) in records.iter().enumerate() {
         if contract.name == "garden-file-views" {
@@ -2594,6 +2597,13 @@ pub(crate) fn plan_generic_compute(
             )));
         }
 
+        // ── controlled values (E1): a `oneOf` field takes only its values ──
+        for problem in crate::emporium::typed_values::one_of_problems(spec, &record.fields) {
+            one_of_problems.push(format!(
+                "records[{idx}] ({class_name} {local_id}): {problem}"
+            ));
+        }
+
         // ── map the flat record fields onto the class predicate CURIEs ──
         let mut values: BTreeMap<String, FieldValue> = BTreeMap::new();
         for (curie, pspec) in &spec.predicates {
@@ -2642,6 +2652,10 @@ pub(crate) fn plan_generic_compute(
             desired.extend(triples);
         }
     }
+    crate::emporium::typed_values::refusal(
+        "value(s) are not among their field's allowed values (oneOf)",
+        one_of_problems,
+    )?;
 
     let summary = summarize(&[], 0, 0, 0, desired.len());
     let subject_name = records

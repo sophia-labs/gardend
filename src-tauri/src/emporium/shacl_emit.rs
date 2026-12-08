@@ -18,6 +18,8 @@
 //! | every declared predicate (closed) | `sh:closed true` + `sh:ignoredProperties (rdf:type)` |
 //! | `PredicateSpec` (literal datatype)| `sh:property [ sh:path …; sh:datatype xsd:… ]` |
 //! | `PredicateSpec` (datatype = uri)  | `sh:property [ sh:path …; sh:nodeKind sh:IRI ]` |
+//! | `PredicateSpec` (datatype = link) | `sh:nodeKind sh:IRI` (the target's class is checked by the write lane) |
+//! | `oneOf: [a, b]`                   | `sh:in ( "a" "b" )`                     |
 //! | `required: true`                  | `sh:minCount 1`                         |
 //! | `multi: false`                    | `sh:maxCount 1` (omitted when `multi`)  |
 //!
@@ -48,7 +50,9 @@ fn datatype_to_xsd(dt: Datatype) -> &'static str {
         Datatype::dateTime => "http://www.w3.org/2001/XMLSchema#dateTime",
         // Object property / nested node — handled by the caller via
         // sh:nodeKind (and sh:node), never here.
-        Datatype::uri | Datatype::object => "http://www.w3.org/2001/XMLSchema#anyURI",
+        Datatype::uri | Datatype::object | Datatype::link => {
+            "http://www.w3.org/2001/XMLSchema#anyURI"
+        }
     }
 }
 
@@ -253,6 +257,15 @@ fn class_shape_turtle(contract: &VocabularyContract, class_name: &str) -> String
                 // Object property — constrain to IRI nodes, not a datatype.
                 out.push_str("        sh:nodeKind sh:IRI ;\n");
             }
+            Datatype::link => {
+                // A typed link is an IRI node here. Deliberately NO `sh:class`:
+                // the shapes judge a write's own triples, where the target's
+                // rdf:type is not (it is in the store, or elsewhere in the
+                // batch), so `sh:class` would refuse every honest link. The
+                // write lane checks the target's class against the store and
+                // the batch instead (`typed_values::check_links`).
+                out.push_str("        sh:nodeKind sh:IRI ;\n");
+            }
             Datatype::object => {
                 // A nested node of another class of this vocabulary: a node
                 // typed with that class, which that class's own (targeted,
@@ -277,6 +290,12 @@ fn class_shape_turtle(contract: &VocabularyContract, class_name: &str) -> String
                     datatype_to_xsd(literal)
                 ));
             }
+        }
+        // Controlled values (E1): `oneOf` is `sh:in`, a list of the plain
+        // string literals the write lane mints for a `string` field.
+        if let Some(values) = pred.one_of.as_ref().filter(|values| !values.is_empty()) {
+            let list: Vec<String> = values.iter().map(|value| turtle_text(value)).collect();
+            out.push_str(&format!("        sh:in ( {} ) ;\n", list.join(" ")));
         }
         if pred.required {
             out.push_str("        sh:minCount 1 ;\n");

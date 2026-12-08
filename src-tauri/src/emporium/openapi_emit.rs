@@ -224,7 +224,7 @@ const OPENAPI_VERSION: &str = "3.0.3";
 /// fall back to `string` (the OpenAPI-safe default for an opaque scalar).
 fn datatype_to_openapi(datatype: &str) -> Value {
     match datatype {
-        "string" | "uri" => json!({ "type": "string" }),
+        "string" | "uri" | "link" => json!({ "type": "string" }),
         "integer" => json!({ "type": "integer", "format": "int32" }),
         "long" => json!({ "type": "integer", "format": "int64" }),
         "float" => json!({ "type": "number", "format": "float" }),
