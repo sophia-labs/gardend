@@ -135,7 +135,7 @@ fn with_article(name: &str) -> String {
 }
 
 /// What a link field wants, in words: "a Passage", "a Work or an Edition",
-/// "a typed object of this graph".
+/// "an object of any class of this ontology".
 pub(crate) fn link_wanted(spec: &PredicateSpec) -> String {
     match spec.to.as_ref().and_then(|to| to.classes()) {
         Some(names) => names
@@ -143,7 +143,7 @@ pub(crate) fn link_wanted(spec: &PredicateSpec) -> String {
             .map(|name| with_article(name))
             .collect::<Vec<_>>()
             .join(" or "),
-        None => "a typed object of this graph".to_string(),
+        None => "an object of any class of this ontology".to_string(),
     }
 }
 
@@ -221,13 +221,15 @@ fn link_problem(
              ({key} links to {wanted})"
         )));
     }
-    let Some(allowed) = spec.to.as_ref().and_then(|to| to.classes()) else {
-        return Ok(None);
+    // "any" is any class of this ontology: a document, a block or a memory
+    // has an rdf:type too, but it is not a typed object.
+    let allowed: BTreeSet<String> = match spec.to.as_ref().and_then(|to| to.classes()) {
+        Some(names) => names
+            .iter()
+            .filter_map(|name| class_iri(contract, name))
+            .collect(),
+        None => names_by_iri.keys().cloned().collect(),
     };
-    let allowed: BTreeSet<String> = allowed
-        .iter()
-        .filter_map(|name| class_iri(contract, name))
-        .collect();
     if types.iter().any(|t| allowed.contains(t)) {
         Ok(None)
     } else {
@@ -238,7 +240,7 @@ fn link_problem(
 /// Check every `link` value of a generic batch: the target must be a typed
 /// object of this graph (in the store, or written by a record of the same
 /// batch, wherever it stands in the batch) of a class the field's `to`
-/// allows, and not retracted. `desired` is the batch's planned triples (its
+/// allows (`"any"`: any class of this ontology), and not retracted. `desired` is the batch's planned triples (its
 /// `rdf:type`s say what each record will be). `Err` names every problem.
 pub(crate) fn check_links(
     store: &Store,
