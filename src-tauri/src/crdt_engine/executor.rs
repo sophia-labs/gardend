@@ -200,6 +200,26 @@ pub(crate) async fn drain_queue(app: AppHandle) {
                     complete_terminal(&app, &operation, Err(error));
                 }
                 Err(ApplyOperationError::RetryableAfterHotCommit(error)) => {
+                    // On a journaled cell whose journal has stopped for good (a newer epoch
+                    // fenced it), no retry can store the tail: the store tap refuses every
+                    // batch. Answer the caller now, before the cell exits, instead of holding
+                    // the request through the backoff until the process is gone.
+                    if let Some(reason) = journal_stopped_for(&app) {
+                        log::error!(
+                            "executor: operation {} ({}) failed after its hot commit and the journal has stopped ({reason}); no retry can store it: {error}",
+                            operation.operation_id,
+                            operation.kind,
+                        );
+                        complete_terminal(
+                            &app,
+                            &operation,
+                            Err(format!(
+                                "{}: the journal stopped ({reason}), so no retry can store this change: {error}",
+                                crate::durable_plane::hooks::NOT_STORED
+                            )),
+                        );
+                        continue;
+                    }
                     // An operation that keeps failing completes as failed once the
                     // retry ceiling is reached, so the caller gets the error
                     // and the graph's retry barrier is released. The room
@@ -266,6 +286,17 @@ pub(crate) async fn drain_queue(app: AppHandle) {
             }
         }
     }
+}
+
+/// The reason the journal of this app's profile has stopped for good, if it has
+/// (`durable_plane::hooks::journal_stopped`). One atomic load without a
+/// journaled plane.
+fn journal_stopped_for(app: &AppHandle) -> Option<String> {
+    if !crate::durable_plane::hooks::active() {
+        return None;
+    }
+    let profile = crate::paths::profile_dir(app).ok()?;
+    crate::durable_plane::hooks::journal_stopped(&profile)
 }
 
 fn spawn_ready_queue_continuation(app: AppHandle) -> tokio::task::JoinHandle<()> {

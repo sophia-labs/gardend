@@ -897,6 +897,11 @@ fn purge_hard_deleted_graph(
                 display_path(&trash_dir)
             )
         })?;
+        // The graph left its place (storage design section 5 row 8): journaled as the removal
+        // of its tree. The trash it became is removed through the helpers below.
+        crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::TreeRemove {
+            path: graph_dir,
+        });
         if let Some(graphs_parent) = graph_dir.parent() {
             if let Err(error) = crate::storage_atomic::sync_parent_dir(graphs_parent) {
                 log::warn!(

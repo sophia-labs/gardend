@@ -226,9 +226,11 @@ pub(crate) fn write_service_grant(
                 .map_err(|error| format!("write {}: {error}", display_path(&path)))?;
             Ok(Some(path))
         }
-        None => match std::fs::remove_file(&path) {
-            Ok(()) => Ok(Some(path)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Through the file helper, which journals the removal on a journaled cell as the write
+        // above journals the grant: a replay must not bring back a consent the owner withdrew.
+        None => match crate::storage_file_ops::remove_file_if_exists(&path) {
+            Ok(true) => Ok(Some(path)),
+            Ok(false) => Ok(None),
             Err(error) => Err(format!("remove {}: {error}", display_path(&path))),
         },
     }

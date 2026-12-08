@@ -165,18 +165,18 @@ cmd_test() {
     skips+=(--skip enforce_integrates_terminal_check_into_loopback_exposure_gate
             --skip capture_event::tests::stalled_sink_is_bounded_and_sequence_gaps_report_cumulative_loss)
   fi
-  logged test "${t[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot ${skips[@]+"${skips[@]}"} || rc=$?
+  logged test "${t[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
   # tests/ (the root package's integration binaries; NOT --lib, which the run above already did, and which `--tests` would
   # run again) and, as its own step, the ledger workspace crate, which the root package does not depend on. The same skips
   # apply. On a Mac the four binaries that spawn a real gardend (a nested cargo build, child processes) fail with
   # SIGTERM/EBADF beside the rest in parallel; they run as their own serial group below (docs/headless-engine.md).
-  local spawn_bins=(cell_lease_durability flow_board_process manifest_secret_redaction observatory_gardend_process) tt=() b n
+  local spawn_bins=(cell_lease_durability cell_life flow_board_process import_object journal_process_kill manifest_secret_redaction observatory_gardend_process rdf_journal_process_kill) tt=() b n
   for b in "$REPO"/src-tauri/tests/*.rs; do
     n=$(basename "$b" .rs)
     if [[ $(uname -s) == Darwin && " ${spawn_bins[*]} " == *" $n "* ]]; then continue; fi
     tt+=(--test "$n")
   done
-  logged test-tests "$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" -p garden "${tt[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot ${skips[@]+"${skips[@]}"} || rc=$?
+  logged test-tests "$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" -p garden "${tt[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
   logged test-ledger "$CARGO" test --locked --manifest-path "$MANIFEST" -p garden-ledger || rc=$?
   if [[ $(uname -s) == Darwin ]]; then
     local sb=(); for n in "${spawn_bins[@]}"; do sb+=(--test "$n"); done
@@ -187,6 +187,9 @@ cmd_test() {
   logged test-isolated-3 "${t[@]}" emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route -- --exact --test-threads=1 || rc=$?
   # Its proof needs a window no other test writes into; the faster battery (plain fsync in tests) leaves none.
   logged test-isolated-4 "${t[@]}" cell_durability::tests::hydrated_clean_oxigraph_store_first_flush_reuses_snapshot -- --exact --test-threads=1 || rc=$?
+  # The object plane's twin of the one above (durable_plane::object::tests): a hydrated store is clean on its first checkpoint
+  # only if no other test bumps the process-wide write epoch meanwhile; it fails twice in the parallel battery, passes alone.
+  logged test-isolated-5 "${t[@]}" durable_plane::object::tests::capture_a_hydrated_store_is_clean_on_the_first_checkpoint -- --exact --test-threads=1 || rc=$?
   if [[ $(uname -s) == Darwin ]]; then logged test-macos-spawn-group "${t[@]}" -- "${mac[@]}" || rc=$?; fi
   return $rc
 }

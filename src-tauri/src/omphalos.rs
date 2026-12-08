@@ -244,6 +244,9 @@ pub(crate) fn open_omphalos(app: &AppHandle) -> Result<Arc<Store>, String> {
         Arc::new(Store::open(&store_path).map_err(|error| {
             format!("open omphalos store {}: {error}", display_path(&store_path))
         })?);
+    // On a journaled cell every batch this store commits reaches the write journal
+    // (`durable_plane::store_tap`, storage change 9).
+    crate::durable_plane::store_tap::register(&store, &store_path)?;
     stores.insert(store_path, Arc::clone(&store));
     Ok(store)
 }

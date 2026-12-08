@@ -40,6 +40,8 @@ required-features = ["headless"]
 # The ledger crate (W5) lives beside the app; the root package depends on it from W6 (the ledger room).
 [workspace]
 members = ["crates/garden-ledger"]
+# Vendored crates patched in below are path dependencies, never members.
+exclude = ["vendor"]
 
 [features]
 default = ["desktop"]
@@ -60,6 +62,12 @@ tauri-build = { version = "2.5.6", features = [], optional = true }
 
 [dependencies]
 garden-ledger = { path = "crates/garden-ledger" }
+# The object plane (src/durable_plane/object/) names every checkpoint object by
+# its BLAKE3 hash and compresses objects with zstd. Both are already built into
+# gardend (blake3 through garden-ledger, zstd through zip's default features);
+# the same versions resolve from Cargo.lock.
+blake3 = "1"
+zstd = { version = "0.13", default-features = false }
 # `preserve_order` makes serde_json::Map iterate in insertion order (IndexMap),
 # required for the emporium ingest doc builders to reproduce Python
 # `json.dumps` (which preserves dict order) byte-for-byte — see
@@ -186,3 +194,11 @@ objc2 = "0.6"
 # macOS Keychain lookup for provider API keys (local_provider_keys::resolve_provider_key).
 # Already in the lock via the TLS stack; declared directly for the passwords API.
 security-framework = "3"
+
+# Oxigraph 0.5.9 with the write tap (storage change 9, docs/rdf-journal.md): every batch a
+# store commits is handed to the write journal under the store's own lock, and a bulk load's
+# ingest is announced before and after. One patch, so every crate that depends on oxigraph
+# (the rudof family) unifies on the same patched copy. The copy is the published crate plus
+# four files (`git log -- vendor/oxigraph`); a version bump rebases those four files.
+[patch.crates-io]
+oxigraph = { path = "vendor/oxigraph" }

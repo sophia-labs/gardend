@@ -291,6 +291,9 @@ pub(crate) async fn await_document_projections_within(
     document_id: Option<String>,
     deadline: std::time::Duration,
 ) -> Result<(), String> {
+    // A document the boot's replay changed is being re-projected in the background: the
+    // read answers "pending" promptly instead of starting the same work again and waiting.
+    boot_reprojection::settled_or_pending(&graph_id, document_id.as_deref()).await?;
     let until = tokio::time::Instant::now() + deadline;
     if let Some(document) = document_id {
         // One document is a handful of stats; no pass to share.
@@ -338,6 +341,160 @@ pub(crate) async fn await_document_projections_within(
         // writes acknowledged since. Any pass we see from here on began after
         // it finished, so after we entered.
         stale_pass_possible = false;
+    }
+}
+
+/// The background re-projection, at boot, of the documents the journal's replay changed
+/// (cloud-4: a cell that wakes on an empty disk). Replay rebuilds a replayed document's record
+/// and removes its tail marker and projection stamp, so its RDF faces lag until it is projected
+/// again; for a large document that projection takes a while (32 s at 9.5 MiB and 139 s at
+/// 40 MiB in a debug build), and the first reader used to pay it. Instead the cell re-projects
+/// those documents one by one in the background from boot, and a read that reaches one of them
+/// still pending answers [`PROJECTION_PENDING_PREFIX`] within [`PENDING_JOIN_WAIT`] (it waits
+/// that long in case the document is about to finish) rather than hanging. A graph-wide read
+/// (SPARQL, listings) does the same while any document of its graph is pending: its answer
+/// would otherwise miss that document's faces. Never a stale result.
+pub(crate) mod boot_reprojection {
+    #![cfg_attr(feature = "desktop", allow(dead_code))]
+    use super::{spawn_fence_task, PROJECTION_PENDING_PREFIX};
+    use crate::app_runtime::AppHandle;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// How long a read waits for a pending document before it answers "pending".
+    pub(crate) const PENDING_JOIN_WAIT: Duration = Duration::from_secs(2);
+
+    struct Registry {
+        pending: Mutex<BTreeSet<(String, String)>>,
+        changed: tokio::sync::watch::Sender<u64>,
+        total: std::sync::atomic::AtomicU64,
+    }
+
+    fn registry() -> &'static Registry {
+        static REGISTRY: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+        REGISTRY.get_or_init(|| Registry {
+            pending: Mutex::new(BTreeSet::new()),
+            changed: tokio::sync::watch::channel(0).0,
+            total: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    fn pending() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>> {
+        registry()
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn blocks(graph_id: &str, document_id: Option<&str>) -> usize {
+        let pending = pending();
+        match document_id {
+            Some(document) => {
+                usize::from(pending.contains(&(graph_id.to_string(), document.to_string())))
+            }
+            None => pending
+                .iter()
+                .filter(|(graph, _)| graph == graph_id)
+                .count(),
+        }
+    }
+
+    /// How many documents are still waiting for their boot re-projection.
+    pub(crate) fn pending_count() -> usize {
+        pending().len()
+    }
+
+    fn finish(document: &(String, String)) {
+        pending().remove(document);
+        registry().changed.send_modify(|count| *count += 1);
+    }
+
+    /// `Ok` once nothing the read needs is pending (at once, nearly always); an error starting
+    /// with [`PROJECTION_PENDING_PREFIX`] when something still is after [`PENDING_JOIN_WAIT`].
+    pub(crate) async fn settled_or_pending(
+        graph_id: &str,
+        document_id: Option<&str>,
+    ) -> Result<(), String> {
+        if blocks(graph_id, document_id) == 0 {
+            return Ok(());
+        }
+        let mut changed = registry().changed.subscribe();
+        let wait = async {
+            loop {
+                if blocks(graph_id, document_id) == 0 {
+                    return;
+                }
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        if tokio::time::timeout(PENDING_JOIN_WAIT, wait).await.is_ok() {
+            return Ok(());
+        }
+        let left = blocks(graph_id, document_id);
+        if left == 0 {
+            return Ok(());
+        }
+        let total = registry().total.load(std::sync::atomic::Ordering::Acquire);
+        Err(match document_id {
+            Some(document) => format!(
+                "{PROJECTION_PENDING_PREFIX} {graph_id}/{document} is being re-projected after \
+                 the cell woke ({} of {total} documents still pending); retry shortly",
+                pending_count()
+            ),
+            None => format!(
+                "{PROJECTION_PENDING_PREFIX} {left} documents of {graph_id} are being \
+                 re-projected after the cell woke ({} of {total} pending in all); retry shortly",
+                pending_count()
+            ),
+        })
+    }
+
+    /// Mark `documents` pending and re-project them one by one on the runtime. Each one holds
+    /// a maintenance lease of `lifecycle` while it projects (so the cell does not stop under it;
+    /// the lease never moves the idle clock); once the cell drains, the documents left are
+    /// released as they are, and a read of one then takes the ordinary fence. Each projection
+    /// runs on its own blocking task (`spawn_fence_task`), as a document read's fence does.
+    /// `on_done` runs after each document.
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) fn start(
+        app: AppHandle,
+        documents: Vec<(String, String)>,
+        lifecycle: Arc<crate::cell_lifecycle::CellLifecycle>,
+        on_done: Arc<dyn Fn(&(String, String), Result<(), String>) + Send + Sync>,
+    ) -> tokio::task::JoinHandle<()> {
+        {
+            let mut pending = pending();
+            pending.extend(documents.iter().cloned());
+        }
+        registry()
+            .total
+            .store(documents.len() as u64, std::sync::atomic::Ordering::Release);
+        crate::app_runtime::async_runtime::spawn(async move {
+            let mut documents = documents.into_iter();
+            while let Some(document) = documents.next() {
+                // The guard keeps the cell from draining while one document projects (it
+                // never moves the idle clock); `None`: the cell is stopping.
+                let Ok(guard) = lifecycle.begin_maintenance("boot-reprojection") else {
+                    finish(&document);
+                    for left in documents.by_ref() {
+                        finish(&left);
+                    }
+                    break;
+                };
+                let (graph_id, document_id) = document.clone();
+                let result =
+                    match spawn_fence_task(app.clone(), graph_id, Some(document_id), None).await {
+                        Ok(result) => result,
+                        Err(error) => Err(format!("document re-projection join: {error}")),
+                    };
+                drop(guard);
+                finish(&document);
+                on_done(&document, result);
+            }
+        })
     }
 }
 

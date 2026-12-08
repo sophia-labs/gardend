@@ -138,6 +138,15 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
     };
     let router = router.layer(DefaultBodyLimit::max(LOCAL_UPLOAD_REQUEST_MAX_BYTES));
 
+    // On a journaled cell a write's reply leaves only once the write journal holds it off the
+    // machine (`docs/rdf-journal.md`, "Replies"). Innermost, so the handler's own effects are all
+    // in the journal when it is asked. A pass-through everywhere else.
+    let journal_state = state.clone();
+    let router = router.layer(middleware::from_fn_with_state(
+        journal_state,
+        journal_reply_middleware,
+    ));
+
     // Observatory Capture cell spine (Phase 1): normalizes the
     // gateway-forwarded `x-sophia-capture-identity` header into request
     // scope, ONLY on requests that already pass the loopback token gate. Not
@@ -199,6 +208,42 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
         .layer(middleware::from_fn(crate::telemetry::http_server))
         .layer(cors)
         .with_state(state)
+}
+
+/// A successful reply to a write route (`loopback_scopes::loopback_request_may_write`) waits until
+/// every journal record issued so far, the write's among them, has committed off the machine;
+/// past the reply bound, or once the journal has stopped, the answer is a 503 whose error starts
+/// `not stored durably:` (the write may have happened here; read before retrying), never a
+/// success. Without a journaled plane: one atomic load. `/mcp` waits per tool call instead.
+async fn journal_reply_middleware(
+    State(state): State<Arc<LoopbackState>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if !crate::durable_plane::hooks::active() {
+        return next.run(request).await;
+    }
+    let writes = crate::loopback_scopes::loopback_request_may_write(
+        request.method().as_str(),
+        request.uri().path(),
+    );
+    let response = next.run(request).await;
+    if !writes || !response.status().is_success() {
+        return response;
+    }
+    let profile = match crate::paths::profile_dir(&state.app) {
+        Ok(profile) => profile,
+        Err(error) => {
+            log::warn!("journal reply wait: no profile directory ({error})");
+            return response;
+        }
+    };
+    match crate::durable_plane::hooks::reply_wait(&profile).await {
+        Some(Err(reason)) => {
+            crate::loopback_http::loopback_error(StatusCode::SERVICE_UNAVAILABLE, &reason)
+        }
+        _ => response,
+    }
 }
 
 async fn cell_activity_middleware(

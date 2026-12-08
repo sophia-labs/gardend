@@ -403,6 +403,12 @@ fn retain_admission(
         .and_then(|_| crate::storage_atomic::traced_sync(&file, "create_once"))
         .map_err(|e| format!("persist admission: {e}"))?;
     crate::storage_atomic::sync_parent_dir(parent)?;
+    // Written outside the file helpers (create-new): journaled here (storage design
+    // section 5 row 8).
+    crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+        path: &path,
+        bytes: &bytes,
+    });
     Ok(())
 }
 

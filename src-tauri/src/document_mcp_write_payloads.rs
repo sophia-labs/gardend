@@ -39,6 +39,10 @@ pub(crate) enum WriteDurability {
     /// the terminal latch (`cell_durability::record_fence_discard_revocation`),
     /// never by anything the caller supplied.
     Revoked,
+    /// A journaled plane (cloud-4): every journal record the write produced
+    /// has committed in the graph's journal, off this machine, before the
+    /// reply. Paid by the journal's commit answer, never by the caller.
+    Journaled,
 }
 
 impl WriteDurability {
@@ -46,7 +50,7 @@ impl WriteDurability {
     /// requested durable-survival check ran and passed", never "the caller
     /// asked for it".
     pub(crate) fn checked(self) -> bool {
-        matches!(self, Self::Published | Self::LocalDisk)
+        matches!(self, Self::Published | Self::LocalDisk | Self::Journaled)
     }
 
     /// Additive wire field naming how the claim was (or was not) paid.
@@ -57,6 +61,7 @@ impl WriteDurability {
             Self::Pending => "pending",
             Self::LocalDisk => "local",
             Self::Revoked => "revoked",
+            Self::Journaled => "journaled",
         }
     }
 }

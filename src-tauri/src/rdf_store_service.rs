@@ -227,6 +227,9 @@ pub(super) fn open_graph_store(graph_dir: &Path) -> Result<Arc<Store>, String> {
         Arc::new(Store::open(&store_path).map_err(|error| {
             format!("open Oxigraph store {}: {error}", display_path(&store_path))
         })?);
+    // On a journaled cell every batch this store commits reaches the write journal
+    // (`durable_plane::store_tap`, storage change 9).
+    crate::durable_plane::store_tap::register(&store, &store_path)?;
     stores.insert(store_path, Arc::clone(&store));
     Ok(store)
 }
@@ -247,6 +250,16 @@ pub(crate) fn evict_graph_store(graph_dir: &Path) -> Result<(), String> {
         forget_quad_count(&store);
     }
     Ok(())
+}
+
+/// The path of `store` when it is one of the cached graph stores (every
+/// graph store a write path opens): what the journal's ingest barrier names.
+pub(crate) fn cached_store_path(store: &Store) -> Option<PathBuf> {
+    let stores = GRAPH_STORES.get()?.lock().ok()?;
+    stores
+        .iter()
+        .find(|(_, cached)| std::ptr::eq(cached.as_ref(), store))
+        .map(|(path, _)| path.clone())
 }
 
 /// Snapshot the currently-open per-graph stores as `(store_path, store)` pairs.

@@ -2173,6 +2173,27 @@ fn persist_materialized_room_document_with_tombstone_fence(
         )? {
             Some(record) => record,
             None => {
+                // A text kind's record is the projection of the Y.Doc state it carries: on a
+                // journaled plane the journal holds it without the projected fields
+                // (`journal::derive`). Free without one.
+                let kind = materialized
+                    .candidate
+                    .get("documentKind")
+                    .and_then(Value::as_str);
+                let _derived = if !crate::durable_plane::hooks::active()
+                    || crate::whiteboard::is_scene_kind(kind)
+                {
+                    None
+                } else {
+                    existing_graph_dir(app, graph_id)
+                        .ok()
+                        .and_then(|graph_dir| document_dir(&graph_dir, document_id).ok())
+                        .and_then(|dir| {
+                            crate::durable_plane::hooks::derived_record_scope(
+                                dir.join("document.json"),
+                            )
+                        })
+                };
                 let record = crate::document_persistence_service::save_room_document_projection(
                     app.clone(),
                     materialized.save_input,

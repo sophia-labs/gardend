@@ -3811,7 +3811,22 @@ fn write_new(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes)
         .and_then(|_| crate::storage_atomic::traced_sync(&file, "preservation"))
         .map_err(|e| e.to_string())?;
-    crate::storage_atomic::sync_parent_dir(&parent).map_err(Into::into)
+    crate::storage_atomic::sync_parent_dir(&parent).map_err(Into::<String>::into)?;
+    // Custody files are graph state written outside the file helpers: on a journaled plane a
+    // custody file travels as a put; one larger than a journal record (an archive of tens of
+    // MiB) stands in a barrier instead, and the import is durable once a checkpoint holds it.
+    if bytes.len() <= crate::journal::record::MAX_RECORD_PAYLOAD {
+        crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+            path: &destination,
+            bytes,
+        });
+    } else {
+        crate::durable_plane::hooks::write_without_record(
+            &destination,
+            "a custody file larger than a journal record",
+        );
+    }
+    Ok(())
 }
 
 fn persist_history(graph_dir: &Path, items: &[History]) -> Result<Vec<Value>, String> {

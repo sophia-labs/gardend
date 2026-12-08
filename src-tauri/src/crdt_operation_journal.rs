@@ -325,6 +325,8 @@ fn prune_journal_at_path(path: &Path, retention_days: u64) -> Result<usize, Stri
             display_path(path)
         )
     })?;
+    // The compacted journal replaced the old one whole (storage design section 5 row 8).
+    crate::storage_file_ops::journal_replaced_file(path);
 
     Ok(removed)
 }

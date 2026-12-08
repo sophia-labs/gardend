@@ -143,8 +143,9 @@ here with its reason, under **Known exclusions**, so the skip list and this page
 **Known exclusions (integration tests).** On a Mac the four binaries that spawn a real `gardend` (`cell_lease_durability`,
 `flow_board_process`, `manifest_secret_redaction`, `observatory_gardend_process`) fail with SIGTERM or EBADF when run
 beside the rest in parallel (a different test of `cell_lease_durability` went red on each run), like the lib tests in
-the macOS spawn group. `buildbox test` on Darwin therefore runs the other binaries in `test-tests` and these four as
-`test-spawn-bins` with `--test-threads=1`; Linux and CI run them all together. One test in that group is timing-bound
+the macOS spawn group. `buildbox test` on Darwin therefore runs the other binaries in `test-tests` and these, with the
+other binaries that spawn a real `gardend` (`cell_life`, `journal_process_kill`, and cloud-4's `rdf_journal_process_kill`
+and `import_object`), as `test-spawn-bins` with `--test-threads=1`; Linux and CI run them all together. One test in that group is timing-bound
 and stays out: `scripts/buildbox` skips `enforce_integrates_terminal_check_into_loopback_exposure_gate`
 (`tests/cell_lease_durability.rs`) by default on Darwin.
 In a debug build the spawned `gardend` reaches its "after core setup, before API readiness" lease guard only after

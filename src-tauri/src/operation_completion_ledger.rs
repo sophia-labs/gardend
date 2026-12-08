@@ -264,6 +264,8 @@ fn prune_completion_ledger_at_path(path: &Path, retention_days: u64) -> Result<u
             display_path(path)
         )
     })?;
+    // The compacted ledger replaced the old one whole (storage design section 5 row 8).
+    crate::storage_file_ops::journal_replaced_file(path);
 
     Ok(removed)
 }

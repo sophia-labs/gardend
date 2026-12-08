@@ -37,6 +37,7 @@ pub fn read_json<T>(path: &Path) -> AppResult<T>
 where
     T: for<'de> Deserialize<'de>,
 {
+    crate::durable_plane::cold::tripwire(path);
     let data = fs::read_to_string(path).map_err(|error| {
         AppError::from(crate::app_error::PersistenceError::io(
             error,
