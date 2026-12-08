@@ -467,7 +467,7 @@ fn a_trait_puts_its_fields_in_every_class_that_uses_it() {
         }
         assert_eq!(
             proposed["traits"][0]["fields"],
-            json!(["witness", "basis", "basisRef"])
+            json!(["basis", "basisRef", "witness"])
         );
         assert_eq!(
             proposed["traits"][0]["usedBy"],

@@ -748,9 +748,10 @@ fn link_to_iris(contract: &VocabularyContract, spec: &PredicateSpec) -> Value {
     }
 }
 
-/// The vocabulary's traits (E1), each `{name, description, fields:[key…]}`:
-/// what `propose_domain_ontology` answers beside the class catalogue. The
-/// fields themselves are in every class that uses the trait.
+/// The vocabulary's traits (E1), each `{name, description, fields:[key…],
+/// usedBy:[class…]}`, fields in key order: what `propose_domain_ontology`
+/// answers beside the class catalogue. The fields themselves are in every
+/// class that uses the trait (in its fieldOrder, after the class's own).
 pub(crate) fn trait_catalog(contract: &VocabularyContract) -> Vec<Value> {
     contract
         .traits
