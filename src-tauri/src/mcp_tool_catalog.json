@@ -317,7 +317,7 @@
     },
     {
       "name": "propose_domain_ontology",
-      "description": "Define this graph's own types: a domain ontology of classes (e.g. \"Dream report\": who, procedure, dream, quote) that the graph's workflows, objects and faces share. Emporium parses the definition, derives its SHACL shapes and compile-checks them, refuses what it cannot derive honestly (a nested class that is not in the vocabulary, a cycle of nested classes, nesting deeper than 3 levels, two fields with one key, a presentation that names a field the class lacks), and stores it as an immutable version (a chm:DomainOntology in the graph's chamber); a new version supersedes the prior, which stays readable. TWO FORMS. Compact (recommended): {vocab? (default \"workspace\", one vocabulary per graph), classes:[{name, label, plural?, description?, fields:[{key, label?, datatype, required?, multi?, description?, class?}], presentation?}], removeClasses?, title?, description?, rationale}; Emporium fills in the namespace urn:sophia:type:<graphId>:<vocab>#, the prefix t-<graph>, write_target projection:types, each class's subject rule and signature, and the next version (1, 2, ...). The active version's other classes are kept, a class given here replaces its namesake wholesale, and defining exactly what is already active is not a new version. Full: contract (or contractJson), a VocabularyContract {name, version, title, description, namespaces, primary_prefix, write_target \"projection:<x>\", classes{Name:{rdf_types, subject_rule, source_kind, identity_kind, store_mode, store_target, enforcement, reconciliation_strategy, dispatch_mode, label?, plural?, description?, presentation?, predicates{\"<prefix>:<key>\":{datatype, required, multi, label?, description?, class?}}}}}; use the namespace urn:sophia:type:<graphId>:<vocab># unless there is a reason not to. DATATYPES: string, uri (an absolute IRI), integer, long, float, double, boolean, dateTime (ISO 8601), object (a nested value of another class of this vocabulary, named by class; multi makes a list). PRESENTATION (how people see an instance, all field keys): {title, subtitle, fieldOrder (keys in order; unlisted ones follow), kinds {key: identity|state|metric|prose|reference|testimony|affordance}, units {key: unit}, roles {quote, note, document, block} (text fields workflow_plan_publish reads)}. A built-in vocabulary's name and the reserved prefixes (mem, wf, ux, doc, mnemo, nfo, profile, chm) are refused. Returns {status, ontologySubject, ontologyName, ontologyVersion, namespace, validation, classCatalog:[{iri, name, vocab, version, label, plural, description, fields:[{key, iri, label, description, datatype, required, multi, class?}], presentation, jsonSchema}], warnings?}; a class's jsonSchema is what a workflow step with that itemClass asks its agents to hand back (warnings names a class whose schema is too long for that). Read types back with emporium_vocab {graphId}.",
+      "description": "Define this graph's own types: a domain ontology of classes (e.g. \"Dream report\": who, procedure, dream, quote) that the graph's workflows, objects and faces share. Emporium parses the definition, derives its SHACL shapes and compile-checks them, refuses what it cannot derive honestly (a nested class that is not in the vocabulary, a cycle of nested classes, nesting deeper than 3 levels, two fields with one key, a link to a class the vocabulary lacks, oneOf on a non-string field, a class that uses an undeclared trait, a presentation that names a field the class lacks), and stores it as an immutable version (a chm:DomainOntology in the graph's chamber); a new version supersedes the prior, which stays readable. RESERVED KEYS: no field (of a class or a trait) may be keyed kind, localId, clientRef, client_ref, subject, vocab, supersedes, supersedesRef, supersedes_ref, contradicts, contradictsRef or contradicts_ref: emporium_write reads those keys of a record itself, so no record could carry such a field; the proposal is refused with every offending class and field named. TWO FORMS. Compact (recommended): {vocab? (default \"workspace\", one vocabulary per graph), traits?:[{name, description?, fields:[...]}], classes:[{name, label, plural?, description?, uses?:[trait names], fields:[{key, label?, datatype, required?, multi?, description?, class?, oneOf?, to?}], presentation?}], removeClasses?, title?, description?, rationale}; Emporium fills in the namespace urn:sophia:type:<graphId>:<vocab>#, the prefix t-<graph>, write_target projection:types, each class's subject rule and signature, and the next version (1, 2, ...). The active version's other classes and traits are kept, a class or trait given here replaces its namesake wholesale, and defining exactly what is already active is not a new version. Full: contract (or contractJson), a VocabularyContract {name, version, title, description, namespaces, primary_prefix, write_target \"projection:<x>\", traits?{Name:{description?, predicates{...}}}, classes{Name:{rdf_types, subject_rule, source_kind, identity_kind, store_mode, store_target, enforcement, reconciliation_strategy, dispatch_mode, label?, plural?, description?, uses?, presentation?, predicates{\"<prefix>:<key>\":{datatype, required, multi, label?, description?, class?, oneOf?, to?}}}}}; use the namespace urn:sophia:type:<graphId>:<vocab># unless there is a reason not to. DATATYPES: string, uri (an absolute IRI, never checked), link (the IRI of a typed object of this graph; \"to\" names the classes it may be, a list of class names of this vocabulary, or \"any\"; emporium_write refuses a link to nothing, to a retracted object, or to an object of another class, and a target may be written earlier in the same batch), integer, long, float, double, boolean, dateTime (ISO 8601), object (a nested value of another class of this vocabulary, named by class; multi makes a list). CONTROLLED VALUES: a string field may give oneOf, the list of values it may take; emporium_write refuses any other value and names the allowed ones (the derived shape carries sh:in). TRAITS: fields several classes share (e.g. Witnessed: witness, basis, basisRef), declared once in traits and named in a class's uses; a trait's fields are part of every class that uses it (validation, SHACL, catalog; each such field says \"trait\"). An undeclared trait, a field both a class and a trait it uses define, and a field two used traits define are refused. PRESENTATION (how people see an instance, all field keys): {title, subtitle, fieldOrder (keys in order; unlisted ones follow; by default the class's own fields, then its traits'), kinds {key: identity|state|metric|prose|reference|testimony|affordance}, units {key: unit}, roles {quote, note, document, block} (text fields workflow_plan_publish reads)}. A built-in vocabulary's name and the reserved prefixes (mem, wf, ux, doc, mnemo, nfo, profile, chm) are refused. Returns {status, ontologySubject, ontologyName, ontologyVersion, namespace, validation, classCatalog:[{iri, name, vocab, version, label, plural, description, uses?, fields:[{key, iri, label, description, datatype, required, multi, class?, to?, oneOf?, trait?}], presentation, jsonSchema}], traits?:[{name, description, fields, usedBy}], warnings?}; a class's jsonSchema is what a workflow step with that itemClass asks its agents to hand back (warnings names a class whose schema is too long for that). Read types back with emporium_vocab {graphId}.",
       "inputSchema": {
         "type": "object",
         "required": [],
@@ -336,12 +336,11 @@
           "classes": {
             "type": "array",
             "minItems": 1,
-            "description": "Compact form: the classes to define, each {name, label, plural?, description?, fields:[{key, label?, datatype, required?, multi?, description?, class?}], presentation?}.",
+            "description": "Compact form: the classes to define, each {name, label, plural?, description?, uses?, fields:[{key, label?, datatype, required?, multi?, description?, class?, oneOf?, to?}], presentation?}. A class that uses a trait may leave fields empty.",
             "items": {
               "type": "object",
               "required": [
-                "name",
-                "fields"
+                "name"
               ],
               "properties": {
                 "name": {
@@ -360,9 +359,15 @@
                   "type": "string",
                   "description": "One line about what an instance is."
                 },
+                "uses": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Names of traits (declared in traits) whose fields this class also has."
+                },
                 "fields": {
                   "type": "array",
-                  "minItems": 1,
                   "items": {
                     "type": "object",
                     "required": [
@@ -372,7 +377,7 @@
                     "properties": {
                       "key": {
                         "type": "string",
-                        "description": "The field key: the JSON key an agent hands back and the predicate local name."
+                        "description": "The field key: the JSON key an agent hands back and the predicate local name. Never one of the reserved record keys (kind, localId, clientRef, client_ref, subject, vocab, supersedes, supersedesRef, supersedes_ref, contradicts, contradictsRef, contradicts_ref)."
                       },
                       "label": {
                         "type": "string"
@@ -388,7 +393,8 @@
                           "double",
                           "boolean",
                           "dateTime",
-                          "object"
+                          "object",
+                          "link"
                         ]
                       },
                       "required": {
@@ -404,6 +410,20 @@
                       "class": {
                         "type": "string",
                         "description": "For datatype \"object\": the name of the nested class (another class of this vocabulary)."
+                      },
+                      "oneOf": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "For datatype \"string\": the only values the field may take."
+                      },
+                      "to": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "For datatype \"link\": the class names (of this vocabulary) a target may be, or [\"any\"] for any typed object of this graph. A single name or \"any\" as a string is accepted too."
                       }
                     }
                   }
@@ -411,6 +431,34 @@
                 "presentation": {
                   "type": "object",
                   "description": "{title, subtitle, fieldOrder, kinds, units, roles{quote, note, document, block}}, all naming field keys."
+                }
+              }
+            }
+          },
+          "traits": {
+            "type": "array",
+            "description": "Compact form: fields several classes share, each {name, description?, fields:[...]} (fields as in a class); a class names the traits it has in uses.",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "fields"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The trait name, e.g. \"Witnessed\"."
+                },
+                "description": {
+                  "type": "string"
+                },
+                "fields": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "description": "{key, label?, datatype, required?, multi?, description?, class?, oneOf?, to?}, as a class's field."
+                  }
                 }
               }
             }
@@ -1908,7 +1956,7 @@
     },
     {
       "name": "edit_comment",
-      "description": "Create, resolve, or delete a comment in a local document Y.Doc comments map, optionally anchoring it to matching block text with a commentMark. Accepts the Reader's keys, stored verbatim and nothing else of their kind: kind (comment | highlight; a highlight may have empty text), color (yellow | green | blue | pink), anchor ({page?: integer >= 1, chapter?: integer >= 0, prefix?: string <= 200 chars, suffix?: string <= 200 chars}) and madeIn (reader). Other values are refused. Keys already on a stored comment survive later edits. blockId/block_id constrains the anchor to that block: the whole block without find, or matching text within it. Missing blocks and text outside the named block are errors.",
+      "description": "Write a comment in a document's comments map, addressed by comment_id/commentId, which every action needs (to create one, choose a new id, e.g. a short slug). action=set creates the comment with that id or updates it, optionally anchoring it to matching block text with a commentMark; set needs text unless kind is highlight. action=resolve marks it resolved (resolved=false reopens it). action=delete removes it and clears its marks. action takes only these three values. Accepts the Reader's keys, stored verbatim and nothing else of their kind: kind (comment | highlight; a highlight may have empty text), color (yellow | green | blue | pink), anchor ({page?: integer >= 1, chapter?: integer >= 0, prefix?: string <= 200 chars, suffix?: string <= 200 chars}) and madeIn (reader). Other values are refused. Keys already on a stored comment survive later edits. blockId/block_id constrains the anchor to that block: the whole block without find, or matching text within it. Missing blocks and text outside the named block are errors.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -3075,7 +3123,7 @@
     },
     {
       "name": "emporium_write",
-      "description": "T-W item 1 — the MCP write surface over the existing spine (I1 gate, SHACL, minting, journal, contested lineage). 'vocab' names ONE registered vocab; 'records' are flat JSON objects with NO 'subject'/'vocab' field (the client never mints identity — Law 2; use 'clientRef' for correlation). Dispatches on the vocab's resolved write_target: 'sophia-memory-core' (a membrane-ed class) routes through the memory lane — records use the SAME camelCase shape 'remember'/'remember_batch' accept (content/scope/kind/contentOrientation/visibility/status/sourceRefs/…) plus per-record 'supersedes'/'contradicts' (Law 3: change is lineage, passed through to the spine's existing supersession machinery — content-hash identity converges on a byte-identical resubmission, outcome 'converged'). Any OTHER registered vocab routes through the generic lane — records use '{kind: <ClassName>, ...predicate fields, localId|clientRef}' (the existing generic-ingest shape); supersedes/contradicts have no machinery there and are REJECTED loudly (a materialize class's only reappearance is a plain resubmission of the same localId/clientRef — the 'Replace'-strategy upsert already performed by the existing subject-scoped reconcile). Law 1 (witnessed or explicitly commons): for a membrane-ed vocab, an observer-less write WITHOUT 'publish: true' is a loud rejection; with 'observer' (top-level, or per-record 'observerAgentId') and no 'publish', the write lands in the writer's OWN membrane; 'publish: true' forces the shared commons (the given observer, if any, is not used for placement — flagged in 'warnings', never silent). A non-membrane vocab has no observer concept — 'publish'/'observer' are accepted as a no-op, flagged in 'warnings'. Law 5: 'dry_run' runs the SAME structural/SHACL validation preview a real apply would (nothing written) and reports the predicted per-record outcome + any violations. Batches are single-vocab (structural) and ALL-OR-HALT: any SHACL/apply failure marks EVERY record 'halted' and carries the shared 'violations' — never a partial write. Returns {graphId, vocab, dryRun, ok, results:[{subject, outcome:'applied'|'converged'|'halted', flags?}], journalRef?, warnings, violations?}.",
+      "description": "T-W item 1 — the MCP write surface over the existing spine (I1 gate, SHACL, minting, journal, contested lineage). 'vocab' names ONE registered vocab; 'records' are flat JSON objects with NO 'subject'/'vocab' field (the client never mints identity — Law 2; use 'clientRef' for correlation). Dispatches on the vocab's resolved write_target: 'sophia-memory-core' (a membrane-ed class) routes through the memory lane — records use the SAME camelCase shape 'remember'/'remember_batch' accept (content/scope/kind/contentOrientation/visibility/status/sourceRefs/…) plus per-record 'supersedes'/'contradicts' (Law 3: change is lineage, passed through to the spine's existing supersession machinery — content-hash identity converges on a byte-identical resubmission, outcome 'converged'). Any OTHER registered vocab routes through the generic lane — records use '{kind: <ClassName>, ...predicate fields, localId|clientRef}' (the existing generic-ingest shape; kind, localId, clientRef/client_ref, subject, vocab, supersedes*, contradicts* are the lane's own keys, never fields). A field with oneOf takes only its listed values (a refusal lists them and names the nearest). A link field must be the IRI of a live typed object of an allowed class of this graph, written before or earlier in the same batch; a refusal says what the IRI names instead (nothing, a retracted object, or an object of class X). A uri field is not checked. These refusals are the same on dry_run and on a real write, and nothing of the batch is written. supersedes/contradicts have no machinery there and are REJECTED loudly (a materialize class's only reappearance is a plain resubmission of the same localId/clientRef — the 'Replace'-strategy upsert already performed by the existing subject-scoped reconcile). Law 1 (witnessed or explicitly commons): for a membrane-ed vocab, an observer-less write WITHOUT 'publish: true' is a loud rejection; with 'observer' (top-level, or per-record 'observerAgentId') and no 'publish', the write lands in the writer's OWN membrane; 'publish: true' forces the shared commons (the given observer, if any, is not used for placement — flagged in 'warnings', never silent). A non-membrane vocab has no observer concept — 'publish'/'observer' are accepted as a no-op, flagged in 'warnings'. Law 5: 'dry_run' runs the SAME structural/SHACL validation preview a real apply would (nothing written) and reports the predicted per-record outcome + any violations. Batches are single-vocab (structural) and ALL-OR-HALT: any SHACL/apply failure marks EVERY record 'halted' and carries the shared 'violations' — never a partial write. Returns {graphId, vocab, dryRun, ok, results:[{subject, outcome:'applied'|'converged'|'halted', flags?}], journalRef?, warnings, violations?}.",
       "inputSchema": {
         "type": "object",
         "required": [
