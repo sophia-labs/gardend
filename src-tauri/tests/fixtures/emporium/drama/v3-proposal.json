@@ -1,0 +1,267 @@
+{
+ "graphId": "drama",
+ "classes": [
+  {
+   "name": "Work",
+   "label": "Work",
+   "plural": "Works",
+   "description": "A work in the abstract, apart from any edition: a treatise, a tragedy, a Trauerspiel, an opera, an engraving. Aligns to lrmoo:F1_Work / fabio:Work.",
+   "fields": [
+    {
+     "key": "title",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "creator",
+     "datatype": "uri",
+     "multi": true,
+     "description": "A Person."
+    },
+    {
+     "key": "year",
+     "datatype": "integer",
+     "description": "First publication or performance."
+    },
+    {
+     "key": "language",
+     "datatype": "string"
+    },
+    {
+     "key": "form",
+     "datatype": "string",
+     "description": "treatise | essay | tragedy | trauerspiel | comedy | opera | poem | epic | dialogue | lecture | letter | image | other"
+    },
+    {
+     "key": "sameAs",
+     "datatype": "uri",
+     "multi": true,
+     "description": "Wikidata, GND, DraCor, a CTS URN."
+    },
+    {
+     "key": "note",
+     "datatype": "string"
+    }
+   ],
+   "presentation": {
+    "title": "title",
+    "subtitle": "year",
+    "kinds": {
+     "title": "identity",
+     "sameAs": "reference",
+     "creator": "reference"
+    }
+   }
+  },
+  {
+   "name": "Concept",
+   "label": "Concept",
+   "plural": "Concepts",
+   "description": "A term of art as one author uses it, kept in its own language; also a genre, art form or period treated as a concept. Aligns to skos:Concept in a per-author skos:ConceptScheme.",
+   "fields": [
+    {
+     "key": "term",
+     "datatype": "string",
+     "required": true,
+     "description": "In the original language, e.g. das Dionysische, Ursprung, Trauerspiel."
+    },
+    {
+     "key": "gloss",
+     "datatype": "string",
+     "description": "A short English rendering."
+    },
+    {
+     "key": "usedBy",
+     "datatype": "uri",
+     "description": "The Person whose usage this is. Benjamin's Ursprung is not Nietzsche's."
+    },
+    {
+     "key": "category",
+     "datatype": "string",
+     "description": "concept | genre | artform | period | method | affect"
+    },
+    {
+     "key": "sameAs",
+     "datatype": "uri",
+     "multi": true
+    },
+    {
+     "key": "note",
+     "datatype": "string"
+    }
+   ],
+   "presentation": {
+    "title": "term",
+    "subtitle": "gloss"
+   }
+  },
+  {
+   "name": "Figure",
+   "label": "Figure",
+   "plural": "Figures",
+   "description": "A god, hero, dramatic character or type invoked in argument: Dionysus, Hamlet, the Socrates of the Geburt, the sovereign, the intriguer. Distinct from the historical Person even when they share a name. Aligns to crm:E28_Conceptual_Object; GOLEM for characters.",
+   "fields": [
+    {
+     "key": "name",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "category",
+     "datatype": "string",
+     "description": "deity | hero | character | type | personification"
+    },
+    {
+     "key": "fromWork",
+     "datatype": "uri"
+    },
+    {
+     "key": "ofPerson",
+     "datatype": "uri",
+     "description": "The historical Person it stylizes, if any."
+    },
+    {
+     "key": "sameAs",
+     "datatype": "uri",
+     "multi": true
+    },
+    {
+     "key": "note",
+     "datatype": "string"
+    }
+   ],
+   "presentation": {
+    "title": "name",
+    "subtitle": "category"
+   }
+  },
+  {
+   "name": "Statement",
+   "label": "Statement",
+   "plural": "Statements",
+   "description": "Something the text asserts, asks or stipulates in a Passage, restated once so it can be related to others. Aligns to aif:I-node / crminf:I4_Proposition_Set; the pair of Passage and gloss is a micropublication claim.",
+   "fields": [
+    {
+     "key": "inPassage",
+     "datatype": "uri",
+     "required": true
+    },
+    {
+     "key": "gloss",
+     "datatype": "string",
+     "required": true,
+     "description": "A one-sentence English restatement. The verbatim words are the Passage's quote."
+    },
+    {
+     "key": "act",
+     "datatype": "string",
+     "required": true,
+     "description": "thesis | definition | distinction | historical | evaluation | question | programme | concession"
+    },
+    {
+     "key": "voice",
+     "datatype": "string",
+     "required": true,
+     "description": "own | reported | quoted"
+    },
+    {
+     "key": "speaker",
+     "datatype": "uri",
+     "description": "Whose view it is when reported or quoted: a Person or a Figure."
+    },
+    {
+     "key": "stance",
+     "datatype": "string",
+     "description": "The author's attitude to a reported view: endorses | rejects | qualifies | ironizes | neutral"
+    },
+    {
+     "key": "about",
+     "datatype": "uri",
+     "multi": true
+    },
+    {
+     "key": "asOf",
+     "datatype": "integer",
+     "description": "The year of the author speaking: 1872 and 1886 are different witnesses."
+    },
+    {
+     "key": "witness",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "basis",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "basisRef",
+     "datatype": "string"
+    }
+   ],
+   "presentation": {
+    "title": "gloss",
+    "subtitle": "act",
+    "kinds": {
+     "gloss": "prose"
+    },
+    "roles": {
+     "note": "gloss"
+    }
+   }
+  },
+  {
+   "name": "Opposition",
+   "label": "Opposition",
+   "plural": "Oppositions",
+   "description": "Two Concepts or Figures set against each other by the text: apollinisch / dionysisch, Symbol / Allegorie, Tragödie / Trauerspiel. Aligns to aif:CA-node for conflict; skos:related with a typed note for polarity.",
+   "fields": [
+    {
+     "key": "poleA",
+     "datatype": "uri",
+     "required": true
+    },
+    {
+     "key": "poleB",
+     "datatype": "uri",
+     "required": true
+    },
+    {
+     "key": "relation",
+     "datatype": "string",
+     "description": "polarity | contrast | contradiction | supersession"
+    },
+    {
+     "key": "usedBy",
+     "datatype": "uri",
+     "description": "The Person whose opposition it is."
+    },
+    {
+     "key": "statedIn",
+     "datatype": "uri",
+     "multi": true,
+     "description": "Passages."
+    },
+    {
+     "key": "note",
+     "datatype": "string"
+    },
+    {
+     "key": "witness",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "basis",
+     "datatype": "string",
+     "required": true
+    }
+   ],
+   "presentation": {
+    "title": "relation"
+   }
+  }
+ ],
+ "observer": "claude-fable-drama",
+ "rationale": "Version 3, forced by the engine, not by the text: the typed write lane reserves the record key 'kind' for the class name, so a class cannot have a field called 'kind' and be written. propose_domain_ontology accepted the field without a warning. Renamed: Work.kind to form, Concept.kind and Figure.kind to category, Statement.kind to act, Opposition.kind to relation."
+}

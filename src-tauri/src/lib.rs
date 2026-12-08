@@ -393,6 +393,8 @@ mod salience_value_store;
 mod salience_wire_context;
 mod scan_text_service;
 mod scene_wire;
+#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+mod schema_discipline_tests;
 mod search_lexical_projection;
 mod search_projection_service;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]

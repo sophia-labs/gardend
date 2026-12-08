@@ -1,0 +1,84 @@
+{
+  "graphId": "drama",
+  "observer": "claude-fable-drama",
+  "rationale": "Version 5, an example of what E1 makes possible (not yet proposed on drama). Mention, Citation and Reading are rewritten with the schema the engine can now hold: the Witnessed trait carries witness, basis and basisRef once instead of on every class; links name what they point at (a Passage, a Work, a Person, Figure, Concept or Work, or any typed object), so emporium_write refuses inPassage urn:x:nope or a citedWork that is a Person; and the values that lived in field descriptions are controlled with oneOf. citoFunction stays uri: it names a CiTO property outside this graph. Proposed on drama's active state (v4), whose Passage, Person, Work, Figure and Concept classes the links name; the other classes are kept.",
+  "traits": [
+    {
+      "name": "Witnessed",
+      "description": "Who makes the claim, and on what basis. A reading is testimony, not fact.",
+      "fields": [
+        { "key": "witness", "datatype": "string", "required": true,
+          "description": "Who claims it: an agent id or a scholar's name." },
+        { "key": "basis", "datatype": "string", "required": true,
+          "oneOf": ["explicit", "inferred", "scholarship"],
+          "description": "explicit: the page says it; inferred: a reading of the page; scholarship: taken from the literature (give basisRef)." },
+        { "key": "basisRef", "datatype": "string",
+          "description": "The scholarship relied on, cited." }
+      ]
+    }
+  ],
+  "classes": [
+    {
+      "name": "Mention",
+      "label": "Mention",
+      "plural": "Mentions",
+      "description": "A place where the text refers to a Person, Work, Figure or Concept. Naming and quoting are checkable on the page; allusion and the unnamed target are readings. Aligns to an oa:Annotation with motivation identifying; intro:INT_Interrelation for allusion.",
+      "uses": ["Witnessed"],
+      "fields": [
+        { "key": "inPassage", "datatype": "link", "to": ["Passage"], "required": true },
+        { "key": "target", "datatype": "link", "to": ["Person", "Work", "Figure", "Concept"], "required": true },
+        { "key": "surface", "datatype": "string", "description": "The words that do the referring." },
+        { "key": "mode", "datatype": "string", "required": true,
+          "oneOf": ["names", "quotes", "paraphrases", "alludes", "unnamed"] },
+        { "key": "function", "datatype": "string",
+          "oneOf": ["authority", "evidence", "example", "foil", "object", "source", "address"] }
+      ],
+      "presentation": { "title": "surface", "subtitle": "mode", "kinds": { "surface": "testimony", "target": "reference" } }
+    },
+    {
+      "name": "Citation",
+      "label": "Citation",
+      "plural": "Citations",
+      "description": "A Mention resolved to a place in another Work, with what the citing text does with it. Aligns to cito:Citation, with citoFunction a CiTO property (cito:citesAsAuthority, cito:critiques, cito:disputes, cito:extends...).",
+      "uses": ["Witnessed"],
+      "fields": [
+        { "key": "inPassage", "datatype": "link", "to": ["Passage"], "required": true },
+        { "key": "citedWork", "datatype": "link", "to": ["Work"], "required": true },
+        { "key": "locator", "datatype": "string", "description": "As far as it can be fixed, e.g. WWV I, § 3; Poetik 1449a." },
+        { "key": "locatorIn", "datatype": "link", "to": ["Passage"],
+          "description": "The Passage that gives the reference, when it stands apart from the quotation: a footnote." },
+        { "key": "citedPassage", "datatype": "link", "to": ["Passage"], "multi": true,
+          "description": "The Passage or Passages in the source, once the source is in the graph. More than one when the quotation splices separate places." },
+        { "key": "quotedAs", "datatype": "string", "description": "The words as the citing text gives them." },
+        { "key": "fidelity", "datatype": "string",
+          "oneOf": ["verbatim", "altered", "paraphrase", "secondhand", "unverified"],
+          "description": "Orthography alone does not make a quotation altered." },
+        { "key": "alterations", "datatype": "string", "multi": true,
+          "description": "Each departure from the source, in words: an elision, a splice, an inserted gloss, a change of case, orthography." },
+        { "key": "via", "datatype": "link", "to": ["Work"], "description": "The intermediary Work, when quoted at second hand." },
+        { "key": "citoFunction", "datatype": "uri", "description": "A CiTO property, e.g. http://purl.org/spar/cito/critiques." },
+        { "key": "marked", "datatype": "boolean", "description": "Whether the text itself marks it as a citation." }
+      ],
+      "presentation": { "title": "locator", "subtitle": "fidelity", "kinds": { "quotedAs": "testimony", "citedWork": "reference" } }
+    },
+    {
+      "name": "Reading",
+      "label": "Reading",
+      "plural": "Readings",
+      "description": "A witness's claim about anything above: that this passage answers that one, that this term revises that one. Aligns to hico:InterpretationAct with prov:wasAttributedTo; publishable as a nanopublication.",
+      "uses": ["Witnessed"],
+      "fields": [
+        { "key": "claim", "datatype": "string", "required": true },
+        { "key": "concerns", "datatype": "link", "to": "any", "multi": true, "required": true,
+          "description": "What the reading is about: any typed object of this graph." },
+        { "key": "relation", "datatype": "string",
+          "oneOf": ["answers", "revises", "echoes", "misreads", "depends-on", "anticipates", "other"] },
+        { "key": "relatesTo", "datatype": "link", "to": "any", "multi": true,
+          "description": "What the reading relates it to." },
+        { "key": "evidence", "datatype": "link", "to": ["Passage"], "multi": true },
+        { "key": "confidence", "datatype": "double" }
+      ],
+      "presentation": { "title": "claim", "subtitle": "relation", "kinds": { "claim": "prose" } }
+    }
+  ]
+}

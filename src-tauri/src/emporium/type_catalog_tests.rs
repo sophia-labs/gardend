@@ -623,3 +623,75 @@ fn the_shape_itself_refuses_a_child_of_the_wrong_class() {
     super::shacl_validator::validate_against_shapes(&shapes, &triples, run, "workspace")
         .expect("a typed child conforms");
 }
+
+/// E1 (plans/2026-12-08-tragoedie-trauerspiel): `oneOf` on a text field
+/// derives `sh:in`, and the real validator holds a value to it. The contract
+/// is the dream report's full form with controlled values added by hand.
+#[test]
+fn one_of_derives_sh_in_and_the_validator_holds_a_value_to_it() {
+    use super::terms::Term;
+    use oxigraph::model::{Literal, NamedNode};
+    let mut built = dream_report_contract_json("1");
+    let prefix = built["primary_prefix"].as_str().unwrap().to_string();
+    built["classes"]["DreamReport"]["predicates"][format!("{prefix}:procedure")]["oneOf"] =
+        json!(["hypnosis", "a touch", "a sound \"close by\""]);
+    let parsed: VocabularyContract = serde_json::from_value(built).expect("it parses");
+    let shapes = class_to_shacl(&parsed, "DreamReport");
+    assert!(
+        shapes.contains("sh:in ( \"hypnosis\" \"a touch\" \"a sound \\\"close by\\\"\" )"),
+        "{shapes}"
+    );
+    compile_check_contract(&parsed).expect("the shapes with sh:in compile");
+
+    let run = "urn:sophia:wf:wf-1:run:r1";
+    let item = format!("{run}#item-1");
+    let text = |s: &str| Term::Lit(Literal::new_simple_literal(s));
+    let triples_with = |procedure: &str| {
+        let mut triples = vec![(
+            item.clone(),
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#type".to_string(),
+            Term::Uri(NamedNode::new(format!("{NS}DreamReport")).unwrap()),
+        )];
+        for key in ["who", "dream", "quote", "documentId"] {
+            triples.push((item.clone(), format!("{NS}{key}"), text("x")));
+        }
+        triples.push((item.clone(), format!("{NS}procedure"), text(procedure)));
+        triples
+    };
+    super::shacl_validator::validate_against_shapes(
+        &shapes,
+        &triples_with("a sound \"close by\""),
+        run,
+        "workspace",
+    )
+    .expect("an allowed value conforms");
+    let refused = super::shacl_validator::validate_against_shapes(
+        &shapes,
+        &triples_with("a whisper"),
+        run,
+        "workspace",
+    )
+    .expect_err("a value outside sh:in is refused");
+    assert!(!refused.is_empty());
+}
+
+/// E1: a `link` derives an IRI constraint and no `sh:class` (the shapes run
+/// over a batch's own triples, where a link's target type is not; the write
+/// lane checks the target against the store and the batch instead).
+#[test]
+fn a_link_derives_an_iri_constraint_and_no_class_constraint() {
+    let mut built = dream_report_contract_json("1");
+    let prefix = built["primary_prefix"].as_str().unwrap().to_string();
+    built["classes"]["DreamReport"]["predicates"][format!("{prefix}:source")] =
+        json!({ "datatype": "link", "to": ["Place"], "required": false, "multi": false });
+    let parsed: VocabularyContract = serde_json::from_value(built).expect("it parses");
+    super::type_catalog::validate_type_contract(&parsed).expect("the gate takes the link");
+    let shapes = class_to_shacl(&parsed, "DreamReport");
+    let at = shapes
+        .find(&format!("sh:path <{NS}source>"))
+        .unwrap_or_else(|| panic!("{shapes}"));
+    let block = &shapes[at..at + shapes[at..].find("]").unwrap()];
+    assert!(block.contains("sh:nodeKind sh:IRI"), "{block}");
+    assert!(!block.contains("sh:class"), "{block}");
+    compile_check_contract(&parsed).expect("the shapes compile");
+}

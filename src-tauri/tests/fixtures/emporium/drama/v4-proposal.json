@@ -1,0 +1,69 @@
+{
+ "graphId": "drama",
+ "classes": [
+  {
+   "name": "Reading",
+   "label": "Reading",
+   "plural": "Readings",
+   "description": "A witness's claim about anything above: that this passage answers that one, that this term revises that one. Aligns to hico:InterpretationAct with prov:wasAttributedTo; publishable as a nanopublication.",
+   "fields": [
+    {
+     "key": "claim",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "concerns",
+     "datatype": "uri",
+     "multi": true,
+     "required": true,
+     "description": "What the reading is about."
+    },
+    {
+     "key": "relation",
+     "datatype": "string",
+     "description": "answers | revises | echoes | misreads | depends-on | anticipates | other"
+    },
+    {
+     "key": "relatesTo",
+     "datatype": "uri",
+     "multi": true,
+     "description": "What the reading relates it to."
+    },
+    {
+     "key": "evidence",
+     "datatype": "uri",
+     "multi": true,
+     "description": "Passages."
+    },
+    {
+     "key": "witness",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "basis",
+     "datatype": "string",
+     "required": true
+    },
+    {
+     "key": "basisRef",
+     "datatype": "string"
+    },
+    {
+     "key": "confidence",
+     "datatype": "double"
+    }
+   ],
+   "presentation": {
+    "title": "claim",
+    "subtitle": "relation",
+    "kinds": {
+     "claim": "prose"
+    }
+   }
+  }
+ ],
+ "observer": "claude-fable-drama",
+ "rationale": "Version 4, forced by the engine again: the typed write lane also reserves the record key 'subject' (identity is minted by the server). Reading.subject becomes concerns, and Reading.object becomes relatesTo to keep the pair readable. Known reserved record keys so far: kind, subject, vocab, localId, clientRef, supersedes, contradicts."
+}
