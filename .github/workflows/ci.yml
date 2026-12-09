@@ -61,6 +61,7 @@ jobs:
             --skip cell_self_heal_tests \
             --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route
           cargo test --locked --manifest-path src-tauri/Cargo.toml -p garden-ledger
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -p garden-text
 
       - name: Library tests (order-dependent, isolated)
         run: |
