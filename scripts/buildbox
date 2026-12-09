@@ -178,6 +178,7 @@ cmd_test() {
   done
   logged test-tests "$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" -p garden "${tt[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
   logged test-ledger "$CARGO" test --locked --manifest-path "$MANIFEST" -p garden-ledger || rc=$?
+  logged test-text "$CARGO" test --locked --manifest-path "$MANIFEST" -p garden-text || rc=$?
   if [[ $(uname -s) == Darwin ]]; then
     local sb=(); for n in "${spawn_bins[@]}"; do sb+=(--test "$n"); done
     logged test-spawn-bins "$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" "${sb[@]}" -- --test-threads=1 ${skips[@]+"${skips[@]}"} || rc=$?

@@ -2763,6 +2763,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "garden-text"
+version = "0.1.0"
+dependencies = [
+ "icu_normalizer",
+ "percent-encoding",
+ "pulldown-cmark",
+ "roxmltree",
+ "scraper",
+ "serde",
+ "serde_json",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "gdk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
