@@ -130,8 +130,10 @@ jobs:
         shell: bash
         run: |
           want="${GITHUB_REF_NAME#v}"
-          have="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
-          [ "$want" = "$have" ] || { echo "tag $GITHUB_REF_NAME != src-tauri/Cargo.toml $have"; exit 1; }
+          # The version lives in [workspace.package] and the root says `version.workspace = true`, so a grep for
+          # `^version` would read that line, not the number. Ask cargo.
+          have="$(cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -r '.packages[] | select(.name=="garden") | .version')"
+          [ -n "$have" ] && [ "$want" = "$have" ] || { echo "tag $GITHUB_REF_NAME != garden crate version '$have' (src-tauri/Cargo.toml [workspace.package])"; exit 1; }
 
       - name: Build gardend
         run: >

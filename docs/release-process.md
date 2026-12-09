@@ -20,7 +20,8 @@ release is published manually after smoke-testing the downloaded artifacts.
 
 1. Bump version in three places, all to the same value:
    - `package.json` → `version`
-   - `src-tauri/Cargo.toml` → `package.version`
+   - `src-tauri/Cargo.toml` → `[workspace.package]` `version` (the root package and every member crate that
+     adopts it say `version.workspace = true`; the release workflow reads it with `cargo metadata`)
    - `src-tauri/tauri.conf.json` → `version`
 2. Update `CHANGELOG.md`: move `[Unreleased]` entries under a new
    `## [vX.Y.Z] — YYYY-MM-DD` heading.
