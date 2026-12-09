@@ -2,8 +2,8 @@
 //! of each spine file for the ids on `p`, `h1` and `h2` elements, not from the parser under test.
 
 use garden_text::{
-    derive, derive_as, render_markdown, select, AddressSource, Block, BlockKind, Format, MarkKind,
-    Query, TextError, TextLayer,
+    derive, derive_as, render_document_markdown, render_markdown, select, AddressSource, Block,
+    BlockKind, Format, MarkKind, Query, TextError, TextLayer,
 };
 use std::io::{Cursor, Read, Write};
 
@@ -475,4 +475,22 @@ fn reading_a_book_by_address_division_and_page() {
         .find(|m| m.kind == MarkKind::Link)
         .unwrap();
     assert_eq!(back.address.as_deref(), Some("udt-tt-2-p01"));
+}
+
+#[test]
+fn a_whole_book_renders_as_one_markdown_document() {
+    let layer = udt();
+    let markdown = render_document_markdown(&layer);
+    assert!(!markdown.contains("<!--"));
+    assert!(
+        markdown.starts_with("Walter Benjamin"),
+        "{}",
+        &markdown[..200]
+    );
+    // Every note is defined once, and called where its paragraph calls it.
+    assert_eq!(markdown.matches("\n[^udt-tt-2-n002]: ").count(), 1);
+    assert!(markdown.contains("[^udt-tt-2-n002]"));
+    assert_eq!(markdown.matches("]: ").count() >= 503, true);
+    let gt = render_document_markdown(&gt());
+    assert!(gt.contains("\n# 5\n"), "the heading of section 5");
 }

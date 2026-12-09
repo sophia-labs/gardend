@@ -170,6 +170,16 @@ pub fn render_markdown(blocks: &[&Block], notes: &[&Block]) -> String {
     out
 }
 
+/// The whole layer as one markdown document, in reading order and without the address comments:
+/// what an ingest into a Sophia document takes (notes stay footnote definitions where the book put
+/// them).
+pub fn render_document_markdown(layer: &crate::TextLayer) -> String {
+    let parts: Vec<String> = layer.blocks.iter().map(render_block).collect();
+    let mut out = parts.join("\n\n");
+    out.push('\n');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

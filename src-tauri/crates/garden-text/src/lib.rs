@@ -50,7 +50,7 @@ mod single;
 
 use serde::{Deserialize, Serialize};
 
-pub use render::render_markdown;
+pub use render::{render_document_markdown, render_markdown};
 pub use select::{select, Page, Query, SelectError};
 
 /// The shape of a serialized layer.
