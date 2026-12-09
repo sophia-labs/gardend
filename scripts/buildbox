@@ -245,6 +245,8 @@ cmd_gate() {
   # --all: every workspace member, not just the root package (garden-ledger went unchecked before).
   logged fmt "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
   cmd_check
+  # test-support must never reach the shipped gardend (docs/workspace-crates.md, Tripwires); cargo tree only, no compile.
+  logged tripwires bash scripts/check-test-support.sh
   # The desktop (tauri) build must keep compiling beside headless. Skip with BUILDBOX_SKIP_DESKTOP_CHECK=1 where the
   # webview toolchain is unavailable.
   if [[ ${BUILDBOX_SKIP_DESKTOP_CHECK:-} == 1 ]]; then
