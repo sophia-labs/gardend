@@ -6,7 +6,11 @@
 # Local only: it runs your own cargo on your own machine, listens on nothing, and sends nothing anywhere.
 #
 #   scripts/buildbox build [--release]   build the headless gardend; prints the binary's path on stdout (nothing else)
-#   scripts/buildbox test [filter...]    the headless lib tests (no filter: the whole battery, as CI runs it)
+#   scripts/buildbox check [-p crate] [--desktop] [cargo args...]
+#                                        cargo check with --keep-going (every error in one run), headless; --desktop checks the
+#                                        desktop build instead. Extra arguments go to cargo (-p crate, --lib, ...)
+#   scripts/buildbox test [filter...]    the headless lib tests of every workspace crate (no filter: the whole battery, as CI
+#                                        runs it). With -p/--package in the arguments, only that crate
 #   scripts/buildbox gate                fmt + check + lib tests + build: what CONTRIBUTING asks before a PR
 #   scripts/buildbox app [--install] [--only ui|services]
 #                                        Sophia.app (shell/build-app.sh) around the warm release gardend: the UI, chat and
@@ -19,9 +23,10 @@
 #                                        (BUILDBOX_WARM, default release: the profiles it prebuilds, e.g. "debug release")
 #   scripts/buildbox unit launchd|systemd  print a unit that keeps `serve` running at login
 #
-# The KEY names the Garden line: sha of src-tauri/Cargo.lock at the merge-base with origin/main (else HEAD), plus the rustc
-# version. Same dependencies and compiler, same warm directory, whatever branch or worktree you build from. Bump either and
-# you get a fresh one (old ones are listed by `status`; delete them freely).
+# The KEY names the Garden line: sha of the REGISTRY packages of src-tauri/Cargo.lock at the merge-base with origin/main (else
+# HEAD; the workspace's own path packages and their versions are left out, so a new crate or a version bump keeps the warm
+# directory), plus the rustc version. Same dependencies and compiler, same warm directory, whatever branch or worktree you
+# build from. Bump either and you get a fresh one (old ones are listed by `status`; delete them freely).
 #
 #   ~/.cache/gardend-buildbox/<key>/target   the one warm CARGO_TARGET_DIR
 #                                /src        a stable copy of your tree (stable path => cargo fingerprints hold)
@@ -49,12 +54,17 @@ say() { printf 'buildbox: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
 sha() { shasum -a 256 | cut -c1-"$1"; }
 
+# Cargo.lock minus the workspace's own packages. A lock is blank-line-separated records; a path package (ours, and the
+# vendored oxigraph) has no `source =` line, a registry or git package has one. Our packages' names and versions change
+# whenever a crate is added or the version is bumped, and none of that changes what the registry crates compile to.
+lock_registry() { awk 'BEGIN{RS="";ORS="\n\n"} /\nsource = /'; }
+
 key() {
   [[ -n ${BUILDBOX_KEY:-} ]] && { echo "$BUILDBOX_KEY"; return; }
   local base lock
   base=$(git -C "$REPO" merge-base HEAD origin/main 2>/dev/null || git -C "$REPO" rev-parse HEAD)
-  lock=$(git -C "$REPO" show "$base:src-tauri/Cargo.lock" 2>/dev/null | sha 10)
-  [[ $lock != e3b0c44298 ]] || lock=$(sha 10 <"$REPO/src-tauri/Cargo.lock")  # e3b0c44298 = sha256 of nothing
+  lock=$(git -C "$REPO" show "$base:src-tauri/Cargo.lock" 2>/dev/null | lock_registry | sha 10)
+  [[ $lock != e3b0c44298 ]] || lock=$(lock_registry <"$REPO/src-tauri/Cargo.lock" | sha 10)  # e3b0c44298 = sha256 of nothing
   echo "$lock-$(rustc -vV | sha 6)"
 }
 
@@ -134,6 +144,34 @@ logged() { # logged <label> <cmd...>: run in $SRC, tee to a log, return the exit
   (cd "$SRC" && "$@") </dev/null >>"$LOG" 2>&1 || { local c=$?; tail -n 40 "$LOG" >&2; say "$label FAILED ($c); full log: $LOG"; return $c; }
 }
 
+# Tests that passed, summed over every test binary the run printed a result for.
+passed_count() { awk '/^test result: ok\. [0-9]+ passed/ { n += $4 } END { print n + 0 }' "$1"; }
+
+# logged_exact <label> <cmd...>: like logged, and the run must have run EXACTLY ONE test. An --exact filter whose path no
+# longer names a test (the test moved crate, or was renamed) passes with zero tests, which is no proof of anything.
+logged_exact() {
+  logged "$@" || return $?
+  local n; n=$(passed_count "$LOG")
+  if [[ $n != 1 ]]; then say "$1: expected exactly one test to run, $n ran (is the --exact path still right?); log: $LOG"; return 1; fi
+}
+
+# check_run <label> <desktop|headless> [cargo args...]: the gate's check line, with --keep-going so independent crates
+# all report in one run, and extra arguments (-p crate, ...) passed through. Default targets are --lib --examples, as the
+# gate has always checked; a caller that names its own target flags gets only those.
+check_run() {
+  local label=$1 mode=$2; shift 2
+  local feat=("${FEATURES[@]}") targets=(--lib --examples) a
+  [[ $mode == desktop ]] && feat=(--features desktop)
+  for a in "$@"; do case $a in --lib|--bin|--bins|--example|--examples|--test|--tests|--bench|--benches|--all-targets) targets=() ;; esac; done
+  logged "$label" "$CARGO" check --locked --keep-going --manifest-path "$MANIFEST" "${feat[@]}" ${targets[@]+"${targets[@]}"} "$@"
+}
+
+cmd_check() {
+  local mode=headless args=() a
+  for a in "$@"; do if [[ $a == --desktop ]]; then mode=desktop; else args+=("$a"); fi; done
+  if [[ $mode == desktop ]]; then check_run check-desktop desktop ${args[@]+"${args[@]}"}; else check_run check headless ${args[@]+"${args[@]}"}; fi
+}
+
 cmd_build() {
   local profile=debug extra=()
   [[ ${1:-} == --release ]] && profile=release extra=(--release)
@@ -144,8 +182,16 @@ cmd_build() {
 }
 
 # The whole battery, shaped like CI (lib, then tests/ and the workspace): the four order-dependent suites run isolated (docs/headless-engine.md).
+# Every workspace crate's lib tests, except garden-ledger, which has its own step below and no headless/desktop features.
+# `--workspace` silently overrides `-p`: cargo would compile and run everything while the caller believes one crate ran.
+# So a run that names a crate (-p, --package, before any `--`) selects that crate alone, and --workspace is left out.
 cmd_test() {
-  local t=("$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" --lib)
+  local sel=(--workspace --exclude garden-ledger) a
+  for a in "$@"; do
+    [[ $a == -- ]] && break
+    case $a in -p|-p?*|--package|--package=*|--workspace) sel=(); break ;; esac
+  done
+  local t=("$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" ${sel[@]+"${sel[@]}"} --lib)
   if (($#)); then logged test "${t[@]}" "$@"; return; fi
   local rc=0 skips=() s
   for s in ${BUILDBOX_TEST_SKIP:-}; do skips+=(--skip "$s"); done  # e.g. a test that opens a macOS Keychain prompt
@@ -183,27 +229,28 @@ cmd_test() {
     logged test-spawn-bins "$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" "${sb[@]}" -- --test-threads=1 ${skips[@]+"${skips[@]}"} || rc=$?
   fi
   logged test-isolated-1 "${t[@]}" semantic_model_state -- --test-threads=1 || rc=$?
-  logged test-isolated-2 "${t[@]}" graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query -- --exact --test-threads=1 || rc=$?
-  logged test-isolated-3 "${t[@]}" emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route -- --exact --test-threads=1 || rc=$?
+  logged_exact test-isolated-2 "${t[@]}" graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query -- --exact --test-threads=1 || rc=$?
+  logged_exact test-isolated-3 "${t[@]}" emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route -- --exact --test-threads=1 || rc=$?
   # Its proof needs a window no other test writes into; the faster battery (plain fsync in tests) leaves none.
-  logged test-isolated-4 "${t[@]}" cell_durability::tests::hydrated_clean_oxigraph_store_first_flush_reuses_snapshot -- --exact --test-threads=1 || rc=$?
+  logged_exact test-isolated-4 "${t[@]}" cell_durability::tests::hydrated_clean_oxigraph_store_first_flush_reuses_snapshot -- --exact --test-threads=1 || rc=$?
   # The object plane's twin of the one above (durable_plane::object::tests): a hydrated store is clean on its first checkpoint
   # only if no other test bumps the process-wide write epoch meanwhile; it fails twice in the parallel battery, passes alone.
-  logged test-isolated-5 "${t[@]}" durable_plane::object::tests::capture_a_hydrated_store_is_clean_on_the_first_checkpoint -- --exact --test-threads=1 || rc=$?
+  logged_exact test-isolated-5 "${t[@]}" durable_plane::object::tests::capture_a_hydrated_store_is_clean_on_the_first_checkpoint -- --exact --test-threads=1 || rc=$?
   if [[ $(uname -s) == Darwin ]]; then logged test-macos-spawn-group "${t[@]}" -- "${mac[@]}" || rc=$?; fi
   return $rc
 }
 
 cmd_gate() {
   local t0=$SECONDS
-  logged fmt "$CARGO" fmt --check --manifest-path "$MANIFEST"
-  logged check "$CARGO" check --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" --lib --examples
+  # --all: every workspace member, not just the root package (garden-ledger went unchecked before).
+  logged fmt "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
+  cmd_check
   # The desktop (tauri) build must keep compiling beside headless. Skip with BUILDBOX_SKIP_DESKTOP_CHECK=1 where the
   # webview toolchain is unavailable.
   if [[ ${BUILDBOX_SKIP_DESKTOP_CHECK:-} == 1 ]]; then
     say "check-desktop skipped (BUILDBOX_SKIP_DESKTOP_CHECK=1)"
   else
-    logged check-desktop "$CARGO" check --locked --manifest-path "$MANIFEST" --features desktop --lib --examples
+    cmd_check --desktop
   fi
   cmd_test
   cmd_build >/dev/null
@@ -307,7 +354,7 @@ main() {
     app)
       # --only rebuilds no Rust, so it needs neither the lock nor the tree
       if [[ " $* " == *" --only "* ]]; then setup; cmd_app "$@"; return; fi ;;
-    build|test|gate|_warm) ;;
+    build|test|check|gate|_warm) ;;
     *) usage >&2; die "unknown command: $cmd" ;;
   esac
   command -v rsync >/dev/null || die "rsync is required"
