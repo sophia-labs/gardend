@@ -4035,13 +4035,26 @@ const value = 1
 
 Paragraph uploaded from a local file path. ${mcpUploadToken}`
       await fs.writeFile(mcpUploadPath, mcpUploadMarkdown)
-      const mcpUploadJob = await timedStep('mcpUploadArtifactMs', () => callTool('upload_artifact', {
+      // upload_artifact makes an artifact, its first issue and its text layer at once (E2a); `ingest: true`
+      // also submits the older document.uploadIngest job, whose envelope comes back under `ingest`.
+      const mcpUploadArtifact = await timedStep('mcpUploadArtifactMs', () => callTool('upload_artifact', {
         graph_id: graphId,
         file_path: mcpUploadPath,
         label: 'MCP Upload Artifact',
+        ingest: true,
       }))
+      if (
+        !String(mcpUploadArtifact.artifactId ?? '').startsWith('file-')
+        || !String(mcpUploadArtifact.issue ?? '').startsWith('rev-')
+        || mcpUploadArtifact.kind !== 'text'
+        || mcpUploadArtifact.textLayer?.format !== 'markdown'
+        || !(mcpUploadArtifact.textLayer?.blocks >= 2)
+      ) {
+        throw new Error('MCP upload_artifact did not return an artifact with its issue and text layer')
+      }
+      const mcpUploadJob = mcpUploadArtifact.ingest ?? {}
       if (!mcpJobId(mcpUploadJob) || mcpUploadJob.asyncWork !== true || !mcpUploadJob.documentId) {
-        throw new Error('MCP upload_artifact did not return an async job envelope')
+        throw new Error('MCP upload_artifact with ingest: true did not return an async job envelope')
       }
       const mcpUploaded = await callToolJobResult(mcpUploadJob)
       if (

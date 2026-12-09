@@ -614,7 +614,7 @@
       "ownerAdapter": "Rust MCP artifact tools over local original-byte files and the desktop document upload ingestion CRDT operation",
       "schema": "live tools/list inputSchema plus parity/mcp-tool-schema-snapshot.json",
       "liveProbe": "parity:loopback mcpArtifactAdapters section",
-      "note": "upload_artifact auto-ingests into a read-only local document and ingest_artifact reuses existing upload documents and legacy artifact original-byte records; both are live-tested through MCP write→read→verify roundtrips that confirm document creation, readOnly transitions, and ingestion metadata. Broader async import/convert jobs (Phase 4) live under separate artifact-pdf-accurate-facade / artifact-ingestion-and-images surfaces.",
+      "note": "upload_artifact stores the file as an artifact with its first issue and an engine-derived text layer (E2a); with ingest: true it also auto-ingests into a read-only local document, and ingest_artifact reuses existing upload documents and legacy artifact original-byte records; both are live-tested through MCP write→read→verify roundtrips that confirm document creation, readOnly transitions, and ingestion metadata. Broader async import/convert jobs (Phase 4) live under separate artifact-pdf-accurate-facade / artifact-ingestion-and-images surfaces.",
       "tools": [
         "upload_artifact",
         "ingest_artifact"

@@ -62,6 +62,8 @@ tauri-build = { version = "2.5.6", features = [], optional = true }
 
 [dependencies]
 garden-ledger = { path = "crates/garden-ledger" }
+# Text layers of artifacts (EPUB, XHTML, HTML, markdown, text): addressed blocks, in the engine.
+garden-text = { path = "crates/garden-text" }
 # The object plane (src/durable_plane/object/) names every checkpoint object by
 # its BLAKE3 hash and compresses objects with zstd. Both are already built into
 # gardend (blake3 through garden-ledger, zstd through zip's default features);

@@ -2855,7 +2855,7 @@
     },
     {
       "name": "upload_artifact",
-      "description": "Copy a local file into the profile and submit an async local artifact upload/ingestion job. Poll get_job_status and get_job_result for completion.",
+      "description": "Store a local file (file_path, on the engine's machine) as an artifact of the graph and record it as the artifact's first issue (a revision); no document is made. An EPUB, XHTML, HTML, markdown or plain-text file is read in the engine (no parser pool) into a text layer of addressed blocks, stored beside the issue. Returns at once: {artifactId, kind, issue, sha256, textLayer: {format, parser, blocks, divisions, notes, addressSource, addressCounts, warnings}}; textLayer is null, with textLayerReason, for a file the engine does not read (PDF, images, ...). Read the text with artifact_outline and read_artifact_text. ingest: true also submits the older async job that makes a read-only document of the file, returned as ingest: {jobId, documentId, ...}; poll get_job_status and get_job_result for it.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -2888,6 +2888,109 @@
               "string",
               "null"
             ]
+          },
+          "ingest": {
+            "type": "boolean",
+            "description": "Also make a read-only document of the file (the older async ingest job). Default false."
+          }
+        }
+      }
+    },
+    {
+      "name": "artifact_outline",
+      "description": "The table of contents of an artifact's text (EPUB, XHTML, HTML, markdown or plain text): its divisions (parts, chapters, sections) as a tree, each with its address, label, block count and note count, and the first and last block addresses. Also says how the block addresses were made: addressSource \"book\" (the file's own element ids), \"minted\" (from the file's structure: spine item and position, stable because an issue's bytes never change; minted addresses contain \"~\"), or \"mixed\" (some of each, e.g. a title page without ids), with addressCounts. Read the blocks with read_artifact_text.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "artifactId"
+        ],
+        "properties": {
+          "graph_id": {
+            "type": "string"
+          },
+          "graphId": {
+            "type": "string"
+          },
+          "artifactId": {
+            "type": "string"
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string",
+            "description": "An issue (revision) id from list_artifact_revisions, or \"latest\" (the default): the artifact's current bytes."
+          }
+        }
+      }
+    },
+    {
+      "name": "read_artifact_text",
+      "description": "Read an artifact's text (EPUB, XHTML, HTML, markdown or plain text) as addressed blocks in reading order, a page at a time: the headless way to read a book. Select with at most one of: address (one block), from and/or to (a range of blocks by address, both ends included), division (every block of a division named by artifact_outline); with none, reads from the start. format \"blocks\" (default) returns each block with address, kind (heading, paragraph, blockquote, verse, note, list-item, table, figure), division path, ordinal, NFC text, marks (offsets count Unicode scalar values), the addresses of the notes it calls, and its source (spine file, element id, EPUB CFI, or line). format \"markdown\" returns the page as markdown with an <!-- address --> comment before each block. includeNotes adds the notes the page's blocks call. limit is blocks per page (default 50, at most 1000); maxChars ends a page early once its text passes that many characters; send nextCursor back as cursor, with the same selection, for the next page. An unknown address or division is refused with addresses like it.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "artifactId"
+        ],
+        "properties": {
+          "graph_id": {
+            "type": "string"
+          },
+          "graphId": {
+            "type": "string"
+          },
+          "artifactId": {
+            "type": "string"
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string",
+            "description": "An issue (revision) id from list_artifact_revisions, or \"latest\" (the default): the artifact's current bytes."
+          },
+          "address": {
+            "type": "string",
+            "description": "One block, e.g. \"gt-05-p05\"."
+          },
+          "from": {
+            "type": "string",
+            "description": "First block of a range."
+          },
+          "to": {
+            "type": "string",
+            "description": "Last block of a range."
+          },
+          "division": {
+            "type": "string",
+            "description": "A division address from artifact_outline."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "blocks",
+              "markdown"
+            ],
+            "default": "blocks"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 50
+          },
+          "cursor": {
+            "type": "string",
+            "description": "nextCursor of the previous page."
+          },
+          "includeNotes": {
+            "type": "boolean",
+            "default": false
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "End a page once its text passes this many characters (0: no bound)."
           }
         }
       }

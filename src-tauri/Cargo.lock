@@ -2695,6 +2695,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "garden-ledger",
+ "garden-text",
  "hmac 0.12.1",
  "image",
  "jsonwebtoken",

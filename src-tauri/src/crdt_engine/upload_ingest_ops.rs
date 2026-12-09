@@ -381,7 +381,41 @@ async fn apply_steps_classified(
         || lower_name.ends_with(".markdown")
         || lower_name.ends_with(".txt");
 
-    let (markdown, stats, mut warnings, approach_used, local_fallback) = if is_markdownish {
+    // EPUB, XHTML and HTML are read in the engine (garden-text), never by the parser pool.
+    let engine_text = !is_markdownish
+        && matches!(
+            garden_text::detect_format(&[], Some(&filename), Some(&mime_type)),
+            Some(
+                garden_text::Format::Epub | garden_text::Format::Xhtml | garden_text::Format::Html
+            )
+        );
+
+    let (markdown, stats, mut warnings, approach_used, local_fallback) = if engine_text {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&data_base64)
+            .map_err(|error| {
+                ApplyOperationError::terminal(format!(
+                    "document.uploadIngest: invalid base64 payload: {error}"
+                ))
+            })?;
+        let layer =
+            garden_text::derive(&bytes, Some(&filename), Some(&mime_type)).map_err(|error| {
+                ApplyOperationError::terminal(format!("document.uploadIngest: {error}"))
+            })?;
+        (
+            garden_text::render_document_markdown(&layer),
+            json!({
+                "sizeBytes": bytes.len(),
+                "format": layer.format,
+                "parser": layer.parser,
+                "blocks": layer.blocks.len(),
+                "notes": layer.note_count(),
+            }),
+            layer.warnings.clone(),
+            Some("text.garden-text".to_string()),
+            false,
+        )
+    } else if is_markdownish {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(&data_base64)
             .map_err(|error| format!("document.uploadIngest: invalid base64 payload: {error}"))?;

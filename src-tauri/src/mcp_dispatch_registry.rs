@@ -763,11 +763,19 @@ fn tramp_edit_comment<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandle
 fn tramp_upload_artifact<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
     let app = ctx.app.clone();
     let jobs = ctx.jobs.clone();
-    Box::pin(async move {
-        mcp_local_upload_artifact(app, jobs, args)
-            .await
-            .map_err(AppError::internal)
-    })
+    Box::pin(async move { mcp_local_upload_artifact(app, jobs, args).await })
+}
+
+fn tramp_artifact_outline<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(async move { crate::artifact_text_layer::mcp_local_artifact_outline(app, args).await })
+}
+
+fn tramp_read_artifact_text<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(
+        async move { crate::artifact_text_layer::mcp_local_read_artifact_text(app, args).await },
+    )
 }
 
 fn tramp_ingest_artifact<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
@@ -1454,6 +1462,14 @@ const REGISTRY: &[McpToolEntry] = &[
     McpToolEntry {
         name: "upload_artifact",
         handler: tramp_upload_artifact,
+    },
+    McpToolEntry {
+        name: "artifact_outline",
+        handler: tramp_artifact_outline,
+    },
+    McpToolEntry {
+        name: "read_artifact_text",
+        handler: tramp_read_artifact_text,
     },
     McpToolEntry {
         name: "ingest_artifact",

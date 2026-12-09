@@ -1,7 +1,7 @@
 {
   "restSurfaceSha256": "220bd948200a819b11dfd14af6c1b3aa3bea08919728230663114da109bd5d2e",
-  "mcpSurfaceSha256": "a7a8cdd05bbf83defc50f998cbaf3ee8b282f32f184d7d9a1ca51dbd34bb0ae3",
-  "effectRegistrySha256": "5ac2a81dca07a6042285a89b67845e3c151a4f77659a2c6803f75f60d0e5c8a3",
+  "mcpSurfaceSha256": "ac249b4256bfad84194c8e1a42ef4e76d98ffed1bc0268b6095f10fb1e3e169f",
+  "effectRegistrySha256": "6a7ce39a723bffbaa73b35e47be87ec18e55ccb7967de7185f2c6d209ce0f3cb",
   "restGlobal": [
     "GET /api/artifacts/ingestion/approaches",
     "GET /api/artifacts/ingestion/docling/status",
@@ -306,6 +306,7 @@
     "write_artifact_text",
     "create_document_once",
     "archive_memories",
+    "artifact_outline",
     "backfill_memory_projection",
     "care",
     "context_bundle",
@@ -368,6 +369,7 @@
     "read_document_at_snapshot",
     "recall",
     "prepare_semantic_model",
+    "read_artifact_text",
     "refresh_semantic_index",
     "reindex_graph",
     "remember",

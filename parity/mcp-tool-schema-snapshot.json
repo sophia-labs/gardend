@@ -388,7 +388,15 @@
     },
     "upload_artifact": {
       "required": ["file_path"],
-      "properties": ["filePath", "file_path", "graphId", "graph_id", "label", "parentId", "parent_id"]
+      "properties": ["filePath", "file_path", "graphId", "graph_id", "ingest", "label", "parentId", "parent_id"]
+    },
+    "artifact_outline": {
+      "required": ["artifactId"],
+      "properties": ["artifactId", "artifact_id", "graphId", "graph_id", "issue"]
+    },
+    "read_artifact_text": {
+      "required": ["artifactId"],
+      "properties": ["address", "artifactId", "artifact_id", "cursor", "division", "format", "from", "graphId", "graph_id", "includeNotes", "issue", "limit", "maxChars", "to"]
     },
     "ingest_artifact": {
       "required": ["artifact_id"],

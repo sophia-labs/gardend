@@ -2400,6 +2400,20 @@
       ]
     },
     {
+      "name": "artifact_outline",
+      "status": "implemented",
+      "scopes": [
+        "artifacts.read"
+      ]
+    },
+    {
+      "name": "read_artifact_text",
+      "status": "implemented",
+      "scopes": [
+        "artifacts.read"
+      ]
+    },
+    {
       "name": "list_artifact_kinds",
       "status": "implemented",
       "scopes": [

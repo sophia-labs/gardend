@@ -94,6 +94,10 @@ impl FilesError {
         &self.message
     }
 
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::uncoded(StatusCode::INTERNAL_SERVER_ERROR, message)
     }

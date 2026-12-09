@@ -25,7 +25,9 @@ use crate::{
     app_error::{AppError, AppResult},
     ids::validate_local_id,
     original_file_service::read_artifact_original_file,
-    original_file_storage::{read_original_file_from_dir, save_original_file_to_dir},
+    original_file_storage::{
+        read_original_file_from_dir, save_original_bytes_to_dir, save_original_file_to_dir,
+    },
     paths::{artifacts_dir, existing_graph_dir},
     storage::{read_json, write_json},
 };
@@ -134,6 +136,17 @@ fn snapshot_revision(
     let (manifest, bytes) =
         save_original_file_to_dir(&revision_dir, filename, mime_type, data_base64)
             .map_err(AppError::storage)?;
+    append_revision_entry(revisions_dir, revision_id, manifest, &bytes, trigger, label)
+}
+
+fn append_revision_entry(
+    revisions_dir: &std::path::Path,
+    revision_id: String,
+    manifest: crate::original_file_types::OriginalFileManifest,
+    bytes: &[u8],
+    trigger: RevisionTrigger,
+    label: Option<String>,
+) -> AppResult<ArtifactRevisionEntry> {
     let entry = ArtifactRevisionEntry {
         revision_id,
         created_at: now_millis(),
@@ -142,12 +155,63 @@ fn snapshot_revision(
         filename: manifest.filename,
         mime_type: manifest.mime_type,
         size_bytes: bytes.len(),
-        content_hash_sha256: sha256_hex(&bytes),
+        content_hash_sha256: sha256_hex(bytes),
     };
     let mut index = read_index(revisions_dir)?;
     index.entries.push(entry.clone());
     write_index(revisions_dir, index)?;
     Ok(entry)
+}
+
+/// Record the live original of a newly uploaded artifact as its first issue (a revision with
+/// trigger `manual`), without rewriting the original. A retry of the same upload finds the entry
+/// already there and returns it; an artifact that already has a history of other bytes is refused,
+/// since its first issue is long made.
+pub(crate) fn record_first_issue(
+    app: &AppHandle,
+    graph_id: &str,
+    artifact_id: &str,
+    label: Option<String>,
+) -> AppResult<ArtifactRevisionEntry> {
+    let _lease =
+        crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(
+            app, graph_id,
+        )
+        .map_err(AppError::storage)?;
+    let _flush_guard = crate::cell_durability::write_guard();
+    crate::artifact_text_service::refuse_legacy_writer(
+        &existing_graph_dir(app, graph_id).map_err(AppError::storage)?,
+        artifact_id,
+    )?;
+    let dir = revisions_dir(app, graph_id, artifact_id)?;
+    let (manifest, bytes) = read_artifact_original_file(app, graph_id, artifact_id)?;
+    let sha = sha256_hex(&bytes);
+    let index = read_index(&dir)?;
+    if let Some(first) = index.entries.iter().min_by_key(|entry| entry.created_at) {
+        if first.content_hash_sha256 == sha {
+            return Ok(first.clone());
+        }
+        return Err(AppError::conflict(format!(
+            "artifact {artifact_id} already has a history; its first issue is {}",
+            first.revision_id
+        )));
+    }
+    let revision_id = new_revision_id();
+    let stored = save_original_bytes_to_dir(
+        &dir.join(&revision_id),
+        &manifest.filename,
+        &manifest.mime_type,
+        &bytes,
+    )
+    .map_err(AppError::storage)?;
+    append_revision_entry(
+        &dir,
+        revision_id,
+        stored,
+        &bytes,
+        RevisionTrigger::Manual,
+        label,
+    )
 }
 
 /// Create a revision from edited bytes: snapshot the pre-edit original as a

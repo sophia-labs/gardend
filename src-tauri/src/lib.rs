@@ -12,6 +12,9 @@ mod artifact_ingest_title;
 mod artifact_kinds;
 mod artifact_mcp_service;
 mod artifact_revisions;
+mod artifact_text_layer;
+#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+mod artifact_text_layer_tests;
 mod artifact_text_service;
 mod artifact_upload_service;
 #[cfg(feature = "headless")]
