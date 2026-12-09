@@ -1,7 +1,9 @@
 [package]
 name = "garden-text"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 description = "The text layer of an artifact: blocks with stable addresses, read from EPUB, XHTML, HTML, markdown and plain text."
 
@@ -9,15 +11,15 @@ description = "The text layer of an artifact: blocks with stable addresses, read
 name = "garden_text"
 path = "src/lib.rs"
 
-# Every dependency is one gardend already builds (same versions in Cargo.lock); the
-# feature sets are the smallest that do the job, so `cargo test -p garden-text` stays
-# a small build of its own.
+# Every dependency is one gardend already builds. Those the root also uses come from [workspace.dependencies], so
+# `cargo test -p garden-text` runs on the features production builds with (docs/workspace-crates.md); the two the
+# root only has transitively keep the smallest feature set that does the job.
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-roxmltree = "0.21.1"
-scraper = { version = "0.27.0", default-features = false }
-pulldown-cmark = { version = "0.13.4", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+roxmltree.workspace = true
+scraper.workspace = true
+pulldown-cmark.workspace = true
 icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 percent-encoding = "2.3"

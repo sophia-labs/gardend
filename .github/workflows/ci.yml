@@ -25,6 +25,13 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache key (Cargo.lock without the workspace's own packages)
+        id: lockkey
+        run: |
+          # A new member crate or a version bump edits the path packages' entries; none of that changes what the registry
+          # crates compile to, so it must not start a cold cache (same rule as scripts/buildbox key()).
+          echo "hash=$(awk 'BEGIN{RS="";ORS="\n\n"} /\nsource = /' src-tauri/Cargo.lock | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       - name: Cache cargo registry and build artifacts
         uses: actions/cache@v4
         with:
@@ -32,22 +39,28 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: ${{ runner.os }}-cargo-headless-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-headless-${{ steps.lockkey.outputs.hash }}
           restore-keys: |
             ${{ runner.os }}-cargo-headless-
 
       - name: cargo fmt
-        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+        # --all: every workspace member, not only the root package.
+        run: cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
+
+      - name: test-support tripwires
+        # The root's feature graph must never enable test-support (gardend is an example; resolver 2 turns dev features on).
+        run: scripts/check-test-support.sh
 
       - name: Build gardend
         run: cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --example gardend
 
       - name: Check desktop build
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features desktop --lib --examples
+        run: cargo check --locked --keep-going --manifest-path src-tauri/Cargo.toml --features desktop --lib --examples
 
       - name: Library tests (headless)
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib -- \
+          # --workspace --exclude garden-ledger: every member's lib tests (the ledger has its own step below and no features).
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib -- \
             --skip semantic_model_state \
             --skip cell_self_heal_tests \
             --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route
@@ -65,6 +78,16 @@ jobs:
 
       - name: Library tests (order-dependent, isolated)
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib semantic_model_state -- --test-threads=1
-          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query -- --exact --test-threads=1
-          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route -- --exact --test-threads=1
+          set -o pipefail
+          lib=(cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib)
+          # An --exact filter whose path no longer names a test (it moved crate, or was renamed) passes with zero tests.
+          # Each exact run must have run exactly one test, summed over every test binary of the workspace.
+          exact_one() {
+            local log n; log=$(mktemp)
+            "${lib[@]}" "$1" -- --exact --test-threads=1 2>&1 | tee "$log"
+            n=$(awk '/^test result: ok\. [0-9]+ passed/ { n += $4 } END { print n + 0 }' "$log")
+            [ "$n" = 1 ] || { echo "::error::expected exactly one test to run for $1, $n ran"; exit 1; }
+          }
+          "${lib[@]}" semantic_model_state -- --test-threads=1
+          exact_one graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query
+          exact_one emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route

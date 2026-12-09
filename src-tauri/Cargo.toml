@@ -1,12 +1,12 @@
 [package]
 name = "garden"
-version = "0.1.4"
+version.workspace = true
 description = "Garden — local-first native knowledge-graph desktop"
 authors = ["Veronica Chambers"]
-repository = "https://github.com/sophia-labs/gardend"
-license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
-edition = "2021"
-rust-version = "1.88"
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 # `garden` (src/main.rs) is the desktop GUI app and the only [[bin]]. The
 # headless cell is an [[example]] (`examples/gardend.rs`), NOT a [[bin]]:
@@ -43,27 +43,21 @@ members = ["crates/garden-ledger", "crates/garden-text"]
 # Vendored crates patched in below are path dependencies, never members.
 exclude = ["vendor"]
 
-[features]
-default = ["desktop"]
-# Desktop app: real Tauri runtime (wry webview) + desktop-only plugins.
-desktop = ["dep:tauri", "dep:tauri-build", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
-# Headless cell (gardend): native managed-state/runtime facade; no Tauri or GUI.
-# Build with: cargo build --no-default-features --features headless --example gardend
-headless = [
-  "dep:env_logger",
-  "dep:ulid",
-  "dep:aws-config",
-  "dep:aws-sdk-dynamodb",
-  "dep:aws-smithy-http-client",
-]
+# Everything the members share is declared once here, so a version, an edition or a dependency's features cannot drift
+# between crates. Read docs/workspace-crates.md before adding a member.
+[workspace.package]
+version = "0.1.4"
+edition = "2021"
+rust-version = "1.88"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/sophia-labs/gardend"
 
-[build-dependencies]
-tauri-build = { version = "2.5.6", features = [], optional = true }
-
-[dependencies]
-garden-ledger = { path = "crates/garden-ledger" }
-# Text layers of artifacts (EPUB, XHTML, HTML, markdown, text): addressed blocks, in the engine.
-garden-text = { path = "crates/garden-text" }
+# Each dependency is declared ONCE, with the features the root has always built it with; a member writes
+# `name.workspace = true` (add `optional = true` or extra `features` beside `workspace = true` where it needs them).
+# Without this, `cargo test -p <member>` would resolve a smaller feature set than the workspace (serde_json without
+# `preserve_order`, say) and the crate's tests would run on different behaviour than production.
+[workspace.dependencies]
+tauri-build = { version = "2.5.6", features = [] }
 # The object plane (src/durable_plane/object/) names every checkpoint object by
 # its BLAKE3 hash and compresses objects with zstd. Both are already built into
 # gardend (blake3 through garden-ledger, zstd through zip's default features);
@@ -138,14 +132,14 @@ sha2 = "0.10"
 # default features: the keys arrive as JWK (n, e) components, so the PEM
 # parsers are not needed, and the RSA maths is the `ring` already in the tree.
 jsonwebtoken = { version = "9.3.1", default-features = false }
-tauri = { version = "2.10.3", default-features = false, features = [], optional = true }
-tauri-plugin-log = { version = "2", optional = true }
-tauri-plugin-opener = { version = "2", optional = true }
-env_logger = { version = "0.11", optional = true }
-ulid = { version = "1.2", optional = true }
-aws-config = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"], optional = true }
-aws-sdk-dynamodb = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"], optional = true }
-aws-smithy-http-client = { version = "1", default-features = false, features = ["rustls-ring"], optional = true }
+tauri = { version = "2.10.3", default-features = false, features = [] }
+tauri-plugin-log = "2"
+tauri-plugin-opener = "2"
+env_logger = "0.11"
+ulid = "1.2"
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+aws-sdk-dynamodb = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+aws-smithy-http-client = { version = "1", default-features = false, features = ["rustls-ring"] }
 tokio = { version = "1", features = ["net", "sync", "time", "signal", "rt-multi-thread"] }
 tower-http = { version = "0.6", features = ["cors"] }
 turso = { version = "0.6.0-pre.26", default-features = false }
@@ -163,28 +157,116 @@ flate2 = "1.1.9"
 ureq = "3.3.0"
 scraper = "0.27.0"
 url = "2.5.8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+proptest = "1"
+tower = { version = "0.5", features = ["util"] }
+rsa = "0.9"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+objc2 = "0.6"
+# macOS Keychain lookup for provider API keys (local_provider_keys::resolve_provider_key).
+# Already in the lock via the TLS stack; declared directly for the passwords API.
+security-framework = "3"
+
+[features]
+default = ["desktop"]
+# Desktop app: real Tauri runtime (wry webview) + desktop-only plugins.
+desktop = ["dep:tauri", "dep:tauri-build", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
+# Headless cell (gardend): native managed-state/runtime facade; no Tauri or GUI.
+# Build with: cargo build --no-default-features --features headless --example gardend
+headless = [
+  "dep:env_logger",
+  "dep:ulid",
+  "dep:aws-config",
+  "dep:aws-sdk-dynamodb",
+  "dep:aws-smithy-http-client",
+]
+
+[build-dependencies]
+tauri-build = { workspace = true, optional = true }
+
+[dependencies]
+garden-ledger = { path = "crates/garden-ledger" }
+# Text layers of artifacts (EPUB, XHTML, HTML, markdown, text): addressed blocks, in the engine.
+garden-text = { path = "crates/garden-text" }
+blake3.workspace = true
+zstd.workspace = true
+serde_json.workspace = true
+pdfium-render.workspace = true
+image.workspace = true
+serde_json_canonicalizer.workspace = true
+serde.workspace = true
+axum.workspace = true
+base64.workspace = true
+hmac.workspace = true
+chrono.workspace = true
+candle-core.workspace = true
+fastembed.workspace = true
+ort.workspace = true
+tokenizers.workspace = true
+fs4.workspace = true
+log.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-opentelemetry.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+oxigraph.workspace = true
+spargebra.workspace = true
+rudof_rdf.workspace = true
+sparql_service.workspace = true
+prefixmap.workspace = true
+shacl_validation.workspace = true
+shacl_ir.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+jsonwebtoken.workspace = true
+tauri = { workspace = true, optional = true }
+tauri-plugin-log = { workspace = true, optional = true }
+tauri-plugin-opener = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+ulid = { workspace = true, optional = true }
+aws-config = { workspace = true, optional = true }
+aws-sdk-dynamodb = { workspace = true, optional = true }
+aws-smithy-http-client = { workspace = true, optional = true }
+tokio.workspace = true
+tower-http.workspace = true
+turso.workspace = true
+uuid.workspace = true
+yrs.workspace = true
+rquickjs.workspace = true
+futures-util.workspace = true
+pulldown-cmark.workspace = true
+roxmltree.workspace = true
+regex.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+ureq.workspace = true
+scraper.workspace = true
+url.workspace = true
 
 [dev-dependencies]
-opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "testing"] }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 # Deterministic current-thread retry scheduler tests use Tokio's paused clock.
-tokio = { version = "1", features = ["test-util", "rt-multi-thread", "macros"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }
+rusqlite.workspace = true
 
 # W7 ledger fold property tests (the garden-ledger crate pins the same major).
-proptest = "1"
+proptest.workspace = true
 
 # Already present transitively via axum (Router implements tower::Service);
 # declared directly so tests can drive a real Router end-to-end with
 # `ServiceExt::oneshot` instead of hand-constructing axum's internal `Next`.
-tower = { version = "0.5", features = ["util"] }
+tower.workspace = true
 
 # Self-host Access tests sign real RS256 tokens with an RSA key generated in
 # the test (ring verifies but cannot generate RSA keys).
-rsa = "0.9"
+rsa.workspace = true
 
 # W6 visitor-fence tests drive the real document and workspace rooms as a
 # y-websocket client (already in the lock through axum's ws).
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tokio-tungstenite.workspace = true
 
 # macOS-only: runtime title-bar style tweaks (transparent titlebar / hidden
 # title / full-size content view) for the Minimal window mode, applied live via
@@ -192,10 +274,8 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["c
 # through Tauri on macOS; declared directly so window_settings.rs can call it.
 # The headless `gardend` cell does not use it (window_settings is desktop-gated).
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-# macOS Keychain lookup for provider API keys (local_provider_keys::resolve_provider_key).
-# Already in the lock via the TLS stack; declared directly for the passwords API.
-security-framework = "3"
+objc2.workspace = true
+security-framework.workspace = true
 
 # Oxigraph 0.5.9 with the write tap (storage change 9, docs/rdf-journal.md): every batch a
 # store commits is handed to the write journal under the store's own lock, and a bulk load's

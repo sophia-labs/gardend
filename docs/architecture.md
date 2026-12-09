@@ -124,7 +124,9 @@ The old monolith has been split into focused modules. The current direction is:
 - `loopback_*` and `mcp_*` expose adapters over the provider services.
 
 Further crate splitting is optional until module boundaries stop carrying their
-weight. The important requirement is that new behavior lands in the owning
+weight. When members are added to the workspace, the rules for them (features, shared
+dependencies, module paths, visibility, the test-support tripwires) are in
+[`workspace-crates.md`](workspace-crates.md). The important requirement is that new behavior lands in the owning
 service layer first, then gets exposed through Tauri, REST, and MCP.
 
 ## Contributor Module Map
