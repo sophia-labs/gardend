@@ -51,6 +51,9 @@ mod create_document_refusal_cell_tests;
 #[path = "files_rudiments_tests.rs"]
 mod files_rudiments_tests;
 #[cfg(all(test, feature = "headless"))]
+#[path = "idle_sleep_cell_tests.rs"]
+mod idle_sleep_cell_tests;
+#[cfg(all(test, feature = "headless"))]
 #[path = "ledger_rooms_cell_tests.rs"]
 mod ledger_rooms_cell_tests;
 #[cfg(all(test, feature = "headless"))]

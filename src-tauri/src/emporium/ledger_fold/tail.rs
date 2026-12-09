@@ -850,6 +850,11 @@ fn rebuild_blocking(
             loader
                 .commit()
                 .map_err(|e| format!("commit bulk load of {fresh}: {e}"))?;
+            // Storage design section 5 rows 4 and 9 fill this (oxigraph-wal.md
+            // section 3.3): the load bypassed RocksDB's WAL, so the swap
+            // transaction below, which points at it, must not ship before a
+            // checkpoint covers the load. A no-op today.
+            crate::durable_plane::hooks::ingest_barrier(store);
             let mut txn = store
                 .start_transaction()
                 .map_err(|e| format!("start swap transaction: {e}"))?;

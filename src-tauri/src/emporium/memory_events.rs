@@ -99,7 +99,23 @@ pub(crate) fn append_memory_event(
         .append(true)
         .open(&path)
         .map_err(|e| format!("open events log for append: {e}"))?;
-    writeln!(file, "{line}").map_err(|e| format!("append memory event: {e}"))?;
+    let record = format!("{line}\n");
+    file.write_all(record.as_bytes())
+        .map_err(|e| format!("append memory event: {e}"))?;
+    // Appended outside the file helpers: journaled here, at the offset it landed at
+    // (storage design section 5 row 8).
+    if crate::durable_plane::hooks::active() {
+        use std::io::Seek;
+        let offset = file
+            .stream_position()
+            .map(|end| end.saturating_sub(record.len() as u64))
+            .unwrap_or(0);
+        crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FileAppend {
+            path: &path,
+            offset,
+            bytes: record.as_bytes(),
+        });
+    }
     Ok(seq)
 }
 

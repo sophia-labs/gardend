@@ -7,6 +7,10 @@ pub(crate) const RELATIVE_PATH: &str = ".migration/preservation-v2/unavailable-b
 
 pub(crate) fn unavailable_documents(graph_dir: &Path) -> Result<Vec<Value>, String> {
     let path = graph_dir.join(RELATIVE_PATH);
+    // Hot on an object cell (`object::layout::file_class`): read on every document read and every
+    // SPARQL fence. A checkpoint written before it was reclassified records it cold; the hydrate
+    // writes it anyway (`layout::left_remote`), and the seam is the last guard.
+    crate::durable_plane::cold::ensure_resident(&path)?;
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let claim_path = graph_dir.join(".migration/preservation-v2/claim.json");

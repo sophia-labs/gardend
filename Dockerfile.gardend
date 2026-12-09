@@ -34,6 +34,10 @@ RUN cargo chef prepare --recipe-path /build/recipe.json
 FROM build-base AS dependency-cache
 ARG CARGO_JOBS=4
 COPY --from=planner /build/recipe.json /build/recipe.json
+# The recipe holds the workspace members only (cargo-chef 0.1.77 skeletonizes `workspace()`), but
+# src-tauri/Cargo.toml patches crates-io's oxigraph with the vendored copy (the write tap), so the
+# cook needs that crate's real source beside the skeleton.
+COPY src-tauri/vendor/oxigraph/ /build/src-tauri/vendor/oxigraph/
 # cargo-chef 0.1.77 knows only `--examples` (plural); the singular `--example gardend` only ever passed because the registry cache kept this layer warm (2026-08-25 native run).
 RUN cargo chef cook --release -j "$CARGO_JOBS" \
     --no-default-features --features headless --examples \

@@ -76,6 +76,10 @@ pub(crate) enum ConvergeError {
     Locked(String),
     /// Storage failed underneath.
     Persistence(PersistenceError),
+    /// The write cannot be stored right now (the journal lags past its bound, holds too much,
+    /// or has stopped): nothing was applied. The loop closes the connection with
+    /// `JOURNAL_UNAVAILABLE_CLOSE`, and the client re-sends on reconnect.
+    Unavailable(String),
 }
 
 impl fmt::Display for ConvergeError {
@@ -94,6 +98,7 @@ impl fmt::Display for ConvergeError {
             ConvergeError::Refused(m) => write!(f, "refused: {m}"),
             ConvergeError::Locked(path) => write!(f, "ledger stream is locked: {path}"),
             ConvergeError::Persistence(e) => write!(f, "persistence: {e:?}"),
+            ConvergeError::Unavailable(m) => write!(f, "{m}"),
         }
     }
 }
@@ -150,6 +155,21 @@ pub(crate) trait Convergent: Send + Sync + 'static {
     /// checks it under the graph's lifecycle lease before every delivery; a room that was evicted
     /// refuses further updates.
     fn is_evicted(&self) -> bool;
+
+    /// A path inside this room's state (a Y.Doc room's sidecar, a ledger's directory): which
+    /// journaled plane, if any, holds its writes, so the loop can watch that journal's lag.
+    fn journal_root(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Wait until every change this room has already applied has its journal record issued: a
+    /// change another connection applied whose record is being appended right now. After a
+    /// `diff`, the journal's last issued sequence then covers everything the diff holds. The
+    /// default does nothing: a room whose `diff` takes the lock its journaling holds (the
+    /// ledger's) never sees an effect before its record.
+    fn journal_settled(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 
     /// The ephemeral presence table.
     fn awareness(&self) -> &AwarenessTable;

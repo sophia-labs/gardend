@@ -16,6 +16,25 @@
 //! Environment:
 //!   GARDEN_PROFILE_DIR        profile directory (required in containers)
 //!   GARDEN_DURABLE_DIR        durable NFS/EFS snapshot dir (enables hydrate/flush)
+//!   GARDEN_STORAGE            durable plane; unset = chosen by GARDEN_DURABLE_DIR.
+//!                             `object` selects the cloud-4 object plane, set up
+//!                             by its own variables (docs/object-plane.md); it
+//!                             refuses GARDEN_DURABLE_DIR. The cell then comes
+//!                             and goes (docs/durable-plane.md, "The cell's
+//!                             life on the object plane"): /health answers from
+//!                             the moment its port is bound and says ready only
+//!                             after hydrate and replay; periodic checkpoints
+//!                             (GARDEN_CHECKPOINT_JOURNAL_BYTES, _MAX_AGE_SECONDS);
+//!                             SIGTERM or idle runs the stop sequence (drain,
+//!                             seal and ship, final checkpoint) and exits 0.
+//!                             A first boot with no checkpoint and an empty
+//!                             journal creates the GARDEN_CELL_GRAPH_ID graph.
+//!                             When the journal stops for good the cell refuses
+//!                             every write for GARDEN_JOURNAL_STOP_GRACE_MS
+//!                             (default 5000) and exits 4 (fenced) or 5. Exit
+//!                             codes: 0 slept, 2 config, 3 hydrate/replay,
+//!                             4 fenced, 5 journal failed, 8 journal tail
+//!                             unshipped
 //!   GARDEN_FLUSH_INTERVAL_SECONDS  dirty-driven flush max-RPO ceiling (default 30)
 //!   GARDEN_FLUSH_DEBOUNCE_SECONDS  dirty-driven flush debounce window (default 5)
 //!   GARDEN_FLUSH_CAUSALITY_TRACE  bounded causal/subphase JSON on stderr (default off)
@@ -158,6 +177,12 @@ fn run_command(args: &[String]) -> Option<i32> {
 #[cfg(not(feature = "desktop"))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // cloud4: IMPORT. `gardend import-object`: a profile as an object-plane checkpoint (the move);
+    // never starts the engine (docs/object-plane.md, "Importing a profile"). Checked before the
+    // self-host verbs, which refuse a verb they do not know.
+    if args.first().map(String::as_str) == Some("import-object") {
+        std::process::exit(garden_lib::headless::import_object::run(&args[1..]));
+    }
     // Self-host verbs (`serve`, `cell`, `url`, `token`, `service`, `help`).
     // No argument at all (how hosted cells have always run) and the older
     // `--version` / `--check-update` / `update` take the old path below; an
@@ -273,6 +298,29 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         );
     }
 
+    // The durable plane, selected once, after the registry boundary and
+    // before any storage effect. `GARDEN_STORAGE` unset keeps the selection
+    // gardend always made from `GARDEN_DURABLE_DIR`.
+    let plane =
+        match garden_lib::headless::durability::select_plane_from_env(durable_dir.as_deref()) {
+            Ok(plane) => plane,
+            Err(error) => {
+                log::error!("durable plane selection failed: {error}");
+                testify_startup_failure(
+                    &testimony,
+                    BootFailureStage::Setup,
+                    ErrorCode::CoreSetupFailed,
+                    boot_started.elapsed(),
+                    2,
+                );
+            }
+        };
+    log::info!("durable plane: {}", plane.kind().name());
+    // On the object plane this process is a cell that comes and goes: its boot phases,
+    // readiness and stop are reported on /health from the moment its port is bound
+    // (docs/durable-plane.md, "The cell's life on the object plane").
+    let object_cell = plane.arm_cell();
+
     log::info!(
         "gardend starting (profile dir: {}, durable dir: {})",
         profile_dir
@@ -333,6 +381,27 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(runtime));
     garden_lib::headless::async_runtime::set(runtime.handle().clone());
     log::info!("tokio runtime: {worker_threads} workers, max 128 blocking threads");
+    if object_cell {
+        // Process up is not ready: bind the API's address now and answer /health on it
+        // (503 "starting", with the phase and its progress) through hydrate and replay; the
+        // API server takes the same socket over, so no connection is refused in between.
+        let bound = garden_lib::headless::async_runtime::block_on(async {
+            garden_lib::headless::cell::serve_boot_status()
+        });
+        match bound {
+            Ok(address) => log::info!("boot status on http://{address}/health"),
+            Err(error) => {
+                log::error!("object boot: {error}");
+                testify_startup_failure(
+                    &testimony,
+                    BootFailureStage::Setup,
+                    ErrorCode::CoreSetupFailed,
+                    boot_started.elapsed(),
+                    garden_lib::headless::cell::exit::CONFIG,
+                );
+            }
+        }
+    }
 
     // The boot-time write-lease dance (`cell_lease::init` → wait → boot
     // repair, U8-10) then hydrate. The detailed hydrate result preserves the
@@ -346,10 +415,19 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         boot_started,
         profile_dir.as_deref(),
         durable_dir.as_deref(),
+        &plane,
     ));
     let hydrate_duration = hydrate_started.elapsed();
     if hydrate.mode == HydrateMode::Restored {
         log::info!("durable hydrate complete");
+    }
+    if object_cell {
+        let timings = garden_lib::headless::cell::timings();
+        log::info!(
+            "object boot: hydrate {} ms, replay {} ms",
+            timings.hydrate_ms.unwrap_or(0),
+            timings.replay_ms.unwrap_or(0)
+        );
     }
     // TEST ONLY: widen the post-hydrate/pre-setup boundary so the real
     // process suite can deterministically deliver a renew 409 in this
@@ -402,6 +480,25 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             );
         }
     };
+    // A journaled plane flushes the app's dirty rooms at every checkpoint, between the
+    // journal seal and the capture; it refuses to checkpoint until it knows them.
+    garden_lib::headless::register_rooms_with_plane(&plane, app.handle());
+    // The first wake of a new graph on the object plane (no checkpoint, an empty journal):
+    // the cell comes up with the graph it was started for.
+    match garden_lib::headless::create_pristine_cell_graph(&plane, app.handle()) {
+        Ok(Some(graph_id)) => log::info!("object boot: created the cell's graph {graph_id}"),
+        Ok(None) => {}
+        Err(error) => {
+            log::error!("object boot: {error}");
+            testify_startup_failure(
+                &testimony,
+                BootFailureStage::Setup,
+                ErrorCode::CoreSetupFailed,
+                boot_started.elapsed(),
+                2,
+            );
+        }
+    }
     if !mode.is_local() {
         log::error!("gardend requires local runtime mode; hosted mode is not meaningful in a cell");
         testify_startup_failure(
@@ -438,6 +535,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     // this gate; see `observatory::boot`'s module doc) — still cheap, never
     // the bounded multi-second bundle wait.
     let lifecycle = garden_lib::headless::lifecycle::tracker(app.handle());
+    // The idle period also bounds how long a socket may carry no document edit
+    // (see `SocketActivity`); set before the API is exposed so no socket opens
+    // without it. Unset (the desktop app's shape) closes nothing.
+    lifecycle.set_idle_ttl(configured_idle_ttl());
     let observatory_cell_graph_id = std::env::var("GARDEN_CELL_GRAPH_ID").unwrap_or_default();
     // Cloned (Tauri's AppHandle is cheaply Clone) so the hot-cell periodic
     // re-check task spawned further below — inside the later async block,
@@ -619,6 +720,34 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         "after API readiness, before boot-ready testimony",
     );
     let setup_duration = setup_started.elapsed();
+    if object_cell {
+        // The documents the replay changed are re-projected in the background (their reads
+        // answer "projection pending" promptly until each is done); a short one finishes
+        // before the cell says ready.
+        let wait = std::env::var(garden_lib::headless::cell::BOOT_PROJECTION_WAIT_ENV)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::from_millis(2000));
+        garden_lib::headless::async_runtime::block_on(
+            garden_lib::headless::cell::reproject_replayed_documents(
+                &plane,
+                app.handle(),
+                &lifecycle,
+                wait,
+            ),
+        );
+        garden_lib::headless::cell::mark_ready();
+        let timings = garden_lib::headless::cell::timings();
+        log::info!(
+            "object cell ready: hydrate {} ms, replay {} ms, setup {} ms; ready {} ms after boot \
+             began",
+            timings.hydrate_ms.unwrap_or(0),
+            timings.replay_ms.unwrap_or(0),
+            timings.setup_ms.unwrap_or(0),
+            timings.ready_ms.unwrap_or(0)
+        );
+    }
     let durable_configured = profile_dir.is_some() && durable_dir.is_some();
     let (boot_mode, snapshot_id, hydrated_bytes) = if durable_configured {
         let mode = match hydrate.mode {
@@ -666,6 +795,7 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     // No GUI event loop in headless mode — park the main thread while the
     // tokio runtime (loopback server, scheduler, queue) does the work.
     let lifecycle_testimony = testimony.clone();
+    let shutdown_plane = plane.clone();
     let shutdown_result: Result<(), String> = garden_lib::headless::async_runtime::block_on(
         async move {
             let idle_ttl = configured_idle_ttl();
@@ -675,6 +805,17 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
                 None => log::info!("cell-local idle shutdown disabled"),
             }
 
+            if object_cell {
+                return run_object_cell(
+                    &shutdown_plane,
+                    &services_handle,
+                    &lifecycle,
+                    &lifecycle_testimony,
+                    idle_ttl,
+                )
+                .await;
+            }
+
             // Durable plane is active only when both dirs are configured.
             let durable = match (profile_dir, durable_dir) {
                 (Some(profile), Some(durable)) => Some((profile, durable)),
@@ -682,7 +823,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             };
 
             let Some((profile_dir, durable_dir)) = durable else {
-                let reason = wait_for_shutdown(&lifecycle, idle_ttl).await;
+                let reason = wait_for_shutdown(&lifecycle, idle_ttl, &shutdown_plane).await;
+                if let ShutdownReason::JournalTerminal(stop) = &reason {
+                    return Err(exit_on_journal_stop(&lifecycle, &lifecycle_testimony, stop).await);
+                }
                 stop_local_services(services_handle.clone()).await;
                 let reason =
                     drain_admitted_work(&lifecycle, &lifecycle_testimony, reason, quiesce_timeout)
@@ -961,7 +1105,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             })
         });
 
-            let reason = wait_for_shutdown(&lifecycle, idle_ttl).await;
+            let reason = wait_for_shutdown(&lifecycle, idle_ttl, &shutdown_plane).await;
+            if let ShutdownReason::JournalTerminal(stop) = &reason {
+                return Err(exit_on_journal_stop(&lifecycle, &lifecycle_testimony, stop).await);
+            }
             stop_local_services(services_handle.clone()).await;
 
             // U8 write lease (spec §3.5): positive terminal evidence (409
@@ -1079,9 +1226,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
             let mut final_flush_completed = flush_is_safe;
             let final_result = if flush_is_safe {
                 let final_started = Instant::now();
-                let result =
-                    run_flush_blocking(&profile_dir, &durable_dir, FlushTrigger::FinalShutdown)
-                        .await;
+                // The plane's stop sequence: seal and ship its journal (a
+                // no-op on the snapshot plane), then the forced final flush,
+                // `FlushTrigger::FinalShutdown`, exactly as before.
+                let result = run_final_checkpoint_blocking(&shutdown_plane, &profile_dir).await;
                 if matches!(
                     result,
                     Ok((
@@ -1198,8 +1346,166 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     drop(telemetry);
     if let Err(error) = shutdown_result {
         log::error!("gardend shutdown failed: {error}");
-        std::process::exit(4);
+        let code = JOURNAL_STOP_EXIT_CODE.load(std::sync::atomic::Ordering::Acquire);
+        std::process::exit(if code != 0 { code } else { 4 });
     }
+}
+
+/// The life of a cell on the object plane once it is ready: periodic checkpoints until a
+/// signal, the idle rule or a stopped journal ends it, then the stop sequence
+/// (`garden_lib::headless::cell::stop_cell`). A second SIGTERM or SIGINT during the stop
+/// hurries it (it stops waiting; it never interrupts a write). The exit code it chooses is
+/// stored for `serve`'s exit (`docs/durable-plane.md`, "Exit codes").
+#[cfg(not(feature = "desktop"))]
+async fn run_object_cell(
+    plane: &garden_lib::headless::durability::PlaneSelection,
+    services: &garden_lib::app_runtime::AppHandle,
+    lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
+    testimony: &garden_lib::headless::testimony::CaptureWriter,
+    idle_ttl: Option<std::time::Duration>,
+) -> Result<(), String> {
+    use garden_lib::headless::cell::{self, FinalCheckpoint};
+    use garden_lib::headless::testimony::{
+        ErrorCode, FailedFinalFlush, StopReason, SuccessfulFinalFlush,
+    };
+
+    let (checkpointer_stop, checkpointer_stopped) = tokio::sync::watch::channel(false);
+    let checkpointer = garden_lib::headless::async_runtime::spawn(cell::run_checkpointer(
+        plane.clone(),
+        std::sync::Arc::clone(lifecycle),
+        cell::CheckpointPolicy::from_env(),
+        checkpointer_stopped,
+    ));
+    let reason = wait_for_shutdown(lifecycle, idle_ttl, plane).await;
+    let _ = checkpointer_stop.send(true);
+    if let ShutdownReason::JournalTerminal(stop) = &reason {
+        return Err(exit_on_journal_stop(lifecycle, testimony, stop).await);
+    }
+    // A second signal hurries the stop.
+    let (hurry, hurried) = tokio::sync::watch::channel(false);
+    garden_lib::headless::async_runtime::spawn(async move {
+        wait_for_shutdown_signal().await;
+        log::warn!("a second stop signal: the stop sequence stops waiting where it can");
+        let _ = hurry.send(true);
+    });
+    stop_local_services(services.clone()).await;
+    let snapshot = lifecycle.snapshot();
+    testimony.emit_draining(
+        reason.testimony(),
+        activity_counts(&snapshot),
+        (reason == ShutdownReason::Idle).then_some(snapshot.idle_for),
+    );
+    let report = cell::stop_cell(
+        plane,
+        services,
+        lifecycle,
+        reason.label(),
+        cell::StopBudget::from_env(),
+        hurried,
+    )
+    .await;
+    // The periodic task ended at the drain (it holds a lease while it runs one).
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), checkpointer).await;
+    testimony.emit_quiesced(
+        reason.testimony(),
+        !report.drained,
+        activity_counts(&lifecycle.snapshot()),
+        std::time::Duration::from_millis(report.drain_ms),
+    );
+    JOURNAL_STOP_EXIT_CODE.store(report.exit_code, std::sync::atomic::Ordering::Release);
+    match report.exit_code {
+        cell::exit::SLEPT => {
+            testimony.emit_terminal_succeeded(
+                reason.testimony(),
+                if matches!(
+                    report.final_checkpoint,
+                    FinalCheckpoint::Committed { .. } | FinalCheckpoint::Unchanged
+                ) {
+                    SuccessfulFinalFlush::Completed
+                } else {
+                    SuccessfulFinalFlush::SkippedFenced
+                },
+            );
+            log::info!("gardend shutting down ({}): slept", reason.label());
+            Ok(())
+        }
+        cell::exit::FENCED => {
+            testimony.emit_terminal_failed(
+                StopReason::LeaseTerminal,
+                FailedFinalFlush::SkippedFenced,
+                ErrorCode::LeaseLost,
+            );
+            Err("fenced: a successor holds the graph".to_string())
+        }
+        code => {
+            testimony.emit_terminal_failed(
+                StopReason::RuntimeFailure,
+                FailedFinalFlush::Failed,
+                ErrorCode::DurableFlushFailed,
+            );
+            Err(format!(
+                "the stop did not make the journal durable (exit {code}): {}",
+                report.journal_error.unwrap_or_default()
+            ))
+        }
+    }
+}
+
+/// The exit code a stopped journal chose (0: none): 4 when the sink refused this process's
+/// fence (a successor holds the graph; the same code as lease loss), 5 when it stopped for
+/// another reason no retry mends (a batch of one record refused as too large, an answer
+/// only a bug explains). On the object plane, also the code the stop sequence chose (8 when
+/// the journal's tail never reached the sink).
+#[cfg(not(feature = "desktop"))]
+static JOURNAL_STOP_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The journal stopped for good: every write's reply is already an error and nothing more can
+/// become durable, so this process must not keep serving. For a short grace
+/// (`GARDEN_JOURNAL_STOP_GRACE_MS`, default 5 s) it keeps answering, refusing every write with
+/// an explicit error ("storage unavailable: the journal stopped ..."), so clients see why
+/// rather than a reset connection; then it stops admitting work, lets what is in flight
+/// receive its error (at most 5 s), testifies and exits. No final checkpoint (a fenced
+/// process's would be the zombie write; an unfenced one's journal can no longer be truncated
+/// behind it).
+#[cfg(not(feature = "desktop"))]
+async fn exit_on_journal_stop(
+    lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
+    testimony: &garden_lib::headless::testimony::CaptureWriter,
+    stop: &garden_lib::headless::durability::JournalStop,
+) -> String {
+    use garden_lib::headless::testimony::{ErrorCode, FailedFinalFlush, StopReason};
+    let code = if stop.fenced { 4 } else { 5 };
+    let grace = std::env::var("GARDEN_JOURNAL_STOP_GRACE_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(std::time::Duration::from_secs(5));
+    log::error!(
+        "the journal stopped ({}); refusing every write, exiting with code {code} in {} ms: {}",
+        if stop.fenced { "fenced" } else { "not fenced" },
+        grace.as_millis(),
+        stop.reason
+    );
+    tokio::time::sleep(grace).await;
+    lifecycle.begin_draining();
+    JOURNAL_STOP_EXIT_CODE.store(code, std::sync::atomic::Ordering::Release);
+    let _ = lifecycle
+        .wait_for_quiescence(std::time::Duration::from_secs(5))
+        .await;
+    testimony.emit_terminal_failed(
+        if stop.fenced {
+            StopReason::LeaseTerminal
+        } else {
+            StopReason::RuntimeFailure
+        },
+        FailedFinalFlush::SkippedFenced,
+        if stop.fenced {
+            ErrorCode::LeaseLost
+        } else {
+            ErrorCode::DurableFlushFailed
+        },
+    );
+    format!("the journal stopped: {}", stop.reason)
 }
 
 /// Stop the supervised local services first, before the drain and the final
@@ -1226,6 +1532,9 @@ enum ShutdownReason {
     /// `TerminalReason` is not — every call site below borrows via
     /// `label()`/`testimony()` rather than relying on implicit copies.
     LeaseTerminal(garden_lib::headless::lease::TerminalReason),
+    /// The journal of a journaled plane stopped for good (`PlaneSelection::journal_stopped`):
+    /// exit 4 when fenced, 5 otherwise, with no final checkpoint.
+    JournalTerminal(garden_lib::headless::durability::JournalStop),
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -1235,6 +1544,7 @@ impl ShutdownReason {
             Self::Signal => "signal",
             Self::Idle => "idle",
             Self::LeaseTerminal(_) => "lease-terminal",
+            Self::JournalTerminal(_) => "journal-terminal",
         }
     }
 
@@ -1243,6 +1553,7 @@ impl ShutdownReason {
             Self::Signal => garden_lib::headless::testimony::StopReason::Signal,
             Self::Idle => garden_lib::headless::testimony::StopReason::Idle,
             Self::LeaseTerminal(_) => garden_lib::headless::testimony::StopReason::LeaseTerminal,
+            Self::JournalTerminal(_) => garden_lib::headless::testimony::StopReason::RuntimeFailure,
         }
     }
 }
@@ -1337,17 +1648,20 @@ fn configured_quiesce_timeout() -> std::time::Duration {
 async fn wait_for_shutdown(
     lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
     idle_ttl: Option<std::time::Duration>,
+    plane: &garden_lib::headless::durability::PlaneSelection,
 ) -> ShutdownReason {
     let Some(idle_ttl) = idle_ttl else {
         tokio::select! {
             _ = wait_for_shutdown_signal() => return ShutdownReason::Signal,
             reason = wait_for_lease_terminal() => return ShutdownReason::LeaseTerminal(reason),
+            stop = plane.journal_stopped() => return ShutdownReason::JournalTerminal(stop),
         }
     };
     tokio::select! {
         _ = wait_for_shutdown_signal() => ShutdownReason::Signal,
         _ = lifecycle.wait_until_idle(idle_ttl) => ShutdownReason::Idle,
         reason = wait_for_lease_terminal() => ShutdownReason::LeaseTerminal(reason),
+        stop = plane.journal_stopped() => ShutdownReason::JournalTerminal(stop),
     }
 }
 
@@ -1443,31 +1757,33 @@ fn lease_repair_env_from_process() -> (Option<u64>, Option<u64>) {
 /// for-byte the same logic this module ran before U8-10 existed, now shared
 /// by [`boot_lease_dance_and_hydrate`]'s early-return arms as well as its
 /// post-repair tail.
+///
+/// It runs through the selected plane: hydrate, then replay (a no-op on the
+/// snapshot plane), so `boot_write_epoch` is read after both. With no plane,
+/// or no profile dir, nothing is hydrated (`Fresh`), as before.
 #[cfg(not(feature = "desktop"))]
 fn run_hydrate_or_exit(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     boot_started: std::time::Instant,
     profile_dir: Option<&std::path::Path>,
-    durable_dir: Option<&std::path::Path>,
+    plane: &garden_lib::headless::durability::PlaneSelection,
 ) -> garden_lib::headless::durability::HydrateOutcome {
     use garden_lib::headless::testimony::{BootFailureStage, ErrorCode};
-    match (profile_dir, durable_dir) {
-        (Some(profile), Some(durable)) => {
-            match garden_lib::headless::durability::hydrate_detailed(profile, durable) {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    log::error!("durable hydrate failed: {error}");
-                    testify_startup_failure(
-                        testimony,
-                        BootFailureStage::Hydrate,
-                        ErrorCode::DurableHydrateFailed,
-                        boot_started.elapsed(),
-                        3,
-                    );
-                }
+    match profile_dir {
+        Some(profile) => match plane.hydrate_and_replay(profile) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                log::error!("durable hydrate failed: {error}");
+                testify_startup_failure(
+                    testimony,
+                    BootFailureStage::Hydrate,
+                    ErrorCode::DurableHydrateFailed,
+                    boot_started.elapsed(),
+                    3,
+                );
             }
-        }
-        _ => garden_lib::headless::durability::HydrateOutcome {
+        },
+        None => garden_lib::headless::durability::HydrateOutcome {
             mode: garden_lib::headless::durability::HydrateMode::Fresh,
             snapshot_id: None,
             hydrated_bytes: None,
@@ -1501,6 +1817,7 @@ async fn boot_lease_dance_and_hydrate(
     boot_started: std::time::Instant,
     profile_dir: Option<&std::path::Path>,
     durable_dir: Option<&std::path::Path>,
+    plane: &garden_lib::headless::durability::PlaneSelection,
 ) -> garden_lib::headless::durability::HydrateOutcome {
     use garden_lib::headless::lease::{self, InitOutcome, LeaseMode, PublishPhase};
     use garden_lib::headless::testimony::{BootFailureStage, ErrorCode};
@@ -1521,7 +1838,7 @@ async fn boot_lease_dance_and_hydrate(
 
     let (mode, first_renew) = match init_outcome {
         InitOutcome::Desktop | InitOutcome::LegacyUnfenced => {
-            return run_hydrate_or_exit(testimony, boot_started, profile_dir, durable_dir);
+            return run_hydrate_or_exit(testimony, boot_started, profile_dir, plane);
         }
         InitOutcome::Lease { mode, first_renew } => (mode, first_renew),
     };
@@ -1615,7 +1932,7 @@ async fn boot_lease_dance_and_hydrate(
         // Unreachable: `cell_lease::decide_boot` only returns `Lease` when
         // GARDEN_DURABLE_DIR is set. Kept so this function can never
         // silently mis-hydrate if that invariant is ever violated elsewhere.
-        return run_hydrate_or_exit(testimony, boot_started, profile_dir, durable_dir);
+        return run_hydrate_or_exit(testimony, boot_started, profile_dir, plane);
     };
 
     let (last_snap, pending_snap) = lease_repair_env_from_process();
@@ -1713,7 +2030,7 @@ async fn boot_lease_dance_and_hydrate(
         }
     }
 
-    run_hydrate_or_exit(testimony, boot_started, profile_dir, durable_dir)
+    run_hydrate_or_exit(testimony, boot_started, profile_dir, plane)
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -1828,7 +2145,50 @@ async fn run_flush_blocking(
     })
     .await
     .map_err(|error| format!("durable flush task panicked: {error}"))?;
-    match &result {
+    log_forced_flush_result(&result);
+    result
+}
+
+/// The final checkpoint at stop, through the selected plane (cloud-4 storage
+/// design section 4.3): the plane seals and ships its journal, then runs the
+/// forced flush with `FlushTrigger::FinalShutdown`. On the snapshot plane this
+/// is exactly [`run_flush_blocking`] with that trigger.
+#[cfg(not(feature = "desktop"))]
+async fn run_final_checkpoint_blocking(
+    plane: &garden_lib::headless::durability::PlaneSelection,
+    profile_dir: &std::path::Path,
+) -> Result<
+    (
+        garden_lib::headless::durability::FlushOutcome,
+        garden_lib::headless::durability::FlushAttemptOutcome,
+    ),
+    String,
+> {
+    let plane = plane.clone();
+    let profile_dir = profile_dir.to_path_buf();
+    let result = garden_lib::headless::async_runtime::spawn_blocking(move || {
+        plane.final_checkpoint(
+            &profile_dir,
+            garden_lib::headless::durability::FlushTrigger::FinalShutdown,
+        )
+    })
+    .await
+    .map_err(|error| format!("durable flush task panicked: {error}"))?;
+    log_forced_flush_result(&result);
+    result
+}
+
+#[cfg(not(feature = "desktop"))]
+fn log_forced_flush_result(
+    result: &Result<
+        (
+            garden_lib::headless::durability::FlushOutcome,
+            garden_lib::headless::durability::FlushAttemptOutcome,
+        ),
+        String,
+    >,
+) {
+    match result {
         Ok((outcome, _)) if outcome.published => log::info!(
             "durable flush published snap-{:06}: {} copied, {} linked, {} stores, {} bytes",
             outcome.sequence,
@@ -1843,7 +2203,6 @@ async fn run_flush_blocking(
         Ok(_) => log::debug!("durable flush no-op (nothing changed)"),
         Err(_) => {}
     }
-    result
 }
 
 /// Like [`run_flush_blocking`], but for the dirty-driven periodic scheduler:

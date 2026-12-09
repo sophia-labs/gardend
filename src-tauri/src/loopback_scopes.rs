@@ -133,6 +133,100 @@ pub(crate) fn crdt_operation_scopes(kind: &str) -> Option<Vec<&'static str>> {
         .map(|rule| rule.scopes.to_vec())
 }
 
+static LOCAL_ROUTE_SCOPE_ENTRIES: OnceLock<Vec<LocalRouteScopeEntry>> = OnceLock::new();
+
+#[derive(Debug, Deserialize)]
+struct LocalLoopbackRoutes {
+    routes: Vec<LocalRouteScopeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LocalRouteScopeEntry {
+    method: String,
+    path: String,
+    #[serde(default)]
+    scopes: Vec<String>,
+}
+
+fn local_route_scope_entries() -> &'static [LocalRouteScopeEntry] {
+    LOCAL_ROUTE_SCOPE_ENTRIES
+        .get_or_init(|| {
+            let surface: LocalLoopbackRoutes = serde_json::from_str(LOCAL_LOOPBACK_SURFACE_JSON)
+                .expect("embedded local loopback surface registry must be valid JSON");
+            surface.routes
+        })
+        .as_slice()
+}
+
+/// Whether `template` (a surface path, `{name}` standing for one segment) names `path`.
+fn route_template_matches(template: &str, path: &str) -> bool {
+    let mut template_parts = template.trim_end_matches('/').split('/');
+    let mut path_parts = path.trim_end_matches('/').split('/');
+    loop {
+        match (template_parts.next(), path_parts.next()) {
+            (None, None) => return true,
+            (Some(expected), Some(actual)) => {
+                let wildcard = expected.starts_with('{') && expected.ends_with('}');
+                if !(wildcard && !actual.is_empty()) && expected != actual {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The scopes the loopback surface (`parity/local-loopback-surface.json`) names for the route
+/// `method` `path`, or `None` for a route it does not list. A literal template wins over one
+/// with a `{segment}`.
+pub(crate) fn loopback_route_scopes(method: &str, path: &str) -> Option<Vec<&'static str>> {
+    let candidates = local_route_scope_entries()
+        .iter()
+        .filter(|entry| entry.method.eq_ignore_ascii_case(method))
+        .filter(|entry| route_template_matches(&entry.path, path));
+    let mut best: Option<&'static LocalRouteScopeEntry> = None;
+    for entry in candidates {
+        let wildcards = |entry: &LocalRouteScopeEntry| entry.path.matches('{').count();
+        if best.map_or(true, |current| wildcards(entry) < wildcards(current)) {
+            best = Some(entry);
+        }
+    }
+    best.map(|entry| entry.scopes.iter().map(String::as_str).collect())
+}
+
+/// Whether `scope` only reads. A write's reply waits for the write journal on a journaled cell
+/// (`docs/rdf-journal.md`, "Replies"); a read's does not, so a lagging journal never fails a read.
+pub(crate) fn scope_only_reads(scope: &str) -> bool {
+    scope.ends_with(".read") || matches!(scope, "rdf.query" | "rdf.dump" | "mcp.tools.read")
+}
+
+/// Whether the MCP tool `name` may write: one of its scopes is not a read scope, or the
+/// surface names no scope for it (unknown is treated as a writer).
+pub(crate) fn mcp_tool_may_write(name: &str) -> bool {
+    let scopes = mcp_tool_scopes(name);
+    scopes.is_empty() || scopes.iter().any(|scope| !scope_only_reads(scope))
+}
+
+/// Whether a loopback request may write, for the journal's reply wait. `GET`, `HEAD` and
+/// `OPTIONS` never do. `/mcp` decides per tool call (`mcp_tool_dispatch`), so the route itself
+/// does not wait. A route the surface lists writes when one of its scopes is not a read scope;
+/// a route it does not list is treated as a writer.
+pub(crate) fn loopback_request_may_write(method: &str, path: &str) -> bool {
+    if matches!(
+        method.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "OPTIONS"
+    ) {
+        return false;
+    }
+    if path == "/mcp" || path.starts_with("/mcp/") {
+        return false;
+    }
+    match loopback_route_scopes(method, path) {
+        Some(scopes) => scopes.iter().any(|scope| !scope_only_reads(scope)),
+        None => true,
+    }
+}
+
 pub(crate) fn mcp_tool_required_scope_mode(name: &str) -> &'static str {
     local_mcp_tool_scope_entry(name)
         .and_then(|entry| entry.required_scope_mode.as_deref())
@@ -186,6 +280,74 @@ fn local_mcp_tool_scope_entries() -> &'static [LocalMcpToolScopeEntry] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which replies wait for the write journal (`docs/rdf-journal.md`, "Replies"): every write,
+    /// whatever surface it came through; never a read, so a lagging journal never fails one.
+    #[test]
+    fn journal_reply_waits_follow_the_write_scopes() {
+        for tool in [
+            "sparql_update",
+            "rdf_load",
+            "remember",
+            "sing",
+            "value",
+            "write_document",
+            "crdt_operation",
+            "reindex_graph",
+            "a_tool_the_surface_does_not_name",
+        ] {
+            assert!(mcp_tool_may_write(tool), "{tool} writes");
+        }
+        for tool in ["sparql_query", "rdf_dump", "list_graphs", "semantic_search"] {
+            assert!(!mcp_tool_may_write(tool), "{tool} only reads");
+        }
+
+        for (method, path) in [
+            ("POST", "/api/sparql/update"),
+            ("POST", "/api/rdf/load"),
+            ("POST", "/search/rematerialize"),
+            ("PUT", "/documents/g1/d1"),
+            ("DELETE", "/graphs/g1"),
+            ("POST", "/salience/g1/blocks/value"),
+            ("POST", "/an/unlisted/route"),
+        ] {
+            assert!(
+                loopback_request_may_write(method, path),
+                "{method} {path} writes"
+            );
+        }
+        for (method, path) in [
+            ("GET", "/documents/g1/d1"),
+            ("HEAD", "/health"),
+            ("OPTIONS", "/api/sparql/update"),
+            ("POST", "/api/sparql/query"),
+            ("POST", "/api/rdf/dump"),
+            ("POST", "/search"),
+            ("POST", "/mcp"),
+        ] {
+            assert!(
+                !loopback_request_may_write(method, path),
+                "{method} {path} does not wait"
+            );
+        }
+
+        assert!(route_template_matches(
+            "/documents/{graph_id}/{document_id}",
+            "/documents/g1/d1"
+        ));
+        assert!(!route_template_matches(
+            "/documents/{graph_id}/{document_id}",
+            "/documents/g1"
+        ));
+        assert!(!route_template_matches(
+            "/documents/{graph_id}/{document_id}",
+            "/documents//d1"
+        ));
+        assert_eq!(
+            loopback_route_scopes("POST", "/api/sparql/update"),
+            Some(vec!["rdf.update"])
+        );
+    }
 
     #[test]
     fn mcp_tool_scope_map_covers_mutating_representatives() {

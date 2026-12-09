@@ -1,5 +1,6 @@
 use crate::{
     app_error::{AppError, AppResult},
+    durable_plane::JournalRecord,
     storage_atomic::{
         atomic_temp_path, copy_file_atomic_inner, display_path, sync_parent_dir,
         sync_parent_dir_with, write_bytes_atomic, write_bytes_atomic_durable, Durability,
@@ -12,6 +13,7 @@ use std::{
 };
 
 pub fn read_bytes(path: &Path) -> AppResult<Vec<u8>> {
+    crate::durable_plane::cold::tripwire(path);
     fs::read(path).map_err(|error| {
         AppError::from(crate::app_error::PersistenceError::io(
             error,
@@ -41,6 +43,10 @@ fn write_bytes_at(path: &Path, bytes: &[u8], durability: Durability) -> AppResul
         .map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // Cloud-4 storage design section 5 row 7: journaled after the rename
+        // (effect, then log), on a journaled plane only.
+        crate::durable_plane::hooks::journal(JournalRecord::FilePut { path, bytes });
     }
     result
 }
@@ -89,6 +95,9 @@ pub fn write_bytes_deferred_dir_sync(path: &Path, bytes: &[u8]) -> AppResult<()>
             .map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // Storage design section 5 row 7 (effect, then log).
+        crate::durable_plane::hooks::journal(JournalRecord::FilePut { path, bytes });
     }
     result
 }
@@ -101,7 +110,16 @@ pub fn write_bytes_deferred_dir_sync(path: &Path, bytes: &[u8]) -> AppResult<()>
 /// temp-file-plus-rename, which gives the replacement a new inode and leaves other links untouched.
 pub fn link_or_copy_deferred_dir_sync(source: &Path, target: &Path) -> AppResult<bool> {
     match fs::hard_link(source, target) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            // Storage design section 5 row 7: a new name for the same bytes,
+            // journaled as a put of what the target holds (the copy fallback
+            // below journals through `write_bytes_deferred_dir_sync`).
+            crate::durable_plane::hooks::journal(JournalRecord::FileCopy {
+                source,
+                path: target,
+            });
+            Ok(true)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(AppError::from(crate::app_error::PersistenceError::io(
                 error,
@@ -114,6 +132,13 @@ pub fn link_or_copy_deferred_dir_sync(source: &Path, target: &Path) -> AppResult
             Ok(false)
         }
     }
+}
+
+/// A file under the profile was replaced whole outside these helpers (its writer built a temp
+/// file and renamed it into place itself): journal it as a put of what it now holds (storage
+/// design section 5 rows 7 and 8). Free without a journaled plane.
+pub(crate) fn journal_replaced_file(path: &Path) {
+    crate::durable_plane::hooks::journal(JournalRecord::FileCopy { source: path, path });
 }
 
 /// Order the directory's entries (new names, renames): a barrier on macOS, a full sync elsewhere.
@@ -130,6 +155,12 @@ pub fn copy_file_atomic(source: &Path, target: &Path) -> AppResult<u64> {
     let result = copy_file_atomic_inner(source, target, &temp_path).map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // Storage design section 5 row 7 (effect, then log).
+        crate::durable_plane::hooks::journal(JournalRecord::FileCopy {
+            source,
+            path: target,
+        });
     }
     result
 }
@@ -144,15 +175,26 @@ pub fn remove_file_if_exists(path: &Path) -> AppResult<bool> {
 }
 
 pub fn remove_dir_all(path: &Path) -> AppResult<()> {
-    fs::remove_dir_all(path).map_err(|error| {
-        AppError::from(crate::app_error::PersistenceError::io(
-            error,
-            format!("remove directory {}", display_path(path)),
-        ))
-    })?;
+    match fs::remove_dir_all(path) {
+        Ok(()) => {}
+        // Nothing of it is on this disk, but cold files under it are in the checkpoint: the
+        // directory exists for the durable plane, and removing it deletes them (storage design
+        // section 2.2 row 5; the hook below records the delete).
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && crate::durable_plane::cold::any_absent_under(path) => {}
+        Err(error) => {
+            return Err(AppError::from(crate::app_error::PersistenceError::io(
+                error,
+                format!("remove directory {}", display_path(path)),
+            )))
+        }
+    }
     if let Some(parent) = path.parent() {
         sync_parent_dir(parent).map_err(AppError::from)?;
     }
+    // Storage design section 5 row 7 (effect, then log).
+    crate::durable_plane::hooks::journal(JournalRecord::TreeRemove { path });
     Ok(())
 }
 
@@ -162,6 +204,17 @@ fn remove_file_inner(path: &Path, allow_missing: bool) -> AppResult<bool> {
             if let Some(parent) = path.parent() {
                 sync_parent_dir(parent).map_err(AppError::from)?;
             }
+            // Storage design section 5 row 7 (effect, then log).
+            crate::durable_plane::hooks::journal(JournalRecord::FileRemove { path });
+            Ok(true)
+        }
+        // An absent cold file (left remote by the object plane's hydrate) is removed by recording
+        // its delete, so the next checkpoint drops it (storage design section 2.2 row 5).
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && crate::durable_plane::cold::is_absent(path) =>
+        {
+            crate::durable_plane::hooks::journal(JournalRecord::FileRemove { path });
             Ok(true)
         }
         Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -181,6 +234,12 @@ pub(crate) fn write_secret_bytes(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let result = write_bytes_atomic(path, &temp_path, bytes, Some(0o600)).map_err(AppError::from);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
+    } else {
+        // A secret under the profile is graph state like any other file
+        // (storage design section 5 rows 7 and 8): journaled after the rename.
+        // The journal sink is the graph's own authority, which holds the
+        // profile's other bytes already.
+        crate::durable_plane::hooks::journal(JournalRecord::FilePut { path, bytes });
     }
     result
 }
@@ -271,6 +330,24 @@ fn append_line(path: &Path, line: &str, sync: AppendSync) -> AppResult<()> {
                 format!("append {}", display_path(path)),
             ))
         })?;
+    // Storage design section 5 row 7 (effect, then log). The offset the bytes
+    // landed at is this descriptor's position after its own `O_APPEND` write,
+    // whatever other appenders did; it is read only when a journal will hold
+    // it, so a process without a journaled plane makes no extra call.
+    let offset = if crate::durable_plane::hooks::active() {
+        use std::io::Seek;
+        file.stream_position()
+            .or_else(|_| file.metadata().map(|metadata| metadata.len()))
+            .map(|end| end.saturating_sub(record.len() as u64))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    crate::durable_plane::hooks::journal(JournalRecord::FileAppend {
+        path,
+        offset,
+        bytes: &record,
+    });
     Ok(())
 }
 

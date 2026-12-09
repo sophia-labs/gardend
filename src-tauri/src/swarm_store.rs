@@ -198,14 +198,23 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     fs::create_dir_all(path.parent().ok_or("swarm metadata has no parent")?)
         .map_err(|e| e.to_string())?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let file = fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
         .map_err(|e| e.to_string())?;
-    serde_json::to_writer(file, value).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
+    drop(file);
     // New, rebuildable analysis metadata only; no authority/durability machinery is changed.
-    fs::rename(&temporary, path).map_err(|e| e.to_string())
+    fs::rename(&temporary, path).map_err(|e| e.to_string())?;
+    // Saved queries are authored: on a journaled plane the file travels as a put (the source
+    // pointer names files on this machine, and is rebuilt by the next swarm load).
+    crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+        path,
+        bytes: &bytes,
+    });
+    Ok(())
 }
 
 pub(crate) fn normalize(vector: &mut [f32]) -> Result<()> {

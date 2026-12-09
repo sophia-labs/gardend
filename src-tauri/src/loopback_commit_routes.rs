@@ -233,6 +233,9 @@ fn from_converge(error: ConvergeError) -> CommitError {
         ConvergeError::Refused(message) | ConvergeError::Decode(message) => {
             CommitError::bad(message)
         }
+        ConvergeError::Unavailable(message) => {
+            CommitError::new(StatusCode::SERVICE_UNAVAILABLE, message)
+        }
         other => CommitError::internal(other.to_string()),
     }
 }
@@ -1064,7 +1067,7 @@ async fn commit_inner(
     let started = Instant::now();
     let plan = plan_commit(parsed, &Limits::default())?;
     shacl_gate(
-        graph_dir,
+        graph_dir.clone(),
         graph_id.to_string(),
         vocab.to_string(),
         plan.desired.clone(),
@@ -1136,6 +1139,14 @@ async fn commit_inner(
     room.persist()
         .await
         .map_err(|e| CommitError::internal(format!("ledger barrier: {e}")))?;
+    // On a journaled plane the ack also waits until the frames' journal records have committed
+    // off this machine (storage design section 5 row 10); an error, never a success, when that
+    // cannot be reached within the reply bound. Nothing to wait for without one.
+    let journaled = match crate::durable_plane::hooks::reply_wait(&graph_dir).await {
+        None => false,
+        Some(Ok(())) => true,
+        Some(Err(reason)) => return Err(CommitError::new(StatusCode::SERVICE_UNAVAILABLE, reason)),
+    };
     let barriered = Instant::now();
 
     let local = room.local_tip().await.0 .0;
@@ -1166,6 +1177,9 @@ async fn commit_inner(
         "committed": plan.committed,
         "folded": folded,
     });
+    if journaled {
+        response["durability"] = Value::String("journaled".to_string());
+    }
     // Where the request spent its time, in milliseconds: validation (parse, plan, SHACL gate),
     // the gate and the appends, the barrier, and (with `?wait=folded`) the wait for the fold.
     let ms = |from: Instant, to: Instant| {

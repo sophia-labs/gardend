@@ -83,6 +83,19 @@ pub(crate) async fn handle_mcp_tool_call(
     let result = (entry.handler)(&ctx, &arguments)
         .instrument(span.clone())
         .await;
+    // On a journaled cell a tool that may write answers only once every journal record issued
+    // so far, its own among them, has committed off the machine; past the reply bound the answer
+    // is an error, never a success (`docs/rdf-journal.md`, "Replies"). Without a journaled plane:
+    // one atomic load. Tools whose service already waited find nothing left to wait for.
+    let result = match result {
+        Ok(value) if crate::loopback_scopes::mcp_tool_may_write(name) => {
+            match journal_reply_wait(&state.app).await {
+                Ok(()) => Ok(value),
+                Err(reason) => Err(crate::app_error::AppError::storage(reason)),
+            }
+        }
+        other => other,
+    };
     if result.is_err() {
         span.record("otel.status_code", "ERROR");
     }
@@ -100,6 +113,19 @@ pub(crate) async fn handle_mcp_tool_call(
             mcp_success(id, response)
         }
         Err(error) => tool_failure_response(id, error),
+    }
+}
+
+/// What a write tool's reply waits for on a journaled plane (`hooks::reply_wait`): `Err` past the
+/// bound or once the journal has stopped.
+async fn journal_reply_wait(app: &crate::app_runtime::AppHandle) -> Result<(), String> {
+    if !crate::durable_plane::hooks::active() {
+        return Ok(());
+    }
+    let profile = crate::paths::profile_dir(app)?;
+    match crate::durable_plane::hooks::reply_wait(&profile).await {
+        Some(Err(reason)) => Err(reason),
+        _ => Ok(()),
     }
 }
 

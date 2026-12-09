@@ -47,11 +47,15 @@ pub(super) fn newest_snapshot_payload(
     // `snapshots` is the durable append order. Do not use millisecond
     // timestamps to choose the predecessor: multiple commits may share one
     // clock value.
+    //
+    // A payload that is missing or unreadable is skipped; one whose cold fetch
+    // failed is an error, or the diff statistics would silently count the
+    // whole document as added (storage design section 2.2 row 3).
     for snapshot in store.snapshots.iter().rev() {
-        if let Ok(payload) =
-            read_document_snapshot_payload(graph_dir, &store.document_id, &snapshot.snapshot_id)
-        {
-            return Ok(Some(payload));
+        match read_document_snapshot_payload(graph_dir, &store.document_id, &snapshot.snapshot_id) {
+            Ok(payload) => return Ok(Some(payload)),
+            Err(error) if crate::durable_plane::cold::fetch_failed(&error) => return Err(error),
+            Err(_) => {}
         }
     }
     Ok(None)

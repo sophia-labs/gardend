@@ -327,6 +327,7 @@ fn capture_restore_point_inner(
                         &previous.restore_point_id,
                         &restore_point_id,
                         &document_id,
+                        ydoc,
                     ) {
                         Ok(_) => {
                             document_span.record("sophia.restore_point.reused", true);
@@ -534,6 +535,10 @@ fn document_content_fingerprint(record_path: &Path, ydoc: &[u8]) -> AppResult<St
 /// same fingerprint, its bytes file on disk and byte-identical to the live Y.Doc state (so an in-place
 /// corruption of the old file is never propagated), and the snapshot it names still on disk (a manual
 /// snapshot the user deleted is not reused).
+///
+/// "On disk" includes a cold file the object hydrate left remote (the cold seam, storage design section
+/// 2.2 row 6): its presence and its bytes are answered from the checkpoint (size and BLAKE3), with no
+/// fetch, so the first capture after a wake dedupes as it would with every file resident.
 fn reusable_entry(
     graph_dir: &Path,
     previous: &RestorePointManifest,
@@ -546,13 +551,11 @@ fn reusable_entry(
     {
         return Ok(false);
     }
-    if !document_snapshot_payload_path(
+    if !crate::durable_plane::cold::exists(&document_snapshot_payload_path(
         graph_dir,
         &previous_ref.document_id,
         &previous_ref.snapshot_id,
-    )
-    .is_file()
-    {
+    )) {
         return Ok(false);
     }
     let old_bytes = restore_point_document_bytes_path(
@@ -560,6 +563,9 @@ fn reusable_entry(
         &previous.restore_point_id,
         &previous_ref.document_id,
     );
+    if let Some(same) = crate::durable_plane::cold::absent_matches(&old_bytes, ydoc) {
+        return Ok(same);
+    }
     match std::fs::metadata(&old_bytes) {
         Ok(meta) if meta.is_file() && meta.len() == ydoc.len() as u64 => {}
         _ => return Ok(false),

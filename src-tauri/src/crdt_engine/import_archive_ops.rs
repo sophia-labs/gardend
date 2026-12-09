@@ -2419,7 +2419,14 @@ fn cell_restore_marker_path(graph_dir: &Path) -> PathBuf {
         .join(CELL_RESTORE_MARKER_FILE)
 }
 
+/// Whether anything occupies `path`: an entry on this disk, or a cold file the
+/// object hydrate left remote under it (the cold seam answers presence from the
+/// checkpoint, storage design section 2.2 row 7), so an import is never
+/// accepted over history that is only remote.
 fn directory_has_visible_entries(path: &Path) -> Result<bool, String> {
+    if crate::durable_plane::cold::any_absent_under(path) {
+        return Ok(true);
+    }
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -2539,6 +2546,12 @@ fn create_or_read_restore_marker(
             let _ = fs::remove_file(&temporary_path);
             crate::storage_atomic::sync_parent_dir(marker_dir)
                 .map_err(|error| format!("{CELL_RESTORE_MARKER_STORAGE_ERROR} {error}"))?;
+            // The marker claims the graph for this restore: on a journaled plane it travels as a
+            // put of its bytes (the link has no record of its own).
+            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+                path: &marker_path,
+                bytes: &bytes,
+            });
             Ok(false)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

@@ -16,6 +16,7 @@ mod artifact_text_service;
 mod artifact_upload_service;
 #[cfg(feature = "headless")]
 mod capture_event;
+mod cell_boot;
 mod cell_durability;
 mod cell_durability_trace;
 mod cell_graph_boundary;
@@ -94,6 +95,8 @@ mod document_tombstone_store;
 mod document_trash_service;
 mod document_types;
 mod document_ydoc_projection;
+/// The `DurablePlane` seam: where a cell's state survives (cloud-4 storage design).
+mod durable_plane;
 /// The board layout engine (ELK on QuickJS), used by the whiteboard's `layout` move.
 mod elk;
 mod emporium;
@@ -148,6 +151,8 @@ mod ids;
 mod ingestion_approach_static;
 mod ingestion_approach_types;
 mod ingestion_approaches;
+/// The write journal behind the durable plane (cloud-4 storage design, section 5 row 4).
+mod journal;
 mod json_utils;
 mod jsonl_mutation_lock;
 mod kg_ultra_intuition_mo;
@@ -569,6 +574,55 @@ pub mod headless {
         }
     }
 
+    /// Give the selected durable plane the app's websocket rooms. A journaled plane
+    /// (`GARDEN_STORAGE=object`) flushes them at every checkpoint between the journal seal
+    /// and the capture (cloud-4 storage design section 4.2 step 2), and refuses to
+    /// checkpoint until they are registered. Call once, after `setup`. The other planes keep
+    /// no journal and ignore it.
+    pub fn register_rooms_with_plane(
+        plane: &crate::durable_plane::PlaneSelection,
+        handle: &crate::app_runtime::AppHandle,
+    ) {
+        plane.register_rooms(std::sync::Arc::new(crate::crdt_engine::rooms::HostedRooms(
+            handle.clone(),
+        )));
+    }
+
+    /// On an object boot that found nothing of its graph (no checkpoint, an empty journal),
+    /// create the graph the cell was started for (`GARDEN_CELL_GRAPH_ID`), so the cell comes
+    /// up with it present, as a graph's first wake should. Call once, after `setup` and
+    /// `register_rooms_with_plane`. Returns the graph created, if any; every other plane and
+    /// boot does nothing.
+    pub fn create_pristine_cell_graph(
+        plane: &crate::durable_plane::PlaneSelection,
+        handle: &crate::app_runtime::AppHandle,
+    ) -> Result<Option<String>, String> {
+        let Some(graph_id) = plane.pristine_cell_graph() else {
+            return Ok(None);
+        };
+        if graph_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let graph_dir = crate::profile_paths::graphs_dir(handle)?.join(&graph_id);
+        if graph_dir.join("graph.json").is_file() {
+            return Ok(None);
+        }
+        match crate::graph_service::create_graph_service(
+            handle,
+            crate::graph_service::CreateGraphInput {
+                graph_id: Some(graph_id.clone()),
+                title: graph_id.clone(),
+                description: None,
+                operation_id: None,
+            },
+        ) {
+            Ok(_) => Ok(Some(graph_id)),
+            // A client reached the API first and created it: the graph is present.
+            Err(_) if graph_dir.join("graph.json").is_file() => Ok(None),
+            Err(error) => Err(format!("create the cell's graph {graph_id}: {error}")),
+        }
+    }
+
     /// Pay every owed full flush now (barrier-only persists reach the media), synchronously. Gardend's final
     /// durable flush calls this at exit; `flush_dirty_rooms` already does.
     pub fn flush_ordered_writes() -> Result<(), String> {
@@ -656,6 +710,8 @@ pub mod headless {
 
     /// Durable-plane hydrate/flush machinery for the EFS cell pattern.
     /// Active only when `GARDEN_DURABLE_DIR` is set; see `cell_durability`.
+    /// The plane itself is selected through `select_plane_from_env` (see
+    /// `durable_plane`).
     pub mod durability {
         pub use crate::cell_durability::{
             boot_repair, current_write_epoch, flush, flush_forced, flush_forced_detailed,
@@ -665,6 +721,10 @@ pub mod headless {
             HydrateOutcome, SchedulerAction,
         };
         pub use crate::cell_durability_trace::FlushTrigger;
+        pub use crate::durable_plane::{
+            select_plane, select_plane_from_env, JournalStop, PlaneKind, PlaneSelection,
+            PlaneSelectionError, STORAGE_ENV,
+        };
     }
 
     /// Closed, content-free Observatory testimony emitted by a headless cell.
@@ -686,11 +746,34 @@ pub mod headless {
         };
     }
 
+    /// A cell that comes and goes on the object plane (cloud-4): its boot phases and readiness,
+    /// periodic checkpoints, the stop sequence and its exit codes (`docs/durable-plane.md`,
+    /// "The cell's life on the object plane").
+    pub mod cell {
+        pub use crate::cell_boot::{
+            arm, armed, enter, is_ready, mark_ready, mark_stopping, phase, serve_boot_status,
+            timings, BootTimings, CellPhase,
+        };
+        pub use crate::durable_plane::cell::{
+            exit, reproject_replayed_documents, run_checkpointer, stop_cell, CheckpointPolicy,
+            CheckpointReason, FinalCheckpoint, StopBudget, StopReport, BOOT_PROJECTION_WAIT_ENV,
+            CHECKPOINT_JOURNAL_BYTES_ENV, CHECKPOINT_MAX_AGE_ENV, CHECKPOINT_RETRY_ENV,
+            STOP_CHECKPOINT_ENV, STOP_DRAIN_ENV, STOP_SEAL_ENV,
+        };
+    }
+
+    /// `gardend import-object`: an existing profile (a Sirin snapshot restored from restic) as an
+    /// object-plane checkpoint, verified by hydrating it as a cell's boot would (cloud-4 move;
+    /// `docs/object-plane.md`, "Importing a profile"). cloud4: IMPORT
+    pub mod import_object {
+        pub use crate::durable_plane::object::import::run;
+    }
+
     /// Cell-local activity/quiescence authority used by the headless process.
     pub mod lifecycle {
         pub use crate::cell_lifecycle::{
             AdmissionClosed, BackgroundLease, CellActivitySnapshot, CellLifecycle, CellPhase,
-            RequestLease, WebSocketLease,
+            RequestLease, SocketActivity, WebSocketLease,
         };
 
         pub fn tracker(handle: &crate::app_runtime::AppHandle) -> std::sync::Arc<CellLifecycle> {

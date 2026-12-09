@@ -2,9 +2,7 @@ use crate::app_runtime::AppHandle;
 use crate::{
     crdt_projection_flush::flush_document_projection_phase,
     crdt_queue::{enqueue_crdt_operation_outcome, EnqueueCrdtOperationInput},
-    document_mcp_write_payloads::{
-        mcp_write_document_payload, mcp_write_document_response, write_durability_verdict,
-    },
+    document_mcp_write_payloads::{mcp_write_document_payload, mcp_write_document_response},
     document_projection_service::{
         document_blocks_for_read, hosted_document_response, hosted_document_write_payload,
     },
@@ -146,12 +144,17 @@ pub(super) async fn mcp_local_write_document(
     let requested_durability_check =
         mcp_arg_bool(arguments, &["awaitDurable", "await_durable"], true);
     let write_epoch = crate::cell_durability::current_write_epoch();
-    let durability = write_durability_verdict(
+    // Cloud-4 storage design section 5 row 10: on a journaled plane the reply
+    // waits until every journal record issued so far (the write's and its
+    // projection flush's among them) has committed off the machine, and says
+    // `journaled`; an error, never a success, when that cannot be reached in
+    // the reply bound. Without one, the same verdict as before.
+    let durability = crate::durable_plane::hooks::reply_durability_awaited(
         requested_durability_check,
-        crate::cell_durability::durable_plane_semantics(),
-        crate::cell_durability::durability_watermarks(),
         write_epoch,
-    );
+        &crate::paths::profile_dir(&app)?,
+    )
+    .await?;
 
     let document = serde_json::to_value(hosted_document_response(&app, &graph_id, &document_id)?)
         .map_err(|error| format!("serialize document envelope: {error}"))?;

@@ -182,7 +182,15 @@ pub(crate) fn adopt_document_incarnation(
         to.as_bytes(),
         None,
     )
-    .map_err(|error| format!("adopt document incarnation {}: {error}", path.display()))
+    .map_err(|error| format!("adopt document incarnation {}: {error}", path.display()))?;
+    // Written outside the file helpers (temp file and rename): journaled here, as the create's
+    // publish is below (storage design section 5 row 8). Without it a replay brings back the
+    // identity the repair replaced, and the create it repaired is fenced out again.
+    crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+        path: &path,
+        bytes: to.as_bytes(),
+    });
+    Ok(())
 }
 
 /// Publish or verify a caller-minted document-lifetime identity.
@@ -263,6 +271,14 @@ pub(crate) fn ensure_document_incarnation_id_with_requested(
                         path.display()
                     ))
                 })?;
+                // Written outside the file helpers (create-new): journaled here
+                // (storage design section 5 row 8).
+                crate::durable_plane::hooks::journal(
+                    crate::durable_plane::JournalRecord::FilePut {
+                        path: &path,
+                        bytes: incarnation.as_bytes(),
+                    },
+                );
                 return Ok(incarnation);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,

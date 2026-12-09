@@ -24,7 +24,7 @@ use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -72,6 +72,13 @@ pub struct Room {
     persist_scope: OnceLock<PersistScope>,
     /// When the oldest unpersisted change happened (telemetry only).
     dirty_since: StdMutex<Option<Instant>>,
+    /// On a journaled plane: `(state epoch, journal sequence)` of every edit
+    /// that was journaled while it was in memory only (a deferred websocket
+    /// frame) and whose epoch no sidecar write has covered yet. A successful
+    /// persist drops what it covered; an eviction reports the first of the rest
+    /// to the journal as lost (`hooks::effect_lost`), so no checkpoint claims a
+    /// record whose effect is in no file. Always empty without a journaled plane.
+    journaled_unpersisted: StdMutex<std::collections::VecDeque<(u64, u64)>>,
     /// Monotonic version of the live Y.Doc state that still needs to reach the
     /// cold document/workspace projections. The Y.Doc remains authoritative;
     /// these epochs only prevent redundant materialization work.
@@ -869,6 +876,7 @@ impl RoomRegistry {
             persist_gate: Mutex::new(()),
             persist_scope: OnceLock::new(),
             dirty_since: StdMutex::new(None),
+            journaled_unpersisted: StdMutex::new(std::collections::VecDeque::new()),
             // Conservatively materialize a hydrated room once. Its hot-tier
             // authority may be newer than (or have outlived) the cold files.
             projection_epoch: AtomicU64::new(u64::from(hydrated)),
@@ -1252,6 +1260,18 @@ impl RoomRegistry {
                     )),
                 },
             )?;
+        // The writer id this ledger appends as. `read_or_mint_origin` writes it
+        // outside the file helpers; on a journaled plane it is journaled here, so
+        // a replayed ledger keeps its writer (a new id would turn this cell's
+        // own frames into a stranger's).
+        if crate::durable_plane::hooks::active() {
+            let origin_file = ledger_dir.join(garden_ledger::ORIGIN_FILE);
+            let bytes = format!("{}\n", local.0);
+            crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::FilePut {
+                path: &origin_file,
+                bytes: bytes.as_bytes(),
+            });
+        }
         let room = LedgerRoom::open(&graph_dir, &vocab, local).map_err(|error| match error {
             ConvergeError::Locked(path) => LedgerOpenError::Locked(path),
             other => {
@@ -1435,14 +1455,7 @@ impl RoomRegistry {
     /// Returns the number of rooms written. A failure is logged and does not
     /// stop the remaining rooms.
     pub(crate) async fn flush_dirty_rooms(&self) -> usize {
-        let dirty: Vec<RoomEntry> = match self.rooms.lock() {
-            Ok(rooms) => rooms
-                .values()
-                .filter(|entry| !entry.is_evicted() && entry.needs_flush())
-                .cloned()
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let dirty = self.rooms_needing_flush();
         let mut written = 0;
         for entry in dirty {
             match entry {
@@ -1483,6 +1496,20 @@ impl RoomRegistry {
             Err(error) => log::error!("shutdown full flush join: {error}"),
         }
         written
+    }
+
+    /// The rooms that hold state their files lack: Y.Doc rooms whose sidecar
+    /// lags, and every ledger room (its barrier is a no-op when nothing was
+    /// written).
+    fn rooms_needing_flush(&self) -> Vec<RoomEntry> {
+        match self.rooms.lock() {
+            Ok(rooms) => rooms
+                .values()
+                .filter(|entry| !entry.is_evicted() && entry.needs_flush())
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Remove every hosted room for a graph and synchronously cancel its
@@ -1597,6 +1624,22 @@ impl Room {
     fn evict(&self) {
         if self.evicted.swap(true, Ordering::SeqCst) {
             return;
+        }
+        // Journaled edits still in memory only go with this incarnation: no
+        // checkpoint may claim them (the flush-failure hole), so the journal
+        // keeps them and the next boot replays them.
+        let lost = self
+            .journaled_unpersisted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(_, seq)| *seq)
+            .min();
+        if let Some(seq) = lost {
+            crate::durable_plane::hooks::effect_lost(
+                &self.state_path,
+                crate::durable_plane::JournalSeq(seq),
+            );
         }
         if let Some(target) = self.projection_flush.get() {
             target.generation.fetch_add(1, Ordering::SeqCst);
@@ -1738,8 +1781,26 @@ impl Room {
         // An empty transaction still encodes a few framing bytes; only
         // broadcast when content actually changed.
         if update.len() > 3 {
+            // Cloud-4 storage design section 5 row 5: the delta is journaled
+            // after its local effect (the sidecar above), under the authority
+            // lock, before collaborators see it.
+            let ticket =
+                crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ydoc {
+                    room: &self.state_path,
+                    update: &update,
+                });
             let message = Message::Sync(SyncMessage::Update(update)).encode_v1();
-            self.publish(None, FrameKind::State, message);
+            match ticket {
+                // No journaled plane: broadcast at once, under the lock, as always.
+                None => self.publish(None, FrameKind::State, message),
+                // A journaled plane: collaborators see the delta once it is off the
+                // machine, after the authority lock is released (the operation's
+                // reply waits for the same commit).
+                Some(ticket) => {
+                    drop(_authority_guard);
+                    self.publish_when_durable(ticket, None, message);
+                }
+            }
         }
         Ok(result)
     }
@@ -1895,6 +1956,11 @@ impl Room {
         origin: Option<ConnectionId>,
         defer: bool,
     ) -> Result<bool, String> {
+        // A journaled plane that cannot store changes now refuses the frame
+        // before it has any effect; the socket closes and the client re-sends
+        // it on reconnect (storage design section 3.3 (a), "frames buffer up to
+        // the 1 s lag bound, then the sockets close").
+        crate::durable_plane::hooks::admit_write(&self.state_path)?;
         let waiting = crate::telemetry::timer();
         let _authority_guard = self.authority_lock.lock().await;
         if self.is_evicted() {
@@ -1916,16 +1982,17 @@ impl Room {
                 Ok(()) => {
                     let applied = txn.encode_update_v1();
                     let changed = applied.len() > 3;
+                    let mut epoch = 0;
                     if changed {
                         self.projection_epoch.fetch_add(1, Ordering::SeqCst);
-                        self.state_epoch.fetch_add(1, Ordering::SeqCst);
+                        epoch = self.state_epoch.fetch_add(1, Ordering::SeqCst) + 1;
                     }
-                    Ok(changed)
+                    Ok((changed, epoch))
                 }
                 Err(error) => Err(format!("apply client ydoc update: {error}")),
             }
         };
-        let changed = match applied {
+        let (changed, epoch) = match applied {
             Ok(changed) => changed,
             Err(error) => {
                 // yrs may have integrated a prefix before reporting an update
@@ -1942,10 +2009,104 @@ impl Room {
             } else {
                 self.persist().await?;
             }
+            // Cloud-4 storage design section 5 row 5: the client's update is
+            // journaled after its local effect (the sidecar, or, for a deferred
+            // websocket frame, the in-memory doc whose group commit follows),
+            // under the authority lock, before it is rebroadcast.
+            let ticket =
+                crate::durable_plane::hooks::journal(crate::durable_plane::JournalRecord::Ydoc {
+                    room: &self.state_path,
+                    update,
+                });
             let rebroadcast = Message::Sync(SyncMessage::Update(update.to_vec())).encode_v1();
-            self.publish(origin, FrameKind::State, rebroadcast);
+            match ticket {
+                // No journaled plane: broadcast at once, under the lock, as always.
+                None => self.publish(origin, FrameKind::State, rebroadcast),
+                Some(ticket) => {
+                    if defer {
+                        // In memory only until the group commit: remember it, so an
+                        // eviction before the sidecar holds it is reported, not lost.
+                        self.note_journaled_in_memory(epoch, ticket.seq());
+                    }
+                    // Release the authority lock, then let the other clients see the
+                    // frame once its record is off the machine (design section 5 row 5).
+                    drop(_authority_guard);
+                    self.publish_when_durable(ticket, origin, rebroadcast);
+                }
+            }
         }
         Ok(changed)
+    }
+
+    /// On a journaled plane: deliver `message` to the room's sockets (all but
+    /// `origin`) once `ticket`'s record has committed off the machine. Never
+    /// called with the authority lock held. A record that cannot commit is
+    /// never broadcast: the journal has stopped or lags, and the sockets close
+    /// (`serve_convergent` watches the journal), so clients re-sync.
+    fn publish_when_durable(
+        &self,
+        ticket: crate::durable_plane::hooks::JournalTicket,
+        origin: Option<ConnectionId>,
+        message: Vec<u8>,
+    ) {
+        let Some(room) = self.me.upgrade() else {
+            return;
+        };
+        let durable = ticket.durable();
+        crate::app_runtime::async_runtime::spawn(
+            async move {
+                match durable.await {
+                    crate::durable_plane::DurableAck::Committed
+                    | crate::durable_plane::DurableAck::NoJournal => {
+                        room.publish(origin, FrameKind::State, message);
+                    }
+                    crate::durable_plane::DurableAck::Failed(reason) => {
+                        log::warn!(
+                            "room {}: an edit's journal record will not commit ({reason}); it is \
+                             not broadcast",
+                            room.state_path.display()
+                        );
+                    }
+                }
+            }
+            .with_current_subscriber(),
+        );
+    }
+
+    /// Remember a journaled edit that is in memory only (see
+    /// `journaled_unpersisted`). Under the list's lock, so a persist that
+    /// already covers `epoch` is seen and nothing lingers.
+    fn note_journaled_in_memory(&self, epoch: u64, seq: Option<crate::durable_plane::JournalSeq>) {
+        let Some(seq) = seq else {
+            return;
+        };
+        let mut pending = self
+            .journaled_unpersisted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.persisted_state_epoch.load(Ordering::SeqCst) >= epoch {
+            return;
+        }
+        pending.push_back((epoch, seq.0));
+    }
+
+    /// A sidecar write covered every change through `epoch`: record it, and drop
+    /// the in-memory journaled edits it holds now. Under the list's lock on a
+    /// journaled plane (see `note_journaled_in_memory`); a plain `fetch_max`
+    /// otherwise.
+    fn mark_state_persisted(&self, epoch: u64) {
+        if !crate::durable_plane::hooks::active() {
+            self.persisted_state_epoch
+                .fetch_max(epoch, Ordering::SeqCst);
+            return;
+        }
+        let mut pending = self
+            .journaled_unpersisted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.persisted_state_epoch
+            .fetch_max(epoch, Ordering::SeqCst);
+        pending.retain(|(at, _)| *at > epoch);
     }
 
     /// Materialize projections from the current doc state.
@@ -2151,8 +2312,7 @@ impl Room {
             self.evict();
             return Err(error);
         }
-        self.persisted_state_epoch
-            .fetch_max(epoch, Ordering::SeqCst);
+        self.mark_state_persisted(epoch);
         Ok(true)
     }
 
@@ -2232,8 +2392,7 @@ impl Room {
                         self.evict();
                         return Err(error);
                     }
-                    self.persisted_state_epoch
-                        .fetch_max(epoch, Ordering::SeqCst);
+                    self.mark_state_persisted(epoch);
                     return Ok(());
                 }
             }
@@ -2416,6 +2575,8 @@ impl Convergent for Room {
         let map_error = |error: String| {
             if error.starts_with("decode client ydoc update") {
                 ConvergeError::Decode(error)
+            } else if error.starts_with(crate::durable_plane::hooks::UNAVAILABLE) {
+                ConvergeError::Unavailable(error)
             } else {
                 ConvergeError::Refused(error)
             }
@@ -2454,6 +2615,16 @@ impl Convergent for Room {
 
     fn is_evicted(&self) -> bool {
         Room::is_evicted(self)
+    }
+
+    fn journal_root(&self) -> Option<PathBuf> {
+        Some(self.state_path.clone())
+    }
+
+    /// `diff` reads the doc under its own mutex, while a write mutates the doc and then journals
+    /// it under the authority lock: taking that lock once waits out a write in between.
+    async fn journal_settled(&self) {
+        let _authority_guard = self.authority_lock.lock().await;
     }
 
     fn awareness(&self) -> &AwarenessTable {
@@ -3415,6 +3586,64 @@ pub(crate) const LEDGER_VERSION_CLOSE: u16 = 4410;
 /// The close code for an update that does not decode; the reason is the decode message.
 pub(crate) const LEDGER_DECODE_CLOSE: u16 = 4400;
 
+/// The close code for a socket that has carried no document edit for the cell's idle period
+/// (awareness and protocol traffic do not count). The reason reads `idle`. A client should not
+/// reconnect on it until the user is active again.
+pub(crate) const SOCKET_IDLE_CLOSE: u16 = 4408;
+
+/// The close code when the graph cannot store changes right now (its journal lags past its bound,
+/// or has stopped): nothing the socket sent after the last stored change is kept, and the client
+/// re-sends it on reconnect (y-sync does that from its own state).
+pub(crate) const JOURNAL_UNAVAILABLE_CLOSE: u16 = 4503;
+
+/// The reason a socket of a stopping cell is closed with (code [`JOURNAL_UNAVAILABLE_CLOSE`]).
+pub(crate) const CELL_STOPPING_REASON: &str = "the cell is stopping; reconnect to resend";
+
+/// How long a sync reply waits for the room's state to be stored before it gives up and the
+/// socket is closed with [`JOURNAL_UNAVAILABLE_CLOSE`] (inside the delivery's own bound).
+const SYNC_STORED_WAIT: Duration = Duration::from_secs(4);
+
+/// The initial (or any) sync reply on a journaled plane: before a room's state reaches a socket,
+/// every record issued so far, the changes in that state among them, is committed off the
+/// machine. Otherwise a socket that connects while another's frame is applied but not yet
+/// stored could receive that frame and outlive a crash that loses it (the broadcast to sockets
+/// already connected waits for the same commit). An error (starting with
+/// `hooks::UNAVAILABLE`) when that does not happen within [`SYNC_STORED_WAIT`].
+async fn state_stored_before_sync<C: Convergent + ?Sized>(
+    room: &C,
+    root: Option<&Path>,
+) -> Result<(), String> {
+    let Some(root) = root else {
+        return Ok(());
+    };
+    room.journal_settled().await;
+    crate::durable_plane::hooks::state_stored(root, SYNC_STORED_WAIT).await
+}
+
+/// Resolves when the journal behind `status` lags past its bound or has stopped (with the reason);
+/// never when there is no journal.
+async fn journal_trouble(
+    status: &mut Option<tokio::sync::watch::Receiver<crate::journal::JournalStatus>>,
+) -> String {
+    let Some(receiver) = status.as_mut() else {
+        return std::future::pending().await;
+    };
+    loop {
+        {
+            let current = receiver.borrow_and_update();
+            if let Some(failure) = &current.failure {
+                return format!("storage stopped: {failure}");
+            }
+            if current.lagging {
+                return "storage is catching up; reconnect to resend".to_string();
+            }
+        }
+        if receiver.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
 /// A close frame with `code` and a `reason` cut to the 110 characters a close frame may carry.
 fn close_with(code: u16, reason: &str) -> WsMessage {
     WsMessage::Close(Some(axum::extract::ws::CloseFrame {
@@ -3635,6 +3864,7 @@ pub(crate) async fn serve_convergent<C: Convergent>(
     app: AppHandle,
     graph_id: String,
     access: RoomAccess,
+    activity: crate::cell_lifecycle::SocketActivity,
 ) {
     let connection_id = NEXT_CONVERGENT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let kind = room.kind();
@@ -3652,6 +3882,15 @@ pub(crate) async fn serve_convergent<C: Convergent>(
     const VISITOR_NOOP_FRAMES: u32 = 16;
     let (mut sink, mut stream) = socket.split();
     let mut rx = room.frames().subscribe();
+    // On a journaled plane the loop closes the socket the moment the journal lags past its bound
+    // or stops (storage design section 3.3 (a)); `None`, and a branch that never fires, otherwise.
+    let mut journal_status = room
+        .journal_root()
+        .and_then(|root| crate::durable_plane::hooks::journal_status_watch(&root));
+    // A cell that comes and goes (a journaled plane) closes its sockets when it stops, and
+    // sends a room's state only once that state is stored (see `state_stored_before_sync`).
+    let journaled = journal_status.is_some();
+    let journal_root = room.journal_root();
 
     // Server-initiated SyncStep1 is graph content: deletion must either wait
     // until the socket accepted it or win the lease and evict the room first.
@@ -3682,6 +3921,46 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                     None => std::future::pending::<()>().await,
                 }
             } => break,
+            // The journal lags past its bound or has stopped: what the socket sends now could
+            // not be stored, so the client is told to reconnect and re-send (4503).
+            reason = journal_trouble(&mut journal_status) => {
+                log::warn!("closing websocket room for {graph_id}: {reason}");
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason)),
+                )
+                .await;
+                break;
+            }
+            // The cell is stopping (a journaled plane only): the client reconnects, through the
+            // graph's authority, to the next cell, and re-sends what it holds (4503).
+            _ = async {
+                if journaled {
+                    activity.cell_stopping().await
+                } else {
+                    std::future::pending::<()>().await
+                }
+            } => {
+                log::info!("closing websocket room for {graph_id}: the cell is stopping");
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, CELL_STOPPING_REASON)),
+                )
+                .await;
+                break;
+            }
+            // A socket with no document edit for the idle period is closed, so an
+            // open tab cannot hold the cell awake (4408: do not reconnect until the
+            // person is active again). Pends forever with no idle TTL.
+            _ = activity.quiet_past_idle_period() => {
+                log::info!("closing quiet websocket for {graph_id}: no document edit within the idle period");
+                let _ = tokio::time::timeout(
+                    WS_STATE_SEND_TIMEOUT,
+                    sink.send(close_with(SOCKET_IDLE_CLOSE, "idle")),
+                )
+                .await;
+                break;
+            }
             frame = stream.next() => {
                 let Some(Ok(frame)) = frame else {
                     break;
@@ -3725,6 +4004,9 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                                     }
                                     Err(error) => return Err(error.to_string()),
                                 };
+                                if journaled {
+                                    state_stored_before_sync(&*room, journal_root.as_deref()).await?;
+                                }
                                 for part in parts {
                                     sink.send(WsMessage::binary(sync_message(SYNC_STEP2, &part)))
                                         .await
@@ -3736,6 +4018,13 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                         .await;
                         if let Err(error) = result {
                             log::warn!("closing websocket sync reply for {graph_id}: {error}");
+                            if error.starts_with(crate::durable_plane::hooks::UNAVAILABLE) {
+                                let _ = tokio::time::timeout(
+                                    WS_STATE_SEND_TIMEOUT,
+                                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &error)),
+                                )
+                                .await;
+                            }
                             break;
                         }
                     }
@@ -3764,6 +4053,19 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                                 break;
                             }
                         };
+                        if journaled {
+                            if let Err(error) =
+                                state_stored_before_sync(&*room, journal_root.as_deref()).await
+                            {
+                                log::warn!("closing websocket sync reply for {graph_id}: {error}");
+                                let _ = tokio::time::timeout(
+                                    WS_STATE_SEND_TIMEOUT,
+                                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &error)),
+                                )
+                                .await;
+                                break;
+                            }
+                        }
                         let mut failed = false;
                         let parts = if parts.is_empty() {
                             room.empty_diff().into_iter().collect()
@@ -3878,8 +4180,14 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                         } else {
                             None
                         };
+                        let carries_edit = !payload_is_empty(kind, &update);
                         match room.apply(&update, connection_id).await {
                             Ok(applied) => {
+                                // A peer's document edit is external activity;
+                                // an empty sync reply is not.
+                                if carries_edit {
+                                    activity.edit_received();
+                                }
                                 // A ledger room ships what it applied on its own timer (the ship
                                 // task `LedgerRoom::apply` arms), so a connection that goes quiet,
                                 // or a server-side append, still reaches every peer.
@@ -3911,6 +4219,15 @@ pub(crate) async fn serve_convergent<C: Convergent>(
                                 log::warn!("closing websocket room for {graph_id}: {error}");
                                 let _ = sink
                                     .send(close_with(LEDGER_VERSION_CLOSE, &error.to_string()))
+                                    .await;
+                                break;
+                            }
+                            // The frame was refused before it had any effect: the graph cannot
+                            // store changes now. Say so; the client re-sends on reconnect.
+                            Err(ConvergeError::Unavailable(reason)) => {
+                                log::warn!("closing websocket room for {graph_id}: {reason}");
+                                let _ = sink
+                                    .send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason))
                                     .await;
                                 break;
                             }
@@ -4061,6 +4378,105 @@ pub(crate) async fn serve_convergent<C: Convergent>(
             FrameKind::Awareness,
             Message::Awareness(removal).encode_v1(),
         );
+    }
+}
+
+/// A journaled checkpoint's room flush (cloud-4 storage design section 4.2
+/// step 2): every dirty room reaches its file after the journal seal and
+/// before the capture. Unlike the shutdown flush, a room that cannot be
+/// written fails the checkpoint: its journaled edits would otherwise be
+/// claimed by a checkpoint that does not hold them. Synchronous, for the
+/// checkpoint's blocking thread: each room's async flush runs on a fresh
+/// thread, never on a runtime worker. Ledger rooms get their barrier (the
+/// bytes are on the file); the capture reads files, not media, so no full
+/// flush is owed here.
+impl crate::durable_plane::DirtyRooms for RoomRegistry {
+    fn flush_dirty_rooms(&self) -> Result<usize, String> {
+        let mut written = 0;
+        let mut failures = Vec::new();
+        for entry in self.rooms_needing_flush() {
+            match entry {
+                RoomEntry::YDoc(room) => {
+                    let path = room.state_path.clone();
+                    match block_on_fresh_thread(async move {
+                        room.flush_state_under_lifecycle(false).await
+                    }) {
+                        Ok(true) => written += 1,
+                        Ok(false) => {}
+                        Err(error) => failures.push(format!("{}: {error}", path.display())),
+                    }
+                }
+                RoomEntry::Ledger(room) => {
+                    match block_on_fresh_thread(async move { room.persist().await }) {
+                        Ok(()) => written += 1,
+                        Err(error) => failures.push(format!("a ledger room: {error}")),
+                    }
+                }
+            }
+        }
+        if failures.is_empty() {
+            Ok(written)
+        } else {
+            Err(format!(
+                "{} of the dirty rooms could not be written ({}); {written} were",
+                failures.len(),
+                failures.join("; ")
+            ))
+        }
+    }
+}
+
+/// The rooms of a running app, for a journaled plane: the registry is looked
+/// up when a checkpoint runs, so this can be registered before the app has
+/// created one (then there is nothing to flush).
+#[cfg_attr(feature = "desktop", allow(dead_code))] // registered by the headless cell only
+pub(crate) struct HostedRooms(pub(crate) AppHandle);
+
+impl crate::durable_plane::DirtyRooms for HostedRooms {
+    fn flush_dirty_rooms(&self) -> Result<usize, String> {
+        match self.0.try_state::<RoomRegistry>() {
+            Some(registry) => crate::durable_plane::DirtyRooms::flush_dirty_rooms(&*registry),
+            None => Ok(0),
+        }
+    }
+}
+
+#[cfg(test)]
+impl RoomRegistry {
+    /// Every key the registry holds a room for.
+    pub(crate) fn room_keys_for_test(&self) -> Vec<String> {
+        self.rooms
+            .lock()
+            .map(|rooms| rooms.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+impl Room {
+    pub(crate) fn is_evicted_for_test(&self) -> bool {
+        self.is_evicted()
+    }
+
+    /// How many journaled edits the room holds in memory only.
+    pub(crate) fn journaled_in_memory_for_test(&self) -> usize {
+        self.journaled_unpersisted
+            .lock()
+            .map(|pending| pending.len())
+            .unwrap_or_default()
+    }
+
+    /// A websocket frame applied to the in-memory doc with its sidecar write
+    /// deferred, as `apply_client_frame` applies one on a bound room, but with
+    /// no group commit armed: the room stays dirty until something flushes it.
+    /// This holds the room inside the window between a deferred frame and its
+    /// group commit (250 ms, or forever if the commit fails), which is where a
+    /// checkpoint that skipped the room flush would lose the frame.
+    pub(crate) async fn apply_frame_in_memory_for_test(
+        &self,
+        update: &[u8],
+    ) -> Result<bool, String> {
+        self.apply_client_update_inner(update, Some(1), true).await
     }
 }
 

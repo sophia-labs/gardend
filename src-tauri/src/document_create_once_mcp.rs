@@ -1,7 +1,7 @@
 use crate::{
     app_runtime::AppHandle,
     crdt_queue::{enqueue_crdt_operation_outcome, EnqueueCrdtOperationInput},
-    document_mcp_write_payloads::{mcp_write_document_response, write_durability_verdict},
+    document_mcp_write_payloads::mcp_write_document_response,
 };
 use serde_json::{json, Value};
 
@@ -64,20 +64,29 @@ pub(crate) async fn create_document_once(
         // reports the current watermark; strict mode forces publication and
         // refuses to acknowledge an unresolved or fenced write.
         let epoch = crate::cell_durability::current_write_epoch();
-        if require_durable {
+        let profile = crate::paths::profile_dir(&app)?;
+        // A journaled plane pays the strict claim with the journal itself: the
+        // claim's records commit off the machine before the reply (and a
+        // checkpoint is run first when a bulk load precedes them). Only the
+        // snapshot plane forces a publication.
+        let journaled = crate::durable_plane::hooks::plane_for(&profile).is_some();
+        if require_durable && !journaled {
             tokio::task::spawn_blocking(crate::cell_durability::flush_registered_for_strict_write)
                 .await
                 .map_err(|error| format!("durable flush task failed: {error}"))??;
         }
-        let durability = write_durability_verdict(
+        // Cloud-4 storage design section 5 row 10: on a journaled plane the
+        // reply waits for the journal and reports `journaled` (an error past the
+        // reply bound); otherwise the same verdict as before.
+        let durability = crate::durable_plane::hooks::reply_durability_awaited(
             arguments
                 .get("awaitDurable")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            crate::cell_durability::durable_plane_semantics(),
-            crate::cell_durability::durability_watermarks(),
             epoch,
-        );
+            &profile,
+        )
+        .await?;
         if require_durable && !durability.checked() {
             return Err(format!(
                 "durable publication unresolved ({})",

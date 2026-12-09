@@ -90,6 +90,10 @@ pub(crate) fn write_document_bytes(
     crate::storage_file_ops::write_bytes(&path, bytes).map_err(AppError::storage)
 }
 
+/// A restore point's bytes of one document. On an object cell the hydrate may
+/// have left them remote: they are fetched first, through the cold seam
+/// (storage design section 2.2 row 6). Absent from the checkpoint too, they
+/// read as empty, as before.
 pub(crate) fn read_document_bytes(
     graph_dir: &Path,
     restore_point_id: &str,
@@ -100,6 +104,7 @@ pub(crate) fn read_document_bytes(
         restore_point_id,
         document_id,
     );
+    crate::durable_plane::cold::ensure_resident(&path).map_err(AppError::storage)?;
     if !path.is_file() {
         return Ok(Vec::new());
     }
@@ -129,14 +134,25 @@ pub(crate) fn write_document_bytes_deferred(
 /// `source_restore_point_id` (a copy where links are unavailable). Returns whether a link was made. The
 /// shared content is freed only when the last restore point naming it is deleted: the filesystem link count
 /// is the reference count, and `delete_restore_point` only ever unlinks its own names.
+///
+/// `same_bytes` are the bytes the source holds, already compared (`time_travel_service::reusable_entry`).
+/// When the source is a cold file the object hydrate left remote, the target is written from them
+/// instead of fetching the source to link it (storage design section 2.2 row 6: in the object plane
+/// a "link" is a manifest reference to the same blob, and the next checkpoint finds that blob by its
+/// hash and uploads nothing).
 pub(crate) fn link_document_bytes_deferred(
     graph_dir: &Path,
     source_restore_point_id: &str,
     restore_point_id: &str,
     document_id: &str,
+    same_bytes: &[u8],
 ) -> AppResult<bool> {
     let source = restore_point_document_bytes_path(graph_dir, source_restore_point_id, document_id);
     let target = restore_point_document_bytes_path(graph_dir, restore_point_id, document_id);
+    if crate::durable_plane::cold::absent_matches(&source, same_bytes) == Some(true) {
+        write_bytes_deferred_dir_sync(&target, same_bytes)?;
+        return Ok(false);
+    }
     link_or_copy_deferred_dir_sync(&source, &target)
 }
 
@@ -205,12 +221,17 @@ pub(crate) fn write_workspace_bundle(
     write_json(&snapshot_path, snapshot).map_err(AppError::storage)
 }
 
+/// A restore point's workspace bundle, fetched first through the cold seam when the
+/// object hydrate left it remote (storage design section 2.2 row 6).
 pub(crate) fn read_workspace_bundle(
     graph_dir: &Path,
     restore_point_id: &str,
 ) -> AppResult<(Vec<u8>, serde_json::Value)> {
     let bytes_path = restore_point_workspace_bytes_path(graph_dir, restore_point_id);
     let snapshot_path = restore_point_workspace_snapshot_path(graph_dir, restore_point_id);
+    for path in [&bytes_path, &snapshot_path] {
+        crate::durable_plane::cold::ensure_resident(path).map_err(AppError::storage)?;
+    }
     let bytes = if bytes_path.is_file() {
         read_bytes(&bytes_path).map_err(AppError::storage)?
     } else {
@@ -224,9 +245,11 @@ pub(crate) fn read_workspace_bundle(
     Ok((bytes, snapshot))
 }
 
+/// Delete a restore point's directory; `remove_dir_all` records the delete of every file in it the
+/// object hydrate left remote (storage design section 2.2 row 5).
 pub(crate) fn delete_restore_point(graph_dir: &Path, restore_point_id: &str) -> AppResult<()> {
     let dir = restore_point_dir(graph_dir, restore_point_id);
-    if dir.is_dir() {
+    if dir.is_dir() || crate::durable_plane::cold::any_absent_under(&dir) {
         remove_dir_all(&dir).map_err(AppError::storage)?;
     }
     Ok(())
