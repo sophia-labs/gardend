@@ -47,6 +47,14 @@ pub(crate) const ARTIFACT_KINDS: &[ArtifactKind] = &[
         render: "thumbnail",
         derive: &["extract-text"],
     },
+    // A book: read in the engine (garden-text) into a text layer of addressed blocks.
+    ArtifactKind {
+        slug: "epub",
+        class: "Epub",
+        perceive: "text",
+        render: "inline",
+        derive: &["text-layer"],
+    },
     ArtifactKind {
         slug: "audio",
         class: "Audio",
@@ -97,6 +105,11 @@ pub(crate) fn kind_from_mime(mime: &str, file_type: Option<&str>) -> &'static st
     }
     if m == "application/pdf" || matches!(file_type, Some(ft) if ft.eq_ignore_ascii_case("pdf")) {
         return "pdf";
+    }
+    if m == "application/epub+zip"
+        || matches!(file_type, Some(ft) if ft.eq_ignore_ascii_case("epub"))
+    {
+        return "epub";
     }
     if m.starts_with("audio/") {
         return "audio";
@@ -186,6 +199,12 @@ mod tests {
         assert_eq!(kind_from_mime("image/jpeg", Some("jpg")), "image");
         assert_eq!(kind_from_mime("application/pdf", None), "pdf");
         assert_eq!(kind_from_mime("", Some("pdf")), "pdf");
+        assert_eq!(kind_from_mime("application/epub+zip", None), "epub");
+        assert_eq!(
+            kind_from_mime("application/octet-stream", Some("EPUB")),
+            "epub"
+        );
+        assert_eq!(kind_from_mime("application/xhtml+xml", None), "text");
         assert_eq!(kind_from_mime("audio/mpeg", None), "audio");
         assert_eq!(kind_from_mime("video/mp4", None), "video");
         assert_eq!(kind_from_mime("text/markdown", None), "text");
@@ -206,6 +225,7 @@ mod tests {
     fn kind_class_resolves_with_fallback() {
         assert_eq!(kind_class("image"), "Image");
         assert_eq!(kind_class("pdf"), "Pdf");
+        assert_eq!(kind_class("epub"), "Epub");
         assert_eq!(kind_class("nonsense"), "Binary");
     }
 

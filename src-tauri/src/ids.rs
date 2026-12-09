@@ -116,6 +116,7 @@ pub(crate) fn local_upload_mime_type_for_filename(filename: &str) -> String {
     match extension_for_filename(filename).as_deref() {
         Some("md") | Some("markdown") => "text/markdown",
         Some("html") | Some("htm") => "text/html",
+        Some("xhtml") | Some("xht") => "application/xhtml+xml",
         Some("txt") | Some("text") | Some("log") => "text/plain",
         Some("csv") => "text/csv",
         Some("excalidraw") => "application/vnd.excalidraw+json",

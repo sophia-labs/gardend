@@ -67,6 +67,13 @@ pub(super) async fn mcp_local_read_artifact(app: AppHandle, args: &Value) -> App
         "text" | "scene" => {
             out.insert("text".into(), json!(String::from_utf8_lossy(&bytes)));
         }
+        // A book is a zip; its text is the text layer, read a page at a time.
+        "epub" => {
+            out.insert(
+                "note".into(),
+                json!("an EPUB book; read its contents with artifact_outline and its text with read_artifact_text"),
+            );
+        }
         _ => {
             out.insert("note".into(), json!("binary artifact; no inline preview"));
         }
