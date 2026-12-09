@@ -41,7 +41,7 @@ say so in the pull request.
 CI runs the same commands, so a green local run is a green PR. From the repository root:
 
 ```bash
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib
 pnpm parity:openapi:check && pnpm parity:cell-boundary && pnpm parity:security   # if you touched routes, MCP tools, scopes, storage or security
 ```
@@ -80,7 +80,7 @@ For changes scoped to the `src-tauri` engine, run the headless build/test
 contract in [`docs/headless-engine.md`](docs/headless-engine.md):
 
 ```bash
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --features headless
 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib
 ./src-tauri/build-gardend-headless.sh
@@ -95,7 +95,7 @@ Shrubbery frontend, from the public checkout named in the lock:
 
 ```bash
 pnpm frontend:build   # fetches the locked public Shrubbery and builds its bundle
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 RUSTFLAGS="-D warnings" cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 pnpm parity:inventory

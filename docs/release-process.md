@@ -102,7 +102,7 @@ pnpm --dir "$SHRUBBERY_DIR" install --frozen-lockfile
 pnpm --dir "$SHRUBBERY_DIR" --filter @shrubbery/organism test:run
 pnpm --dir "$SHRUBBERY_DIR" --filter @shrubbery/organism test:art-direction-browser
 pnpm run frontend:build
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 pnpm parity:inventory
 ```

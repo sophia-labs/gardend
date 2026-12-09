@@ -568,7 +568,7 @@ pnpm frontend:build
 export SHRUBBERY_DIR=/path/to/shrubbery # for editable dev/test work
 pnpm --dir "$SHRUBBERY_DIR" --filter @shrubbery/organism typecheck
 pnpm --dir "$SHRUBBERY_DIR" --filter @shrubbery/organism test:run
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 pnpm parity:inventory
 ```

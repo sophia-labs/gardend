@@ -133,7 +133,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --feature
 `scripts/buildbox test` (and therefore `gate`) as two steps: `test-tests` (`cargo test --locked ... -p garden --test <each>`,
 which does not rerun the lib battery that `--tests` would) and `test-ledger` (`-p garden-ledger`, all of its unit,
 property and fixture tests). CI mirrors it (`-p garden --test '*'`, then `-p garden-ledger`).
-The gate also runs `cargo check --locked --features desktop --lib --examples`; set `BUILDBOX_SKIP_DESKTOP_CHECK=1` on a
+The gate also runs `cargo check --locked --keep-going --features desktop --lib --examples`; set `BUILDBOX_SKIP_DESKTOP_CHECK=1` on a
 machine without the desktop toolchain. The `test-tests` run uses the same `--skip` filters as the library run, and the
 four order-dependent suites above still get their isolated runs.
 
@@ -157,7 +157,7 @@ under one second; it passes alone (0.3 s) and missed that bound once in the 817 
 `scripts/buildbox` skips it by default on Darwin as well. Both defaults sit beside the Keychain skip in `cmd_test`;
 `BUILDBOX_TEST_SKIP` adds to them and is no longer needed for the gate.
 
-Formatting is a gate: `cargo fmt --check --manifest-path src-tauri/Cargo.toml` must be clean, and CI runs it. The one
+Formatting is a gate: `cargo fmt --all --check --manifest-path src-tauri/Cargo.toml` must be clean, and CI runs it. The one
 repository-wide reformat is listed in `.git-blame-ignore-revs`.
 
 Optional additional static cross-check (needs `node`, `jq`, and `rg` —
