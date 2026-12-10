@@ -1672,6 +1672,11 @@ mod tests {
         assert_eq!(lease.flush_in_progress_ms(), 0);
         assert_eq!(lease.last_flush_ok_ms(), None);
 
+        // The clock is process-relative and a start at 0 ms is stored as 1 (0 means "no flush running"). In a fresh
+        // process (nextest runs each test in its own) the first reading is 0, which would make the sleep below
+        // measure as 4 ms. Step past the epoch first.
+        let _ = now_ms();
+        std::thread::sleep(Duration::from_millis(2));
         lease.mark_flush_started();
         std::thread::sleep(Duration::from_millis(5));
         assert!(lease.flush_in_progress_ms() >= 5);
