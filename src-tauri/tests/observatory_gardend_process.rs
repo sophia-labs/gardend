@@ -710,11 +710,41 @@ fn observatory_gardend_process_warm_cell_boots_with_no_current_then_picks_up_the
             .expect("spawn gardend"),
     );
 
-    // Give the process a real chance to boot AND run a few 2s re-check ticks
-    // against the still-empty bundle dir. It must stay alive (no crash/exit)
-    // and must NOT publish anything durable yet — there is nothing to
-    // publish (the gate closes cleanly every tick: `GateClosed`, not a
-    // hang, not an error).
+    // First wait until boot has PASSED the observatory boot-hook, by its own
+    // account: `examples/gardend.rs` logs the cell graph store's warm-open
+    // right after the hook's block. A fixed sleep stood here before, and it
+    // was wrong whenever the process took longer than the sleep to start: the
+    // first launch of a freshly built debug binary on macOS can take over 8s
+    // before its first log line. The generation was then published before the
+    // boot-hook ran, the boot-hook applied it (correctly), and this test
+    // failed on its last assertion with `catch_up applied on boot` in the log
+    // (2 of 8 runs on 01cc473, both straight after a rebuild; 2026-12-09).
+    let booted_deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if read_log(&log_dir, "run", "stderr").contains("cell graph store warm-open") {
+            break;
+        }
+        if let Ok(Some(status)) = child.0.try_wait() {
+            panic!(
+                "gardend exited early ({status:?}) before finishing boot\n\
+                 --- stdout ---\n{}\n--- stderr ---\n{}",
+                read_log(&log_dir, "run", "stdout"),
+                read_log(&log_dir, "run", "stderr"),
+            );
+        }
+        assert!(
+            Instant::now() < booted_deadline,
+            "gardend did not log the cell graph store's warm-open within 120s, so boot never \
+             passed the observatory boot-hook\n--- stderr ---\n{}",
+            read_log(&log_dir, "run", "stderr"),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Now give it a few 2s re-check ticks against the still-empty bundle dir.
+    // It must stay alive (no crash/exit) and must NOT publish anything durable
+    // yet — there is nothing to publish (the gate closes cleanly every tick:
+    // `GateClosed`, not a hang, not an error).
     let quiet_deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < quiet_deadline {
         if let Ok(Some(status)) = child.0.try_wait() {
