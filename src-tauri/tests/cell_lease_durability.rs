@@ -102,6 +102,25 @@ fn spawn(
     })
 }
 
+/// Wait for Gate C's commit of `last_snap` to reach the authority.
+///
+/// `CURRENT` is rewritten on disk BEFORE the flush commits `last_snap` to the
+/// authority over HTTP (`local_snapshot.rs`, "Gate C"), so a test that has
+/// just seen the local pointer must wait for the commit, not assert it: on a
+/// loaded host the gap is long enough to lose (three such asserts failed
+/// across the runs of 2026-12-09, each reading the previous value).
+fn assert_last_snap_reaches(authority: &LeaseAuthority, graph: &str, seq: u64) {
+    assert!(
+        process::wait_until(Duration::from_secs(60), || {
+            authority
+                .describe(graph)
+                .is_some_and(|row| row.last_snap == seq)
+        }),
+        "Gate C never committed last_snap {seq} to the authority; it holds {:?}",
+        authority.describe(graph).map(|row| row.last_snap)
+    );
+}
+
 fn endpoint(profile: &Path) -> LoopbackEndpoint {
     LoopbackEndpoint::from_profile(profile, Duration::from_secs(30)).unwrap_or_else(|| {
         let log_dir = profile
@@ -399,7 +418,7 @@ async fn run_zombie_gate_case(label: &str, bypass_gate_a: bool) {
         "A never published snap 1:\n{}",
         process::read_log(&logs, "a", "stderr")
     );
-    assert_eq!(authority.describe(&graph).unwrap().last_snap, 1);
+    assert_last_snap_reaches(&authority, &graph, 1);
 
     authority.pause_renew(&holder_a, true);
     assert!(authority.wait_until_expired(&graph, Duration::from_secs(5)));
@@ -422,7 +441,7 @@ async fn run_zombie_gate_case(label: &str, bypass_gate_a: bool) {
         process::wait_for_current_seq(&durable, 2, Duration::from_secs(20)),
         "B never published snap 2"
     );
-    assert_eq!(authority.describe(&graph).unwrap().last_snap, 2);
+    assert_last_snap_reaches(&authority, &graph, 2);
 
     // OR-6: the stale cell may acknowledge its local/in-memory write. The
     // durability gates, not API refusal, close the zombie.
@@ -675,7 +694,7 @@ async fn gate_c_unavailable_latches_gate_a_and_pending_mismatch_restarts_after_r
         1,
         Duration::from_secs(20)
     ));
-    assert_eq!(authority.describe(graph).unwrap().last_snap, 1);
+    assert_last_snap_reaches(&authority, graph, 1);
 
     // Let intent(2) and CURRENT(2) land, then make only commit(2)
     // unavailable. Pausing renew prevents an unrelated success from clearing
@@ -842,7 +861,7 @@ async fn gate_b_same_epoch_retiring_lease_lost_is_immediately_terminal() {
         1,
         Duration::from_secs(20)
     ));
-    assert_eq!(authority.describe(graph).unwrap().last_snap, 1);
+    assert_last_snap_reaches(&authority, graph, 1);
     authority.pause_renew("retiring-holder", true);
     put(
         &endpoint,
@@ -1058,7 +1077,7 @@ async fn z3_authority_outage_fences_durability_but_keeps_reads_and_process_alive
         process::wait_for_current_seq(&durable, 2, Duration::from_secs(20)),
         "pending dirty state was not published after un-fence"
     );
-    assert_eq!(authority.describe(graph).unwrap().last_snap, 2);
+    assert_last_snap_reaches(&authority, graph, 2);
     assert!(child.is_running());
     terminate_cleanly(&mut child);
 }
@@ -1284,7 +1303,9 @@ async fn enforce_rechecks_terminal_state_after_effective_delay_before_repair_or_
     assert_eq!(claim_b.epoch, claim_a.epoch + 1);
     authority.pause_renew("boot-a", false);
 
-    let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(10))
+    // A bound on a stuck process, not a claim about speed: on a loaded host
+    // boot took longer than the 10 s that stood here.
+    let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(60))
         .expect("terminal lease during effective wait should refuse boot");
     assert_eq!(status.code(), Some(4));
     assert!(
@@ -1463,8 +1484,12 @@ async fn terminal_during_bound_but_not_ready_window_refuses_every_api_request() 
     let mut env = lease_env(&authority, graph, holder, &claim, "enforce", Some(0));
     env.insert("GARDEN_LEASE_RENEW_MS".into(), "50".into());
     env.insert(
+        // The window this test works inside: it must see the log line, read
+        // the manifest, retire the lease, see `lease_terminal` on /health and
+        // try a write before the window closes and the cell exits. 1500 ms
+        // was too short on a loaded host (the /health call met a closed port).
         "GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_DELAY_MS".into(),
-        "1500".into(),
+        "8000".into(),
     );
     env.insert("SOPHIA_OBSERVATORY_CAPTURE_ENABLED".into(), "true".into());
     env.insert(
@@ -1502,7 +1527,7 @@ async fn terminal_during_bound_but_not_ready_window_refuses_every_api_request() 
     assert_eq!(put_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(put_body["error"], "lease_terminal");
 
-    let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(10))
+    let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(60))
         .expect("post-readiness lease guard should terminate the cell");
     assert_eq!(status.code(), Some(4));
     let events = process::read_log(&logs, "bound-not-ready", "stdout")
