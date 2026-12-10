@@ -128,11 +128,35 @@ fn prime_observatory_graph(profile_dir: &Path) {
     .expect("write graph.json");
 }
 
+/// (The same helper as `tests/support/gardend_process.rs`; this file does not use that module.)
+/// A `cargo` command for building from inside a test, without the variables cargo set for THIS test process.
+///
+/// Why: cargo runs a test binary with `CARGO_MANIFEST_DIR`, `CARGO_PKG_*` and `OUT_DIR` set for the package under
+/// test. A nested cargo inherits them, and build scripts that watch those names (`ring` asks cargo to re-run it when
+/// `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME` or `OUT_DIR` changes) are re-run. That recompiles `ring`, about 25 crates
+/// above it and the whole engine, inside the test; the next ordinary cargo run then sees the variables gone and
+/// recompiles them all again. Seen in the gate of 2026-12-09: `EnvVarChanged { name: "CARGO_MANIFEST_DIR", ..,
+/// new_value: None }`, and after removing only that one, the same for `OUT_DIR`.
+fn nested_cargo() -> Command {
+    let mut command = Command::new(env!("CARGO"));
+    for (name, _) in std::env::vars_os() {
+        let inherited = name.to_str().is_some_and(|name| {
+            name.starts_with("CARGO_PKG_")
+                || name.starts_with("CARGO_MANIFEST_")
+                || name == "OUT_DIR"
+        });
+        if inherited {
+            command.env_remove(&name);
+        }
+    }
+    command
+}
+
 /// Locate (building if needed) the REAL compiled `gardend` headless example
 /// binary — the literal artifact cloud-2 deploys.
 fn gardend_binary() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let status = Command::new(env!("CARGO"))
+    let status = nested_cargo()
         .args([
             "build",
             "--no-default-features",
