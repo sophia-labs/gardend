@@ -19,8 +19,7 @@
 //! into this test crate via #[path] (it declares html_to_tiptap as a child
 //! module, which comes along).
 
-#[path = "../src/crdt_engine/content_parse.rs"]
-mod content_parse;
+use garden_docmodel::crdt_engine::content_parse;
 
 use serde_json::{json, Value};
 use std::fs;

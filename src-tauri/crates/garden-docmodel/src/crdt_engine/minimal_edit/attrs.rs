@@ -7,7 +7,7 @@ use crate::crdt_engine::block_contract::canonical_mark_cmp;
 use crate::crdt_engine::builder::json_to_any;
 
 /// Block-id attributes: excluded from every hash and from attribute patches (ids follow IdPolicy).
-pub(crate) const ID_ATTRS: &[&str] = &["data-block-id", "blockId"];
+pub const ID_ATTRS: &[&str] = &["data-block-id", "blockId"];
 
 /// A schema default, transcribed from the editor schema (DESIGN Appendix B).
 #[derive(Clone, Copy)]
@@ -136,7 +136,7 @@ fn sem_number(number: &Number) -> Value {
 
 /// `None` for JSON null; integral and fractional numbers both as f64 JSON numbers; other values unchanged
 /// (objects and arrays recursively).
-pub(crate) fn sem_value(value: &Value) -> Option<Value> {
+pub fn sem_value(value: &Value) -> Option<Value> {
     match value {
         Value::Null => None,
         Value::Number(number) => Some(sem_number(number)),
@@ -179,19 +179,19 @@ fn sem_attrs_with(defaults: &[(&str, Dv)], raw: Option<&Map<String, Value>>) -> 
 
 /// Raw node attrs -> SemAttrs: the editor schema's defaults for `tag` (DESIGN Appendix B) filled in for
 /// absent keys, nulls dropped, numbers normalized. ID_ATTRS are kept (callers exclude them where needed).
-pub(crate) fn sem_node_attrs(tag: &str, raw: &Map<String, Value>) -> SemAttrs {
+pub fn sem_node_attrs(tag: &str, raw: &Map<String, Value>) -> SemAttrs {
     sem_attrs_with(node_defaults(tag), Some(raw))
 }
 
 /// Raw mark attrs (an object, `{}` or absent) -> SemAttrs with the mark's schema defaults.
-pub(crate) fn sem_mark_attrs(mark: &str, raw: Option<&Value>) -> SemAttrs {
+pub fn sem_mark_attrs(mark: &str, raw: Option<&Value>) -> SemAttrs {
     // a legacy non-object value (`true`) carries no attrs
     sem_attrs_with(mark_defaults(mark), raw.and_then(Value::as_object))
 }
 
 /// A TipTap `marks` array -> (semantic, raw). Raw values are the mark's `attrs` object, `{}` when absent
 /// (the shape builder.rs:80-85 writes).
-pub(crate) fn marks_from_tiptap(marks: Option<&Value>) -> (MarkSet, RawMarks) {
+pub fn marks_from_tiptap(marks: Option<&Value>) -> (MarkSet, RawMarks) {
     let mut semantic = MarkSet::new();
     let mut raw = RawMarks::new();
     let Some(Value::Array(marks)) = marks else {
@@ -236,7 +236,7 @@ fn any_to_json(any: &yrs::Any) -> Value {
 
 /// Y formatting attributes of one text chunk -> (semantic, raw). `Any::Map` values become JSON objects;
 /// any other value is kept as its JSON (a legacy `true` reads as `true`).
-pub(crate) fn marks_from_y(attrs: Option<&yrs::types::Attrs>) -> (MarkSet, RawMarks) {
+pub fn marks_from_y(attrs: Option<&yrs::types::Attrs>) -> (MarkSet, RawMarks) {
     let mut semantic = MarkSet::new();
     let mut raw = RawMarks::new();
     let Some(attrs) = attrs else {
@@ -275,7 +275,7 @@ fn html_extra_states(attr: &str) -> bool {
 
 /// Does a write in `format` state attribute `attr` of node `tag`? Unstated attributes keep their current
 /// value on a matched node, and do not take part in its hash. ID_ATTRS: always false (IdPolicy decides).
-pub(crate) fn node_attr_stated(format: SourceFormat, tag: &str, attr: &str) -> bool {
+pub fn node_attr_stated(format: SourceFormat, tag: &str, attr: &str) -> bool {
     if ID_ATTRS.contains(&attr) {
         return false;
     }
@@ -289,7 +289,7 @@ pub(crate) fn node_attr_stated(format: SourceFormat, tag: &str, attr: &str) -> b
 }
 
 /// Does a write in `format` state mark `mark`?
-pub(crate) fn mark_stated(format: SourceFormat, mark: &str) -> bool {
+pub fn mark_stated(format: SourceFormat, mark: &str) -> bool {
     match format {
         SourceFormat::TiptapJson | SourceFormat::Xml | SourceFormat::Restore => true,
         SourceFormat::Blocks => matches!(
@@ -315,7 +315,7 @@ pub(crate) fn mark_stated(format: SourceFormat, mark: &str) -> bool {
 
 /// Can a write in `format` express node `tag` at all? A current node it cannot express is kept when the
 /// desired content omits it (Pair::KeptUnstated).
-pub(crate) fn node_expressible(format: SourceFormat, tag: &str) -> bool {
+pub fn node_expressible(format: SourceFormat, tag: &str) -> bool {
     match format {
         // the contract's "(not exported)" nodes, and the placeholder that is never stored
         SourceFormat::Markdown | SourceFormat::Html => !matches!(
@@ -331,29 +331,29 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// FNV-1a 64, stable across platforms and toolchains (no new crate: Cargo.lock is --locked).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Fnv64(pub(crate) u64);
+pub struct Fnv64(pub u64);
 
 impl Fnv64 {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Fnv64(FNV_OFFSET)
     }
-    pub(crate) fn write(&mut self, bytes: &[u8]) {
+    pub fn write(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.0 ^= u64::from(*byte);
             self.0 = self.0.wrapping_mul(FNV_PRIME);
         }
     }
     /// Length-prefixed, so ("ab","c") and ("a","bc") differ.
-    pub(crate) fn write_str(&mut self, text: &str) {
+    pub fn write_str(&mut self, text: &str) {
         self.write_u64(text.len() as u64);
         self.write(text.as_bytes());
     }
     /// Little-endian, so the hash does not depend on the platform.
-    pub(crate) fn write_u64(&mut self, value: u64) {
+    pub fn write_u64(&mut self, value: u64) {
         self.write(&value.to_le_bytes());
     }
     /// Canonical: object keys sorted, numbers as f64 bit patterns, a type tag before each value.
-    pub(crate) fn write_value(&mut self, value: &Value) {
+    pub fn write_value(&mut self, value: &Value) {
         match value {
             Value::Null => self.write(&[0]),
             Value::Bool(b) => self.write(&[1, u8::from(*b)]),
@@ -386,7 +386,7 @@ impl Fnv64 {
             }
         }
     }
-    pub(crate) fn finish(&self) -> u64 {
+    pub fn finish(&self) -> u64 {
         self.0
     }
 }
@@ -504,17 +504,17 @@ fn normal_root(doc: &Value, with_ids: bool, format: Option<SourceFormat>) -> Val
 /// The oracle's normal form of a TipTap doc or node (DESIGN §2.15): node and mark attrs as SemAttrs
 /// (ids dropped unless `with_ids`), marks in `block_contract::canonical_mark_cmp` order, adjacent text nodes
 /// with equal marks merged, empty text nodes and empty `content` arrays dropped.
-pub(crate) fn normal_form(doc: &Value, with_ids: bool) -> Value {
+pub fn normal_form(doc: &Value, with_ids: bool) -> Value {
     normal_root(doc, with_ids, None)
 }
 
 /// The same, restricted to what `format` states: unstated attrs and marks dropped (for markdown oracles).
-pub(crate) fn normal_form_stated(doc: &Value, format: SourceFormat, with_ids: bool) -> Value {
+pub fn normal_form_stated(doc: &Value, format: SourceFormat, with_ids: bool) -> Value {
     normal_root(doc, with_ids, Some(format))
 }
 
 /// Raw marks -> yrs formatting attributes (mark name -> `builder::json_to_any(value)`).
-pub(crate) fn raw_marks_to_y(marks: &RawMarks) -> yrs::types::Attrs {
+pub fn raw_marks_to_y(marks: &RawMarks) -> yrs::types::Attrs {
     marks
         .iter()
         .map(|(name, value)| {

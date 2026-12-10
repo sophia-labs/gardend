@@ -42,20 +42,20 @@ use std::sync::LazyLock;
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
-pub(crate) enum DomNode {
+pub enum DomNode {
     Element(DomElement),
     Text(String),
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct DomElement {
-    pub(crate) tag: String,
-    pub(crate) attrs: Vec<(String, String)>,
-    pub(crate) children: Vec<DomNode>,
+pub struct DomElement {
+    pub tag: String,
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<DomNode>,
 }
 
 impl DomElement {
-    pub(crate) fn attr(&self, name: &str) -> Option<&str> {
+    pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(key, _)| key == name)
@@ -116,7 +116,7 @@ const PREPARE_REMOVE_TAGS: &[&str] = &["script", "style", "noscript", "template"
 
 /// Parse `html` and return the `<body>` element as an owned tree, with the
 /// prepare-pass removals applied.
-pub(crate) fn build_body_dom(html: &str) -> DomElement {
+pub fn build_body_dom(html: &str) -> DomElement {
     let parsed = scraper::Html::parse_document(html);
     let selector = scraper::Selector::parse("body").expect("valid selector");
     match parsed.select(&selector).next() {
@@ -129,7 +129,7 @@ pub(crate) fn build_body_dom(html: &str) -> DomElement {
     }
 }
 
-pub(crate) fn convert_element(el: scraper::ElementRef) -> DomElement {
+pub fn convert_element(el: scraper::ElementRef) -> DomElement {
     let tag = el.value().name().to_lowercase();
     let attrs: Vec<(String, String)> = el
         .value()
@@ -171,7 +171,7 @@ pub(crate) fn convert_element(el: scraper::ElementRef) -> DomElement {
 // with data-list-type / data-indent / data-checked.
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(crate) fn flatten_html_lists(root: &mut DomElement) {
+pub fn flatten_html_lists(root: &mut DomElement) {
     flatten_walk(root, false);
 }
 
@@ -769,7 +769,7 @@ fn is_allowed_uri(uri: &str) -> bool {
     stripped.is_empty() || ALLOWED_URI_RE.is_match(&stripped)
 }
 
-pub(crate) fn is_js_whitespace(c: char) -> bool {
+pub fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
@@ -1481,7 +1481,7 @@ fn collapse_html_ws(value: &str) -> String {
 /// generateJSON(html, EXPORT_EXTENSIONS). Returns raw (un-normalized) TipTap
 /// JSON: `{type: "doc", content: [...]}`. Feed the result through
 /// `normalize_imported_tiptap_json` like the TS pipeline does.
-pub(crate) fn html_to_tiptap_json(html: &str) -> Result<Value, String> {
+pub fn html_to_tiptap_json(html: &str) -> Result<Value, String> {
     let mut body = build_body_dom(html);
     flatten_html_lists(&mut body);
     normalize_lists_recursive(&mut body);

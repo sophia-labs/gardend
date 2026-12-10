@@ -14,9 +14,9 @@
 pub(crate) mod awareness;
 #[doc(hidden)]
 pub mod block_ops;
-pub mod builder;
 pub(crate) mod content_parity;
-pub(crate) mod content_parse;
+pub(crate) use garden_docmodel::crdt_engine::{content_parse, markdown_export, minimal_edit};
+pub use garden_docmodel::crdt_engine::{builder, projection};
 pub(crate) use content_parse::block_contract;
 #[cfg(test)]
 mod block_contract_tests;
@@ -34,10 +34,7 @@ mod forward_restore_tests;
 pub mod import_archive_ops;
 pub(crate) mod import_vault_ops;
 pub(crate) mod ledger_room;
-pub(crate) mod markdown_export;
-pub(crate) mod minimal_edit;
 pub(crate) mod persistence_coordinator;
-pub mod projection;
 pub(crate) mod projection_stamp;
 pub mod rooms;
 pub(crate) mod upload_ingest_ops;
@@ -48,6 +45,8 @@ pub mod workspace_ops;
 
 #[cfg(test)]
 mod comment_anchoring_tests;
+#[cfg(test)]
+mod flow_board_seed_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod document_write_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]

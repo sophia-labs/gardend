@@ -74,7 +74,7 @@ fn current_hash(node: &Value, policy: &WritePolicy) -> u64 {
 
 fn fixtures_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
+        .join("../../tests")
         .join("fixtures")
         .join("yrs_wire_compat")
 }

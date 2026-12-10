@@ -14,10 +14,8 @@
 //! The store leg (write_document/read_document through a real graph) is the
 //! lib test `markdown_fidelity_store_tests`.
 
-#[path = "../src/crdt_engine/content_parse.rs"]
-mod content_parse;
-#[path = "../src/crdt_engine/markdown_export.rs"]
-mod markdown_export;
+use garden_docmodel::crdt_engine::content_parse;
+use garden_docmodel::crdt_engine::markdown_export;
 
 use serde_json::{json, Value};
 use std::fs;

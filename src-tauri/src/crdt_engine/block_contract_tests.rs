@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const EDITOR_SCHEMA: &str =
     include_str!("../../tests/fixtures/block_contract/editor-kernel-319e0253.schema.json");
 const BATTERY: &str = include_str!("../../tests/fixtures/block_contract/list-loss-battery.json");
-const CONTRACT_FILE: &str = include_str!("block-contract.v1.json");
+const CONTRACT_FILE: &str = block_contract::CONTRACT_FILE_TEXT;
 
 fn contract_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crdt_engine/block-contract.v1.json")
+    block_contract::contract_file_path()
 }
 
 #[test]

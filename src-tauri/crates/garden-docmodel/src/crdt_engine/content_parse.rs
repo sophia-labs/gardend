@@ -51,13 +51,13 @@
 // Declared here (not in crdt_engine/mod.rs) so the #[path] test shims that
 // compile content_parse.rs standalone pull the HTML converter along with it.
 #[path = "html_to_tiptap.rs"]
-pub(crate) mod html_to_tiptap;
+pub mod html_to_tiptap;
 
 // The canonical block vocabulary and the normaliser every JSON write path
 // runs. A child of the parser for the same reason as the HTML converter:
 // the #[path] shims compile it along with the parser.
 #[path = "block_contract.rs"]
-pub(crate) mod block_contract;
+pub mod block_contract;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -66,14 +66,14 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-pub(crate) struct ParsedWriteContent {
+pub struct ParsedWriteContent {
     /// `{type:"doc", content:[...]}` — normalized flat-list TipTap JSON with
     /// `data-block-id` attrs assigned (random, `block-<uuid8>`).
-    pub(crate) tiptap_json: Value,
-    pub(crate) derived_title: Option<String>,
+    pub tiptap_json: Value,
+    pub derived_title: Option<String>,
     /// One of "plain" | "markdown" | "html" | "xml".
-    pub(crate) source_format: String,
-    pub(crate) warnings: Vec<String>,
+    pub source_format: String,
+    pub warnings: Vec<String>,
 }
 
 /// Port of `parseTipTapWriteContent(content, format)`.
@@ -82,7 +82,7 @@ pub(crate) struct ParsedWriteContent {
 /// "plain" | "markdown" | "html" | "xml" are honored, anything else
 /// (including `None` and "auto") means auto-detection. Like the TS, this
 /// never fails — parse errors degrade to plain text with a warning.
-pub(crate) fn parse_write_content(
+pub fn parse_write_content(
     content: &str,
     format: Option<&str>,
 ) -> Result<ParsedWriteContent, String> {
@@ -93,7 +93,7 @@ pub(crate) fn parse_write_content(
 /// id seed. The frontend parser's random IDs are correct for a fresh edit, but
 /// regenerating them during journal replay makes equal content look different
 /// and manufactures a second document revision after a completed cold tail.
-pub(crate) fn parse_write_content_for_operation(
+pub fn parse_write_content_for_operation(
     content: &str,
     format: Option<&str>,
     operation_id: &str,
@@ -1097,7 +1097,7 @@ const KNOWN_TIPTAP_NODE_TYPES: &[&str] = &[
     "objectEmbed",
 ];
 
-pub(crate) fn tiptap_xml_to_tiptap_json(xml: &str) -> Result<Value, String> {
+pub fn tiptap_xml_to_tiptap_json(xml: &str) -> Result<Value, String> {
     if xml.trim().is_empty() {
         return Ok(json!({"type": "doc", "content": []}));
     }
@@ -1535,7 +1535,7 @@ fn ensure_block_ids(node: &mut Value, block_id_seed: Option<&str>, block_ordinal
     }
 }
 
-pub(crate) fn deterministic_block_id(operation_id: &str, ordinal: u64) -> String {
+pub fn deterministic_block_id(operation_id: &str, ordinal: u64) -> String {
     // FNV-1a is deliberately simple and stable across Rust/toolchain versions;
     // eight hex digits preserve the frontend's `block-<uuid8>` contract.
     let mut hash = 0x811c9dc5_u32;

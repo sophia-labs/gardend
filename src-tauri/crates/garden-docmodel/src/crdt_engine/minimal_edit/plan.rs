@@ -19,15 +19,15 @@ use super::{
 };
 
 /// The current side of an alignment over a children list.
-pub(crate) struct CurSide<'a> {
-    pub(crate) children: &'a [CurrentChild],
-    pub(crate) segs: Vec<Seg>,
-    pub(crate) policy: &'a WritePolicy,
-    pub(crate) inline_hashes: Vec<u64>,
+pub struct CurSide<'a> {
+    pub children: &'a [CurrentChild],
+    pub segs: Vec<Seg>,
+    pub policy: &'a WritePolicy,
+    pub inline_hashes: Vec<u64>,
 }
 
 impl<'a> CurSide<'a> {
-    pub(crate) fn new(children: &'a [CurrentChild], policy: &'a WritePolicy) -> Self {
+    pub fn new(children: &'a [CurrentChild], policy: &'a WritePolicy) -> Self {
         let segs = model::segments_cur(children);
         let inline_hashes = segs
             .iter()
@@ -96,15 +96,15 @@ impl Side for CurSide<'_> {
 }
 
 /// The desired (or base) side.
-pub(crate) struct DesSide<'a> {
-    pub(crate) children: &'a [DesiredChild],
-    pub(crate) segs: Vec<Seg>,
-    pub(crate) policy: &'a WritePolicy,
-    pub(crate) inline_hashes: Vec<u64>,
+pub struct DesSide<'a> {
+    pub children: &'a [DesiredChild],
+    pub segs: Vec<Seg>,
+    pub policy: &'a WritePolicy,
+    pub inline_hashes: Vec<u64>,
 }
 
 impl<'a> DesSide<'a> {
-    pub(crate) fn new(children: &'a [DesiredChild], policy: &'a WritePolicy) -> Self {
+    pub fn new(children: &'a [DesiredChild], policy: &'a WritePolicy) -> Self {
         let segs = model::segments_des(children);
         let inline_hashes = segs
             .iter()
@@ -204,7 +204,7 @@ fn image_hash_matches(side: &dyn Side, start: usize, count: usize, want: u64) ->
 
 /// Align two segment lists (DESIGN §2.5). Pairs come in document order and cover every segment of both
 /// sides exactly once (`EqualImage` covers `count` b segments).
-pub(crate) fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
+pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
     let na = a.len();
     let nb = b.len();
     let equal = |i: usize, j: usize| -> bool {
@@ -434,7 +434,7 @@ fn align_gap(
 // ---------------------------------------------------------------------------------------------
 
 /// The whole plan for the `content` fragment.
-pub(crate) fn plan_fragment(
+pub fn plan_fragment(
     current: &CurrentFragment,
     desired: &DesiredFragment,
     policy: &WritePolicy,
@@ -486,7 +486,7 @@ fn coalesce(steps: Vec<Step>) -> Vec<Step> {
 }
 
 /// The step stream for one parent's children.
-pub(crate) fn plan_children(
+pub fn plan_children(
     current: &[CurrentChild],
     desired: &[DesiredChild],
     policy: &WritePolicy,
@@ -547,7 +547,7 @@ pub(crate) fn plan_children(
 }
 
 /// The patch of one matched element; `None` when nothing differs under the policy.
-pub(crate) fn plan_node(
+pub fn plan_node(
     current: &super::types::CurrentNode,
     desired: &super::types::DesiredNode,
     policy: &WritePolicy,

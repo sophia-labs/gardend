@@ -172,7 +172,7 @@ pub fn ydoc_to_tiptap_json(doc: &Doc) -> Value {
 
 /// The `content` fragment as TipTap JSON, read inside an open transaction
 /// (the visitor fence checks a document before its write commits).
-pub(crate) fn tiptap_json_in<T: ReadTxn>(txn: &T) -> Value {
+pub fn tiptap_json_in<T: ReadTxn>(txn: &T) -> Value {
     let mut content = Vec::new();
     if let Some(fragment) = txn.get_xml_fragment("content") {
         for child in fragment.children(txn) {
@@ -282,7 +282,7 @@ fn write_xml_children<T: ReadTxn>(
 /// other content came back as `<bold>b</bold><bold>o</bold>…`, and a restored
 /// `<code>code</code>` as `<code>co</code><code>de</code>`. The text and marks
 /// are the same either way; this is the form a reader (and a round trip) sees.
-pub(crate) fn merged_text_runs<T: ReadTxn>(
+pub fn merged_text_runs<T: ReadTxn>(
     txn: &T,
     text: &yrs::XmlTextRef,
 ) -> Vec<yrs::types::text::Diff<yrs::types::text::YChange>> {
@@ -313,7 +313,7 @@ fn push_run(
 
 /// Merge neighbouring TipTap text nodes that carry the same marks (the JSON
 /// form of [`push_run`]).
-pub(crate) fn merge_adjacent_text_nodes(content: &mut Vec<Value>) {
+pub fn merge_adjacent_text_nodes(content: &mut Vec<Value>) {
     let mut merged: Vec<Value> = Vec::with_capacity(content.len());
     for node in content.drain(..) {
         let joinable = node.get("type").and_then(Value::as_str) == Some("text");
@@ -1196,7 +1196,7 @@ fn boolean_value(value: Option<&Value>) -> Option<bool> {
 }
 
 /// JS String(value) coercion, exposed for sibling engine modules.
-pub(crate) fn js_string_pub(value: &Value) -> String {
+pub fn js_string_pub(value: &Value) -> String {
     js_string(value)
 }
 

@@ -35,7 +35,7 @@
 use serde_json::Value;
 
 /// Render a TipTap `doc` (or any node with `content`) as Markdown.
-pub(crate) fn tiptap_json_to_markdown(doc: &Value) -> String {
+pub fn tiptap_json_to_markdown(doc: &Value) -> String {
     if let Some(text) = authored_json_text(doc) {
         return text;
     }

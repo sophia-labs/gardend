@@ -18,12 +18,12 @@ use crate::crdt_engine::builder::{insert_node_at, json_to_any};
 
 /// Check a plan against the model it was made from before any mutation: step streams consume every current
 /// child exactly once, Text steps address Y.XmlText children, byte counts fit and land on char boundaries.
-pub(crate) fn validate_plan(current: &CurrentFragment, plan: &FragmentPlan) -> Result<(), String> {
+pub fn validate_plan(current: &CurrentFragment, plan: &FragmentPlan) -> Result<(), String> {
     validate_steps(&current.children, &plan.steps, "fragment")
 }
 
 /// Validate, then execute. A plan that is all Keep performs no yrs call at all.
-pub(crate) fn emit_fragment(
+pub fn emit_fragment(
     txn: &mut TransactionMut<'_>,
     fragment: &XmlFragmentRef,
     current: &CurrentFragment,

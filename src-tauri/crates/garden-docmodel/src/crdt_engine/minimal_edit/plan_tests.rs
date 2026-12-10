@@ -19,7 +19,7 @@ use crate::crdt_engine::builder::ydoc_from_tiptap_json;
 
 const BOOK: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/comment_anchoring/freud-ch1-blocks.json"
+    "/../../tests/fixtures/comment_anchoring/freud-ch1-blocks.json"
 ));
 
 // ---------------------------------------------------------------------------------------------

@@ -11,7 +11,7 @@ use super::attrs::{
 use super::types::{RawMarks, SourceFormat};
 
 const SCHEMA_FIXTURE: &str =
-    include_str!("../../../tests/fixtures/block_contract/editor-kernel-319e0253.schema.json");
+    include_str!("../../../../../tests/fixtures/block_contract/editor-kernel-319e0253.schema.json");
 const CONTRACT: &str = include_str!("../block-contract.v1.json");
 
 fn object(value: Value) -> Map<String, Value> {

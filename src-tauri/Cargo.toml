@@ -39,7 +39,7 @@ required-features = ["headless"]
 
 # The ledger crate (W5) lives beside the app; the root package depends on it from W6 (the ledger room).
 [workspace]
-members = ["crates/garden-ledger", "crates/garden-text"]
+members = ["crates/garden-docmodel", "crates/garden-ledger", "crates/garden-text"]
 # Vendored crates patched in below are path dependencies, never members.
 exclude = ["vendor"]
 
@@ -185,6 +185,8 @@ headless = [
 tauri-build = { workspace = true, optional = true }
 
 [dependencies]
+# The pure document model (minimal edits, block contract, markdown and HTML), a leaf crate.
+garden-docmodel = { path = "crates/garden-docmodel" }
 garden-ledger = { path = "crates/garden-ledger" }
 # Text layers of artifacts (EPUB, XHTML, HTML, markdown, text): addressed blocks, in the engine.
 garden-text = { path = "crates/garden-text" }

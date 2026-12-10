@@ -99,27 +99,27 @@ use sha2::{Digest, Sha256};
 /// `block-contract.v1.json`), not the vocabulary: like K1's
 /// `sophia.object-kinds.v1` with its revision, the shape stays v1 while the
 /// version counts the vocabulary.
-pub(crate) const CONTRACT_VERSION: u64 = 2;
-pub(crate) const CONTRACT_SCHEMA: &str = "sophia.block-contract.v1";
-pub(crate) const OPAQUE_BLOCK: &str = "opaqueBlock";
+pub const CONTRACT_VERSION: u64 = 2;
+pub const CONTRACT_SCHEMA: &str = "sophia.block-contract.v1";
+pub const OPAQUE_BLOCK: &str = "opaqueBlock";
 /// The typed-object embed (contract 2).
-pub(crate) const OBJECT_EMBED: &str = "objectEmbed";
+pub const OBJECT_EMBED: &str = "objectEmbed";
 /// The slots an `objectEmbed` can ask for; a reader takes an absent or other
 /// value as `card`.
-pub(crate) const OBJECT_EMBED_SLOTS: &[&str] = &["inline", "card", "pane"];
+pub const OBJECT_EMBED_SLOTS: &[&str] = &["inline", "card", "pane"];
 /// Nodes gardend adds to the contract that the web editor schema does not
 /// have yet. The parity test allows exactly these, and they must be
 /// `render-only`; the frontend clears the list by shipping the node, and
 /// gardend by refreshing the editor fixture. Empty since the 319e0253 fixture,
 /// which carries `opaqueBlock` and `objectEmbed`.
-pub(crate) const AWAITING_EDITOR: &[&str] = &[];
+pub const AWAITING_EDITOR: &[&str] = &[];
 
 /// Node types whose `data-block-id` gardend mints when it writes them (the
 /// former `content_parse::BLOCK_ID_TYPES`, plus `opaqueBlock` and
 /// `objectEmbed`). The editor's
 /// BlockId extension also carries ids on `tableCell`, `tableHeader` and
 /// `queryBlock`, which gardend never mints (`blockId: "carried"`).
-pub(crate) const MINTED_BLOCK_IDS: &[&str] = &[
+pub const MINTED_BLOCK_IDS: &[&str] = &[
     "paragraph",
     "heading",
     "listItem",
@@ -137,7 +137,7 @@ const LIST_ITEMS: &[&str] = &["listItem", "taskItem"];
 const LIST_ITEM_BLOCKS: &[&str] = &["paragraph", "heading", "codeBlock", "blockquote"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum State {
+pub enum State {
     RenderOnly,
     Authorable,
 }
@@ -151,27 +151,27 @@ impl State {
     }
 }
 
-pub(crate) struct NodeSpec {
-    pub(crate) name: &'static str,
-    pub(crate) group: Option<&'static str>,
-    pub(crate) content: Option<&'static str>,
+pub struct NodeSpec {
+    pub name: &'static str,
+    pub group: Option<&'static str>,
+    pub content: Option<&'static str>,
     /// ProseMirror `marks` spec: `Some("")` = no marks allowed (codeBlock).
-    pub(crate) marks: Option<&'static str>,
-    pub(crate) inline: bool,
-    pub(crate) atom: bool,
+    pub marks: Option<&'static str>,
+    pub inline: bool,
+    pub atom: bool,
     attrs: &'static [&'static [&'static str]],
-    pub(crate) markdown: &'static str,
-    pub(crate) lossless: bool,
-    pub(crate) state: State,
+    pub markdown: &'static str,
+    pub lossless: bool,
+    pub state: State,
 }
 
-pub(crate) struct MarkSpec {
-    pub(crate) name: &'static str,
-    pub(crate) excludes: Option<&'static str>,
+pub struct MarkSpec {
+    pub name: &'static str,
+    pub excludes: Option<&'static str>,
     attrs: &'static [&'static str],
-    pub(crate) markdown: &'static str,
-    pub(crate) lossless: bool,
-    pub(crate) state: State,
+    pub markdown: &'static str,
+    pub lossless: bool,
+    pub state: State,
 }
 
 // Attribute groups the editor's global extensions add (camelCase is the
@@ -193,7 +193,7 @@ const TAGS: &[&str] = &["data-tag-expirations", "data-tags"];
 /// What `lossless` means in this contract.
 const LOSSLESS_MEANS: &str = "markdown -> store -> markdown keeps the node, its text and its semantic attributes (level, listType, indent, checked, language, src, alt, title, href). Block ids, source/PDF provenance, tags, outline state and presentation attributes (textAlign, size, colwidth, font) are never carried by Markdown.";
 
-pub(crate) const NODES: &[NodeSpec] = &[
+pub const NODES: &[NodeSpec] = &[
     NodeSpec {
         name: "doc",
         group: None,
@@ -546,7 +546,7 @@ pub(crate) const NODES: &[NodeSpec] = &[
 /// The order of this list is the canonical mark order (`canonical_mark_cmp`):
 /// it is the editor schema's mark rank, and it is what the emitted file's
 /// `marks` list states. A new mark is appended in the schema's rank position.
-pub(crate) const MARKS: &[MarkSpec] = &[
+pub const MARKS: &[MarkSpec] = &[
     MarkSpec {
         name: "link",
         excludes: None,
@@ -629,11 +629,11 @@ pub(crate) const MARKS: &[MarkSpec] = &[
     },
 ];
 
-pub(crate) fn node_spec(name: &str) -> Option<&'static NodeSpec> {
+pub fn node_spec(name: &str) -> Option<&'static NodeSpec> {
     NODES.iter().find(|spec| spec.name == name)
 }
 
-pub(crate) fn mark_spec(name: &str) -> Option<&'static MarkSpec> {
+pub fn mark_spec(name: &str) -> Option<&'static MarkSpec> {
     MARKS.iter().find(|spec| spec.name == name)
 }
 
@@ -652,7 +652,7 @@ fn mark_rank(name: &str) -> usize {
 /// sequence. Every reader that turns Y text attributes back into a `marks`
 /// array must sort with this: without it two reads of one document disagree,
 /// and a stored record stops matching a fresh projection of its own Y.Doc.
-pub(crate) fn canonical_mark_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn canonical_mark_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     mark_rank(a).cmp(&mark_rank(b)).then_with(|| a.cmp(b))
 }
 
@@ -670,7 +670,7 @@ pub(crate) fn canonical_mark_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// canonical order first makes the comparison about the set of marks (and their
 /// attrs), so an old record still recognises its own Y.Doc, and a later change
 /// to the canonical order cannot strand the records written under the old one.
-pub(crate) fn canonical_mark_order(value: &Value) -> Value {
+pub fn canonical_mark_order(value: &Value) -> Value {
     match value {
         Value::Object(node) => {
             let mut out = Map::new();
@@ -697,11 +697,11 @@ pub(crate) fn canonical_mark_order(value: &Value) -> Value {
     }
 }
 
-pub(crate) fn is_known_node(name: &str) -> bool {
+pub fn is_known_node(name: &str) -> bool {
     node_spec(name).is_some()
 }
 
-pub(crate) fn is_block_id_minted(name: &str) -> bool {
+pub fn is_block_id_minted(name: &str) -> bool {
     MINTED_BLOCK_IDS.contains(&name)
 }
 
@@ -710,13 +710,13 @@ pub(crate) fn is_block_id_minted(name: &str) -> bool {
 /// `>`, `"`, `{`, `}`, …). The normaliser admits an `objectEmbed` only with
 /// such an `iri`, and the projection emits `mdoc:embeds <iri>` only for one, so
 /// a value that would break the store's N-Triples never reaches it.
-pub(crate) fn is_absolute_iri(value: &str) -> bool {
+pub fn is_absolute_iri(value: &str) -> bool {
     oxigraph::model::NamedNode::new(value).is_ok()
 }
 
 /// Why an `objectEmbed`'s `iri` attr does not make it an embed, or None when
 /// it does: an embed that points nowhere is not one.
-pub(crate) fn object_embed_iri_problem(iri: Option<&Value>) -> Option<String> {
+pub fn object_embed_iri_problem(iri: Option<&Value>) -> Option<String> {
     match iri {
         None | Some(Value::Null) => Some("has no iri".to_string()),
         Some(Value::String(iri)) if is_absolute_iri(iri) => None,
@@ -727,7 +727,7 @@ pub(crate) fn object_embed_iri_problem(iri: Option<&Value>) -> Option<String> {
 
 impl NodeSpec {
     /// The node's allowed attrs, sorted.
-    pub(crate) fn attr_names(&self) -> Vec<&'static str> {
+    pub fn attr_names(&self) -> Vec<&'static str> {
         let mut names: Vec<&'static str> =
             self.attrs.iter().flat_map(|g| g.iter().copied()).collect();
         names.sort_unstable();
@@ -747,7 +747,7 @@ impl NodeSpec {
 }
 
 impl MarkSpec {
-    pub(crate) fn attr_names(&self) -> Vec<&'static str> {
+    pub fn attr_names(&self) -> Vec<&'static str> {
         let mut names = self.attrs.to_vec();
         names.sort_unstable();
         names
@@ -755,7 +755,7 @@ impl MarkSpec {
 }
 
 /// Allowed attrs for a node type, or None for a type outside the contract.
-pub(crate) fn allowed_attrs(name: &str) -> Option<Vec<&'static str>> {
+pub fn allowed_attrs(name: &str) -> Option<Vec<&'static str>> {
     node_spec(name).map(NodeSpec::attr_names)
 }
 
@@ -814,7 +814,7 @@ fn contract_content() -> Value {
 }
 
 /// Object keys sorted at every depth; array order kept.
-pub(crate) fn canonical_json(value: &Value) -> Value {
+pub fn canonical_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
@@ -847,18 +847,28 @@ static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
 });
 
 /// The contract with its sha256 (canonical key order).
-pub(crate) fn contract_snapshot() -> &'static Value {
+pub fn contract_snapshot() -> &'static Value {
     &CONTRACT
 }
 
-pub(crate) fn contract_sha256() -> &'static str {
+pub fn contract_sha256() -> &'static str {
     CONTRACT["sha256"]
         .as_str()
         .expect("contract carries sha256")
 }
 
+/// The committed file `block-contract.v1.json`, as bytes the crate was built with (the root's drift test reads it here).
+#[doc(hidden)]
+pub const CONTRACT_FILE_TEXT: &str = include_str!("block-contract.v1.json");
+
+/// Where `block-contract.v1.json` lives on disk (`BLOCK_CONTRACT_WRITE` rewrites it there).
+#[doc(hidden)]
+pub fn contract_file_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crdt_engine/block-contract.v1.json")
+}
+
 /// The committed bytes of `block-contract.v1.json`.
-pub(crate) fn contract_file_text() -> String {
+pub fn contract_file_text() -> String {
     format!(
         "{}\n",
         serde_json::to_string_pretty(contract_snapshot()).expect("contract serializes")
@@ -866,7 +876,7 @@ pub(crate) fn contract_file_text() -> String {
 }
 
 /// `{contractVersion, sha256}` for status surfaces.
-pub(crate) fn contract_status() -> Value {
+pub fn contract_status() -> Value {
     json!({"schema": CONTRACT_SCHEMA, "contractVersion": CONTRACT_VERSION, "sha256": contract_sha256()})
 }
 
@@ -877,13 +887,13 @@ pub(crate) fn contract_status() -> Value {
 /// Normalise a document's top-level block list. Returns the normalised blocks
 /// and the receipts (`warnings`). `seed` must be stable for the write (the
 /// operation id) so minted block ids replay identically.
-pub(crate) fn normalise_doc_content(nodes: &[Value], seed: &str) -> (Vec<Value>, Vec<String>) {
+pub fn normalise_doc_content(nodes: &[Value], seed: &str) -> (Vec<Value>, Vec<String>) {
     normalise_doc_content_at(nodes, seed, "content")
 }
 
 /// As `normalise_doc_content`, with a caller-chosen path prefix
 /// (`blocks` for a blocks array).
-pub(crate) fn normalise_doc_content_at(
+pub fn normalise_doc_content_at(
     nodes: &[Value],
     seed: &str,
     prefix: &str,
@@ -904,7 +914,7 @@ pub(crate) fn normalise_doc_content_at(
 /// an id no room holds (IDLESS-BLOCKS, 2026-10-25). The id is seeded by the operation id and the
 /// block's path in the carrier, so a replayed operation mints the same ids; a block that has an id
 /// keeps it, and a node of a type gardend does not mint (tables, cells, lists) is left alone.
-pub(crate) fn mint_missing_block_ids(nodes: &mut [Value], seed: &str, prefix: &str) -> Vec<String> {
+pub fn mint_missing_block_ids(nodes: &mut [Value], seed: &str, prefix: &str) -> Vec<String> {
     let seed = format!("{seed}#idless");
     let mut ctx = Normaliser {
         seed: &seed,
@@ -955,7 +965,7 @@ fn mint_missing_in(
 }
 
 /// True for a warning that records a rewrite (not a preserved note).
-pub(crate) fn is_rewrite_warning(warning: &str) -> bool {
+pub fn is_rewrite_warning(warning: &str) -> bool {
     warning.starts_with("block-contract known-equivalent")
         || warning.starts_with("block-contract unknown")
 }

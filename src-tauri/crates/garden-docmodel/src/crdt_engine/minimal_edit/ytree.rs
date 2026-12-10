@@ -63,7 +63,7 @@ fn kind_tag(out: &Out) -> &'static str {
 }
 
 /// For each named root map: make the current root equal to the target's (an absent target root = empty).
-pub(crate) fn restore_map_roots<T: ReadTxn>(
+pub fn restore_map_roots<T: ReadTxn>(
     txn: &mut TransactionMut<'_>,
     roots: &[&str],
     target: &T,
@@ -99,7 +99,7 @@ fn clear_map(txn: &mut TransactionMut<'_>, map: &MapRef) -> OpCounts {
 
 /// Recursive map restore: equal Any values untouched; nested maps and arrays recursed into; differing
 /// values replaced (deep copy through `yrs::types::AsPrelim::as_prelim`); keys absent from the target removed.
-pub(crate) fn restore_map<T: ReadTxn>(
+pub fn restore_map<T: ReadTxn>(
     txn: &mut TransactionMut<'_>,
     current: &MapRef,
     target_txn: &T,
@@ -147,7 +147,7 @@ pub(crate) fn restore_map<T: ReadTxn>(
 }
 
 /// Array restore by Myers over each element's canonical JSON.
-pub(crate) fn restore_array<T: ReadTxn>(
+pub fn restore_array<T: ReadTxn>(
     txn: &mut TransactionMut<'_>,
     current: &ArrayRef,
     target_txn: &T,

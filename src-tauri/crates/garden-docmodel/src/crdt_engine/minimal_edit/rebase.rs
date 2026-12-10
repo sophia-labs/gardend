@@ -131,7 +131,7 @@ fn seg_children<'a>(segs: &[Seg], children: &'a [DesiredChild], seg: usize) -> &
 /// `base`: the record's `tiptapJson` at the expected revision (what `read_document` served). Per top-level
 /// block: agent left it as in base -> take current (the person's edit survives); current still equals base
 /// -> take desired; both changed -> take current (the person wins, Q2) and name the block in `conflicts`.
-pub(crate) fn rebase_on_live(
+pub fn rebase_on_live(
     base: &DesiredFragment,
     current: &CurrentFragment,
     desired: DesiredFragment,

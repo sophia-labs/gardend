@@ -39,7 +39,7 @@ use crate::crdt_engine::{block_contract, builder, content_parse, markdown_export
 
 const CORPUS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../prototypes/ontology-to-lean/differential/corpus/tree-edit.json"
+    "/../../../prototypes/ontology-to-lean/differential/corpus/tree-edit.json"
 ));
 
 /// A fixed writer id, so two builds of one scenario encode to the same bytes (T4).
@@ -865,7 +865,7 @@ fn emit_rust_tree_edit_delta() {
     }
 
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../prototypes/ontology-to-lean/differential/out");
+        .join("../../../prototypes/ontology-to-lean/differential/out");
     std::fs::create_dir_all(&dir).expect("mkdir differential/out");
     let path = dir.join("rust-tree-edit.json");
     let body = serde_json::to_vec_pretty(&json!(first)).expect("serialize delta");

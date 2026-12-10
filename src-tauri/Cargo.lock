@@ -2694,6 +2694,7 @@ dependencies = [
  "flate2",
  "fs4",
  "futures-util",
+ "garden-docmodel",
  "garden-ledger",
  "garden-text",
  "hmac 0.12.1",
@@ -2748,6 +2749,23 @@ dependencies = [
  "yrs",
  "zip 8.6.0",
  "zstd",
+]
+
+[[package]]
+name = "garden-docmodel"
+version = "0.1.4"
+dependencies = [
+ "log",
+ "oxigraph",
+ "pulldown-cmark",
+ "regex",
+ "roxmltree",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+ "yrs",
 ]
 
 [[package]]

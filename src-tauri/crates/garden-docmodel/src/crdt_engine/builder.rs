@@ -25,7 +25,7 @@ pub fn ydoc_from_tiptap_json(tiptap_json: &Value) -> Doc {
     doc
 }
 
-pub(crate) fn append_nodes<F: XmlFragment>(
+pub fn append_nodes<F: XmlFragment>(
     txn: &mut TransactionMut<'_>,
     parent: &F,
     nodes: &[Value],
@@ -38,7 +38,7 @@ pub(crate) fn append_nodes<F: XmlFragment>(
 /// Insert one TipTap node at `index` of `parent`, in exactly the shape `append_node` builds (one Y.XmlText
 /// per non-empty text node, null attrs skipped). `append_node` is left untouched; for a fresh parent,
 /// inserting nodes at 0, 1, 2… yields byte-identical structure to `append_nodes`.
-pub(crate) fn insert_node_at<F: XmlFragment>(
+pub fn insert_node_at<F: XmlFragment>(
     txn: &mut TransactionMut<'_>,
     parent: &F,
     index: u32,
@@ -126,7 +126,7 @@ fn marks_to_attrs(marks: Option<&Value>) -> Option<Attrs> {
     Some(attrs)
 }
 
-pub(crate) fn json_to_any(value: &Value) -> Any {
+pub fn json_to_any(value: &Value) -> Any {
     match value {
         Value::Null => Any::Null,
         Value::Bool(b) => Any::Bool(*b),

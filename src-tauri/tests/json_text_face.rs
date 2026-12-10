@@ -25,10 +25,8 @@
 //! then the exporter. The store leg, through the real MCP handlers and the
 //! HTTP export route, is the lib test `json_text_face_store_tests`.
 
-#[path = "../src/crdt_engine/content_parse.rs"]
-mod content_parse;
-#[path = "../src/crdt_engine/markdown_export.rs"]
-mod markdown_export;
+use garden_docmodel::crdt_engine::content_parse;
+use garden_docmodel::crdt_engine::markdown_export;
 
 use serde_json::{json, Value};
 

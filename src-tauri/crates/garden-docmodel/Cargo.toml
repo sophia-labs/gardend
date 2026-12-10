@@ -1,0 +1,31 @@
+[package]
+name = "garden-docmodel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The pure document model: TipTap JSON <-> Y.Doc, minimal edits, the block contract, markdown and HTML parsing and export."
+
+[lib]
+name = "garden_docmodel"
+path = "src/lib.rs"
+
+[features]
+desktop = []
+headless = []
+test-support = []
+
+[dependencies]
+yrs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+regex.workspace = true
+pulldown-cmark.workspace = true
+roxmltree.workspace = true
+scraper.workspace = true
+log.workspace = true
+oxigraph.workspace = true

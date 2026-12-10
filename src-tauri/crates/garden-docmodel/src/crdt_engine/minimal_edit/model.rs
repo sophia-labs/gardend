@@ -20,7 +20,7 @@ use super::types::{
 
 /// Inline node tags: children of a textblock that are Y.XmlElements beside Y.XmlText (projection.rs:57
 /// plus the contract's other inline atoms): hardBreak, mathInline, footnote, wikilink, citation, tagChip.
-pub(crate) fn is_inline_tag(tag: &str) -> bool {
+pub fn is_inline_tag(tag: &str) -> bool {
     matches!(
         tag,
         "hardBreak" | "mathInline" | "footnote" | "wikilink" | "citation" | "tagChip"
@@ -28,7 +28,7 @@ pub(crate) fn is_inline_tag(tag: &str) -> bool {
 }
 
 /// `data-block-id`, else `blockId`; non-empty strings only (block_ops.rs:523-533).
-pub(crate) fn block_id(attrs: &Map<String, Value>) -> Option<String> {
+pub fn block_id(attrs: &Map<String, Value>) -> Option<String> {
     let id = match attrs.get("data-block-id") {
         None | Some(Value::Null) => attrs.get("blockId"),
         id => id,
@@ -252,7 +252,7 @@ fn des_parts(children: &[DesiredChild], policy: &WritePolicy) -> Vec<(u8, u64)> 
 // ---------------------------------------------------------------------------
 
 /// Read the whole `content` fragment. Never mutates. O(elements + chars).
-pub(crate) fn read_fragment<T: ReadTxn>(
+pub fn read_fragment<T: ReadTxn>(
     txn: &T,
     fragment: &XmlFragmentRef,
     policy: &WritePolicy,
@@ -264,7 +264,7 @@ pub(crate) fn read_fragment<T: ReadTxn>(
 
 /// Read one parent's children (the fragment or an element). A nested fragment among the children does not
 /// occur in garden documents and is not modelled.
-pub(crate) fn read_children<T: ReadTxn, P: XmlFragment>(
+pub fn read_children<T: ReadTxn, P: XmlFragment>(
     txn: &T,
     parent: &P,
     policy: &WritePolicy,
@@ -350,7 +350,7 @@ fn read_text<T: ReadTxn>(txn: &T, text: yrs::XmlTextRef) -> CurrentText {
 
 /// Desired model of a TipTap `content` array. Consecutive text nodes become one `DesiredChild::Text`;
 /// empty text nodes are dropped (builder.rs:42-44 skips them too).
-pub(crate) fn desired_from_tiptap_nodes(nodes: &[Value], policy: &WritePolicy) -> DesiredFragment {
+pub fn desired_from_tiptap_nodes(nodes: &[Value], policy: &WritePolicy) -> DesiredFragment {
     DesiredFragment {
         children: desired_children(nodes, policy),
     }
@@ -452,7 +452,7 @@ fn run_json(run: &TextRun) -> Value {
 
 /// The TipTap JSON of a current node (tag, raw attrs, children; each text run one text node with its raw
 /// marks). Equal to what `projection::ydoc_to_tiptap_json` would give for that node.
-pub(crate) fn current_node_json(node: &CurrentNode) -> Value {
+pub fn current_node_json(node: &CurrentNode) -> Value {
     let mut out = Map::new();
     out.insert("type".into(), Value::String(node.tag.clone()));
     if !node.attrs.is_empty() {
@@ -475,7 +475,7 @@ pub(crate) fn current_node_json(node: &CurrentNode) -> Value {
 }
 
 /// A current child as a desired child with the same content (used by the rebase to keep a live edit).
-pub(crate) fn current_child_to_desired(child: &CurrentChild, policy: &WritePolicy) -> DesiredChild {
+pub fn current_child_to_desired(child: &CurrentChild, policy: &WritePolicy) -> DesiredChild {
     match child {
         CurrentChild::Text(text) => DesiredChild::Text(text.runs.clone()),
         CurrentChild::Element(node) => {
@@ -522,14 +522,14 @@ fn build_segments(len: usize, inline: impl Fn(usize) -> bool) -> Vec<Seg> {
 
 /// Segment a current children list: each block element is a Node; each maximal run of Text children and
 /// inline-tag elements is one Inline segment.
-pub(crate) fn segments_cur(children: &[CurrentChild]) -> Vec<Seg> {
+pub fn segments_cur(children: &[CurrentChild]) -> Vec<Seg> {
     build_segments(children.len(), |index| match &children[index] {
         CurrentChild::Text(_) => true,
         CurrentChild::Element(node) => is_inline_tag(&node.tag),
     })
 }
 
-pub(crate) fn segments_des(children: &[DesiredChild]) -> Vec<Seg> {
+pub fn segments_des(children: &[DesiredChild]) -> Vec<Seg> {
     build_segments(children.len(), |index| match &children[index] {
         DesiredChild::Text(_) => true,
         DesiredChild::Element(node) => is_inline_tag(&node.tag),
@@ -555,7 +555,7 @@ fn char_units(
 
 /// Units of current children `range` (an Inline segment): every char of every Y.XmlText (CurText origin,
 /// byte offsets), every inline atom one CurAtom unit. Atoms are not expanded to images here.
-pub(crate) fn units_cur(
+pub fn units_cur(
     children: &[CurrentChild],
     range: Range<usize>,
     policy: &WritePolicy,
@@ -593,7 +593,7 @@ pub(crate) fn units_cur(
     out
 }
 
-pub(crate) fn units_des(
+pub fn units_des(
     children: &[DesiredChild],
     range: Range<usize>,
     policy: &WritePolicy,
@@ -630,7 +630,7 @@ pub(crate) fn units_des(
 
 /// Hash of an inline unit sequence under the policy: keys plus stated marks. Equal for equal content
 /// whatever the Y.XmlText segmentation (DESIGN I1 on builder-shaped documents).
-pub(crate) fn inline_hash(units: &[Unit], policy: &WritePolicy) -> u64 {
+pub fn inline_hash(units: &[Unit], policy: &WritePolicy) -> u64 {
     let mut hasher = InlineHasher::new();
     // units of one run share one Arc: hash its marks once
     let mut last: Option<(Arc<MarkSet>, u64)> = None;

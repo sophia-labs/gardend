@@ -18,8 +18,7 @@
 //! content_parse.rs is pub(crate) in the library, so it is compiled directly
 //! into this test crate via #[path] (it only depends on external crates).
 
-#[path = "../src/crdt_engine/content_parse.rs"]
-mod content_parse;
+use garden_docmodel::crdt_engine::content_parse;
 
 use serde_json::{json, Value};
 use std::fs;

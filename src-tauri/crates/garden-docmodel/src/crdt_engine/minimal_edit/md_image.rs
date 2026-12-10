@@ -59,7 +59,7 @@ fn round_trip(nodes: Vec<Value>) -> Option<Vec<Value>> {
 /// Export `node` alone (`markdown_export::tiptap_json_to_markdown`), parse it back
 /// (`content_parse::parse_write_content_for_operation(md, Some("markdown"), "md-image")`), normalise it
 /// (`block_contract::normalise_doc_content`) and hash the result with `policy`.
-pub(crate) fn block_image(node: &Value, policy: &WritePolicy) -> Image {
+pub fn block_image(node: &Value, policy: &WritePolicy) -> Image {
     // Markdown cannot say these at all, whatever the write's own format: a markdown write omits them.
     if !node_expressible(SourceFormat::Markdown, node_type(node)) {
         return Image::Unexpressible;
@@ -113,7 +113,7 @@ fn first_block_units(blocks: &[Value], policy: &WritePolicy) -> Vec<UnitKey> {
 
 /// The image of one inline atom (export a paragraph holding the atom between two sentinel letters; read the
 /// parsed paragraph's units).
-pub(crate) fn inline_atom_image(atom: &Value, policy: &WritePolicy) -> AtomImage {
+pub fn inline_atom_image(atom: &Value, policy: &WritePolicy) -> AtomImage {
     if !node_expressible(SourceFormat::Markdown, node_type(atom)) {
         return AtomImage::Unexpressible;
     }
