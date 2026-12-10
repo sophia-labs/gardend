@@ -286,3 +286,11 @@ security-framework.workspace = true
 # four files (`git log -- vendor/oxigraph`); a version bump rebases those four files.
 [patch.crates-io]
 oxigraph = { path = "vendor/oxigraph" }
+
+# Dev and test builds: line tables only for our crates (backtraces keep file and line), none for dependencies. Full
+# debug info for a debugger session: CARGO_PROFILE_DEV_DEBUG=true. The release profile is unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
