@@ -15,9 +15,9 @@ pub(crate) mod awareness;
 #[doc(hidden)]
 pub mod block_ops;
 pub(crate) mod content_parity;
-pub(crate) use garden_docmodel::crdt_engine::{content_parse, markdown_export, minimal_edit};
-pub use garden_docmodel::crdt_engine::{builder, projection};
 pub(crate) use content_parse::block_contract;
+pub use garden_docmodel::crdt_engine::{builder, projection};
+pub(crate) use garden_docmodel::crdt_engine::{content_parse, markdown_export, minimal_edit};
 #[cfg(test)]
 mod block_contract_tests;
 pub(crate) mod convergent;
@@ -45,12 +45,12 @@ pub mod workspace_ops;
 
 #[cfg(test)]
 mod comment_anchoring_tests;
-#[cfg(test)]
-mod flow_board_seed_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod document_write_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod flow_board_flush_tests;
+#[cfg(test)]
+mod flow_board_seed_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod persistence_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]

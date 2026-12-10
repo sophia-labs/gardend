@@ -3,7 +3,6 @@
 
 use serde_json::{json, Value};
 use yrs::types::ToJson;
-use yrs::updates::decoder::Decode;
 use yrs::{Any, Array, ArrayPrelim, Doc, Map, MapPrelim, ReadTxn, StateVector, Transact, WriteTxn};
 
 use super::ytree::{restore_array, restore_map, restore_map_roots};

@@ -25,11 +25,7 @@ pub fn ydoc_from_tiptap_json(tiptap_json: &Value) -> Doc {
     doc
 }
 
-pub fn append_nodes<F: XmlFragment>(
-    txn: &mut TransactionMut<'_>,
-    parent: &F,
-    nodes: &[Value],
-) {
+pub fn append_nodes<F: XmlFragment>(txn: &mut TransactionMut<'_>, parent: &F, nodes: &[Value]) {
     for node in nodes {
         append_node(txn, parent, node);
     }
