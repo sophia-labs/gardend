@@ -20,6 +20,9 @@
 #                                        BUILDBOX_SHRUBBERY / BUILDBOX_VEHICLE / BUILDBOX_CHOREOGRAPH. --only patches
 #                                        that part into the installed app, no Rust at all
 #   scripts/buildbox status              the key, the warm directory, its size, whether a build holds the lock
+#   scripts/buildbox tidy [--force] [--dry-run]
+#                                        remove every build of our own packages once deps/ holds BUILDBOX_TIDY_AT files
+#                                        (default 30000; --force: now). The gate runs it first
 #   scripts/buildbox serve [seconds]     background warmer: every N seconds (default 1800) fetch origin/main and, when it
 #                                        has moved since the last warm, prebuild it
 #                                        (BUILDBOX_WARM, default release: the profiles it prebuilds, e.g. "debug release")
@@ -271,8 +274,32 @@ cmd_warnings() {
   grep -m1 '^Rust warning budget' "$LOG" >&2 || true
 }
 
+# ---- tidy: our own packages' old builds -------------------------------------------------------------------------------
+# A rebuild of one of our crates leaves its old object files in deps/: macOS keeps them beside the binary for the
+# debugger, and incremental builds name them by content, so a rebuild adds files and removes none. Each feature or
+# profile variant adds its own copy. On 2026-12-10, deps/ held 26,595 files a day after a clean start, 18,301 of them
+# object files, nearly all ours; launches slow as that count grows (setup(), above). Past TIDY_AT files, cargo removes
+# every build of our workspace packages (all variants, both profiles). The next build compiles them again, in minutes;
+# the registry dependencies, the slow part, stay.
+TIDY_AT=${BUILDBOX_TIDY_AT:-30000}
+deps_count() { ls -f "$BOX/build/debug/deps" 2>/dev/null | wc -l | tr -d ' '; }
+cmd_tidy() { # [--force] [cargo clean arguments, e.g. --dry-run]
+  local force= n pkgs=() p
+  if [[ ${1:-} == --force ]]; then force=1; shift; fi
+  n=$(deps_count)
+  if [[ -z $force ]] && ((n < TIDY_AT)); then say "tidy: deps/ holds $n files (tidies at $TIDY_AT)"; return 0; fi
+  for p in $(cd "$SRC" && "$CARGO" metadata --locked --no-deps --format-version 1 --manifest-path "$MANIFEST" |
+             python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))'); do
+    pkgs+=(-p "$p")
+  done
+  ((${#pkgs[@]})) || die "tidy: cargo metadata listed no workspace packages"
+  logged tidy "$CARGO" clean --manifest-path "$MANIFEST" "${pkgs[@]}" "$@"
+  say "tidy: deps/ held $n files, now $(deps_count)"
+}
+
 cmd_gate() {
   local t0=$SECONDS
+  cmd_tidy  # first, so the gate never runs its tests from a folder that slows every launch
   # --all: every workspace member, not just the root package (garden-ledger went unchecked before).
   logged fmt "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
   cmd_check
@@ -317,6 +344,7 @@ cmd_status() {
   echo "key        $KEY"
   echo "home       $HOME_DIR"
   echo "target     $TARGET ($(du -sh "$TARGET" 2>/dev/null | cut -f1))"
+  echo "build-dir  $BOX/build ($(du -sh "$BOX/build" 2>/dev/null | cut -f1)); deps/ $(deps_count) files, tidied past $TIDY_AT"
   echo "sccache    $(command -v sccache || echo 'not installed (optional)')"
   [[ -d $BOX/lock ]] && echo "lock       held by pid $(cat "$BOX/lock/pid" 2>/dev/null)" || echo "lock       free"
   echo "last log   $(ls -t "$LOGS" 2>/dev/null | head -1)"
@@ -388,7 +416,7 @@ main() {
     app)
       # --only rebuilds no Rust, so it needs neither the lock nor the tree
       if [[ " $* " == *" --only "* ]]; then setup; cmd_app "$@"; return; fi ;;
-    build|test|check|gate|warnings|_warm) ;;
+    build|test|check|gate|warnings|tidy|_warm) ;;
     *) usage >&2; die "unknown command: $cmd" ;;
   esac
   command -v rsync >/dev/null || die "rsync is required"
