@@ -5,9 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST_PATH="${GARDEN_RUST_MANIFEST_PATH:-$ROOT_DIR/src-tauri/Cargo.toml}"
 CARGO_BIN="${CARGO:-cargo}"
 
-# Baseline after the CRDT durability follow-up: 274 dead_code + 7 unused_imports + 3 unused_mut.
-# Reductions pass and should ratchet this number downward; increases fail.
-DEFAULT_WARNING_BUDGET=284
+# The headless lib and examples, as `scripts/buildbox warnings` (and so the gate) checks them. 2026-12-09: 228 (dead_code
+# 189, unused_imports 33, noop_method_call 2, and one each of dropping_copy_types, private_interfaces, unused_must_use,
+# unused_mut). Reductions pass and should ratchet this number down in the same commit; increases fail.
+# Note: moving modules into workspace crates widens pub(crate) to pub, which hides dead code (docs/workspace-crates.md).
+DEFAULT_WARNING_BUDGET=228
 WARNING_BUDGET="${GARDEN_RUST_WARNING_BUDGET:-$DEFAULT_WARNING_BUDGET}"
 
 if ! [[ "$WARNING_BUDGET" =~ ^[0-9]+$ ]]; then

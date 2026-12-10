@@ -11,7 +11,9 @@
 #                                        desktop build instead. Extra arguments go to cargo (-p crate, --lib, ...)
 #   scripts/buildbox test [filter...]    the headless lib tests of every workspace crate (no filter: the whole battery, as CI
 #                                        runs it). With -p/--package in the arguments, only that crate
-#   scripts/buildbox gate                fmt + check + lib tests + build: what CONTRIBUTING asks before a PR
+#   scripts/buildbox gate                fmt + check + warning budget + lib tests + build: what CONTRIBUTING asks before a PR
+#   scripts/buildbox warnings            the warning budget alone: headless check, warnings counted against
+#                                        scripts/check-rust-warning-budget.sh (more than the budget fails)
 #   scripts/buildbox app [--install] [--only ui|services]
 #                                        Sophia.app (shell/build-app.sh) around the warm release gardend: the UI, chat and
 #                                        Sophia Compute from --shrubbery/--vehicle/--choreograph <dir>, else
@@ -241,11 +243,19 @@ cmd_test() {
   return $rc
 }
 
+# The ratchet: the headless check's warnings, counted from cargo's JSON, against the budget in
+# scripts/check-rust-warning-budget.sh. More fails; fewer passes and says so, and the budget is lowered by hand.
+cmd_warnings() {
+  logged warnings bash scripts/check-rust-warning-budget.sh --locked --keep-going "${FEATURES[@]}" --lib --examples "$@"
+  grep -m1 '^Rust warning budget' "$LOG" >&2 || true
+}
+
 cmd_gate() {
   local t0=$SECONDS
   # --all: every workspace member, not just the root package (garden-ledger went unchecked before).
   logged fmt "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
   cmd_check
+  cmd_warnings
   # test-support must never reach the shipped gardend (docs/workspace-crates.md, Tripwires); cargo tree only, no compile.
   logged tripwires bash scripts/check-test-support.sh
   # The desktop (tauri) build must keep compiling beside headless. Skip with BUILDBOX_SKIP_DESKTOP_CHECK=1 where the
@@ -357,7 +367,7 @@ main() {
     app)
       # --only rebuilds no Rust, so it needs neither the lock nor the tree
       if [[ " $* " == *" --only "* ]]; then setup; cmd_app "$@"; return; fi ;;
-    build|test|check|gate|_warm) ;;
+    build|test|check|gate|warnings|_warm) ;;
     *) usage >&2; die "unknown command: $cmd" ;;
   esac
   command -v rsync >/dev/null || die "rsync is required"
