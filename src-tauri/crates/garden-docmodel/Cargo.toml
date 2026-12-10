@@ -12,10 +12,6 @@ description = "The pure document model: TipTap JSON <-> Y.Doc, minimal edits, th
 name = "garden_docmodel"
 path = "src/lib.rs"
 
-[features]
-desktop = []
-headless = []
-
 [dependencies]
 yrs.workspace = true
 serde.workspace = true
