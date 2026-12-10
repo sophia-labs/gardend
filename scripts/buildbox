@@ -76,6 +76,11 @@ setup() {
   SRC=$BOX/src TARGET=$BOX/target LOGS=$BOX/logs
   mkdir -p "$SRC" "$TARGET" "$LOGS"
   export CARGO_TARGET_DIR=$TARGET CARGO_TERM_COLOR=never
+  # Our own build-dir (cargo's intermediate artifacts, test binaries included), not a machine-wide one from
+  # ~/.cargo/config.toml. macOS's launch check slows with the number of files beside the binary: from a shared
+  # build-dir of 160,562 files, 16 launches of one test binary took 11 s; the same bytes from a small folder 0.5 s
+  # (2026-12-10). It also keeps one key's artifacts in one folder, removed with that key.
+  export CARGO_BUILD_BUILD_DIR=$BOX/build
   export CARGO_PROFILE_RELEASE_INCREMENTAL=${CARGO_PROFILE_RELEASE_INCREMENTAL:-true}
   if command -v sccache >/dev/null 2>&1; then
     export RUSTC_WRAPPER=sccache SCCACHE_DIR=$BOX/sccache CARGO_INCREMENTAL=0
