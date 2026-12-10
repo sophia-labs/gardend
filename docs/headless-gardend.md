@@ -154,7 +154,8 @@ Sophia is ready.
 - When stderr is not a terminal (a service log), the key is left out of the
   printed link. `gardend url [--profile <dir>]` prints the full link at any time.
 
-Ctrl-C (SIGTERM) stops it after the final flush.
+Ctrl-C (SIGTERM) stops it after the final flush. Pressed while it is still starting, Ctrl-C is remembered and the stop
+runs as soon as it has started; a second Ctrl-C during the start ends the process at once (exit 130), as a kill would.
 
 ### `gardend token`
 

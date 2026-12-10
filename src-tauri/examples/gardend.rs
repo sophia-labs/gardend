@@ -381,6 +381,10 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(runtime));
     garden_lib::headless::async_runtime::set(runtime.handle().clone());
     log::info!("tokio runtime: {worker_threads} workers, max 128 blocking threads");
+    // Arm SIGTERM and SIGINT now, before the boot status socket, hydrate, the boot hooks and the loopback manifest: a
+    // stop signal that arrives during boot is remembered, and the stop sequence runs when boot reaches its wait.
+    #[cfg(not(feature = "desktop"))]
+    garden_lib::headless::async_runtime::block_on(async { arm_shutdown_signals() });
     if object_cell {
         // Process up is not ready: bind the API's address now and answer /health on it
         // (503 "starting", with the phase and its progress) through hydrate and replay; the
@@ -573,7 +577,8 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         // its forced publish: a signal/idle drain that raced this call would
         // see non-quiescent state and correctly wait. Structurally this
         // cannot race today (the shutdown wait-loop below has not even
-        // started yet — signal handling itself is not installed until
+        // started yet — a stop signal that arrives now is only remembered
+        // (`arm_shutdown_signals`); it is acted on when
         // `wait_for_shutdown_signal` runs, further down), but the lease makes
         // that invariant self-enforcing rather than merely true by the
         // current placement of this code.
@@ -2089,24 +2094,129 @@ fn activity_counts(
     }
 }
 
-/// Wait for either SIGTERM (Kubernetes pod delete) or ctrl_c.
+/// SIGTERM and SIGINT, listened for from process start, and counted.
+///
+/// Why from the start: until a listener exists, the operating system's default action for SIGTERM kills the process
+/// at once. The listeners used to be made inside `wait_for_shutdown_signal`, which first runs after boot has
+/// finished, so a SIGTERM during boot (or in the moment between the loopback manifest appearing and the wait
+/// starting) ended the process with signal 15 and no stop sequence. Now a signal that arrives before anyone waits is
+/// remembered: the first wait returns at once, and the stop sequence runs from a fully booted process, as for any
+/// other stop. Boot is not interrupted.
+///
+/// The one exception is for a person at a terminal: a second SIGINT (Ctrl-C) while boot is still running ends the
+/// process at once with exit code 130, as the default action would have. A boot can take minutes on a large home,
+/// and Ctrl-C must not look dead. SIGTERM, which supervisors send, never does this: a supervisor that gives up
+/// sends SIGKILL.
 #[cfg(all(not(feature = "desktop"), unix))]
-async fn wait_for_shutdown_signal() {
+struct ShutdownSignals {
+    /// How many stop signals have arrived since process start.
+    arrived: tokio::sync::watch::Sender<u64>,
+    /// How many of them a wait has returned for. Never more than `arrived`.
+    consumed: std::sync::atomic::AtomicU64,
+    /// False until the first wait starts: boot is still running.
+    waited: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(not(feature = "desktop"), unix))]
+static SHUTDOWN_SIGNALS: std::sync::OnceLock<ShutdownSignals> = std::sync::OnceLock::new();
+
+/// Start listening for SIGTERM and SIGINT. Must run inside the tokio runtime, once, at process start. A failure is
+/// logged and leaves the operating system's default actions in place.
+#[cfg(all(not(feature = "desktop"), unix))]
+fn arm_shutdown_signals() {
+    use std::sync::atomic::Ordering;
     use tokio::signal::unix::{signal, SignalKind};
-    let mut sigterm = match signal(SignalKind::terminate()) {
-        Ok(stream) => stream,
+    if SHUTDOWN_SIGNALS.get().is_some() {
+        return;
+    }
+    let listeners = signal(SignalKind::terminate())
+        .and_then(|sigterm| signal(SignalKind::interrupt()).map(|sigint| (sigterm, sigint)));
+    let (mut sigterm, mut sigint) = match listeners {
+        Ok(listeners) => listeners,
         Err(error) => {
-            log::error!("install SIGTERM handler failed: {error}; falling back to ctrl_c only");
-            let _ = tokio::signal::ctrl_c().await;
+            log::error!("install SIGTERM and SIGINT listeners failed: {error}");
             return;
         }
     };
-    tokio::select! {
-        _ = sigterm.recv() => log::info!("SIGTERM received"),
-        result = tokio::signal::ctrl_c() => {
-            if let Err(error) = result {
-                log::error!("ctrl_c listener failed: {error}");
+    let (arrived, _) = tokio::sync::watch::channel(0u64);
+    let signals = SHUTDOWN_SIGNALS.get_or_init(|| ShutdownSignals {
+        arrived,
+        consumed: std::sync::atomic::AtomicU64::new(0),
+        waited: std::sync::atomic::AtomicBool::new(false),
+    });
+    garden_lib::headless::async_runtime::spawn(async move {
+        let mut interrupts_during_boot = 0u32;
+        loop {
+            let interrupt = tokio::select! {
+                received = sigterm.recv() => {
+                    if received.is_none() { break; }
+                    log::info!("SIGTERM received");
+                    false
+                }
+                received = sigint.recv() => {
+                    if received.is_none() { break; }
+                    log::info!("SIGINT received");
+                    true
+                }
+            };
+            signals.arrived.send_modify(|count| *count += 1);
+            if signals.waited.load(Ordering::SeqCst) {
+                continue;
             }
+            if !interrupt {
+                log::warn!(
+                    "a stop signal during boot: the stop sequence runs as soon as boot completes"
+                );
+                continue;
+            }
+            interrupts_during_boot += 1;
+            if interrupts_during_boot == 1 {
+                log::warn!(
+                    "a stop signal during boot: the stop sequence runs as soon as boot completes; \
+                     press Ctrl-C again to end the process now"
+                );
+            } else {
+                log::warn!("a second Ctrl-C during boot: ending the process now, without the stop sequence");
+                std::process::exit(130);
+            }
+        }
+    });
+}
+
+#[cfg(all(not(feature = "desktop"), not(unix)))]
+fn arm_shutdown_signals() {}
+
+/// Wait for one stop signal: SIGTERM (a supervisor's stop) or SIGINT (Ctrl-C). Returns at once for a signal that
+/// arrived since process start and that no earlier wait has returned for (see [`ShutdownSignals`]). Each signal
+/// ends one wait: the wait for the first signal, then the wait for a second one that hurries the stop.
+#[cfg(all(not(feature = "desktop"), unix))]
+async fn wait_for_shutdown_signal() {
+    use std::sync::atomic::Ordering;
+    let Some(signals) = SHUTDOWN_SIGNALS.get() else {
+        // No listeners could be made: nothing will ever arrive here, and the default actions end the process.
+        return std::future::pending::<()>().await;
+    };
+    signals.waited.store(true, Ordering::SeqCst);
+    let mut arrived = signals.arrived.subscribe();
+    loop {
+        let consumed = signals.consumed.load(Ordering::SeqCst);
+        let count = *arrived.borrow_and_update();
+        assert!(
+            consumed <= count,
+            "more stop signals consumed ({consumed}) than arrived ({count})"
+        );
+        if count > consumed {
+            let claimed = signals
+                .consumed
+                .compare_exchange(consumed, consumed + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+            if claimed {
+                return;
+            }
+            continue;
+        }
+        if arrived.changed().await.is_err() {
+            return std::future::pending::<()>().await;
         }
     }
 }

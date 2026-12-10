@@ -247,6 +247,10 @@ On SIGTERM (Cloudflare allows 15 minutes, then SIGKILL), SIGINT, or the idle rul
 | Truncate | 10 s | the truncation the checkpoint owes, and its marker, reach the sink (the Durable Object's commit already dropped those rows) |
 | Exit | | 0 |
 
+A stop signal that arrives while the cell is still booting is remembered, not lost and not fatal: the process listens
+for SIGTERM and SIGINT from its start, boot runs to its end, and the stop above then runs at once. Boot itself is not
+interrupted; a supervisor that will not wait for it sends SIGKILL, which loses nothing that was acknowledged.
+
 The defaults add up to about 9.5 minutes. A second SIGTERM or SIGINT never interrupts a file or a request: it ends the
 drain wait and, once the journal is shipped, stops waiting for the final checkpoint; the process then exits as a kill
 at that step would, which loses nothing (storage design section 4.6). If the journal could not be shipped within its

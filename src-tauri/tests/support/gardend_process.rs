@@ -276,12 +276,13 @@ impl LoopbackEndpoint {
                         std::thread::sleep(Duration::from_millis(25));
                         continue;
                     }
-                    // The manifest is written as the API comes up, just
-                    // before gardend arms its shutdown select. Give that
-                    // final boot continuation one scheduler turn so an
-                    // immediate test SIGTERM exercises graceful shutdown
-                    // instead of the OS default action.
-                    std::thread::sleep(Duration::from_millis(100));
+                    // No pause here: gardend listens for SIGTERM from process
+                    // start, so a test that sends it the moment the manifest
+                    // appears must still get the stop sequence, not the OS
+                    // default action. (A 100 ms sleep stood here while the
+                    // listener was made only after boot; under load it was
+                    // not enough, and the gate of 2026-12-09 lost four
+                    // lease tests to "signal: 15".)
                     return Some(Self {
                         port: manifest.port,
                         token: manifest.token,

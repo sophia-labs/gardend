@@ -1589,6 +1589,81 @@ async fn observe_mode_409_testifies_but_never_fences_or_exits() {
     }));
 }
 
+/// A SIGTERM that arrives while boot is still running must be remembered and
+/// answered with the stop sequence once boot completes: exit code 0, never
+/// death by the operating system's default action (`signal: 15`).
+///
+/// gardend used to make its SIGTERM listener only when boot had finished, so
+/// the default action applied until then. The window is held open here with
+/// the existing post-hydrate test delay; without it the same window is the
+/// moment between the loopback manifest appearing and the shutdown wait
+/// starting, which four tests in this file lost under load in the gate of
+/// 2026-12-09.
+#[test]
+fn sigterm_during_boot_is_remembered_and_answered_with_the_stop_sequence() {
+    let _guard = process_test_lock();
+    let root = ScratchDir::new("sigterm-during-boot");
+    let profile = root.child("profile");
+    let durable = root.child("durable");
+    process::prime_graph(&profile, "boot-stop");
+    let (mut child, log_dir) = spawn(
+        &root,
+        "boot-stop",
+        profile.clone(),
+        durable.clone(),
+        "boot-stop",
+        [
+            (
+                "GARDEN_LEASE_TEST_POST_HYDRATE_DELAY_MS".into(),
+                "3000".into(),
+            ),
+            ("RUST_LOG".into(), "info".into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    assert!(
+        process::wait_for_log(
+            &log_dir,
+            "boot-stop",
+            "stderr",
+            "TEST ONLY: delaying 3000ms",
+            Duration::from_secs(60),
+        ),
+        "gardend never reached the post-hydrate delay:\n{}",
+        process::read_log(&log_dir, "boot-stop", "stderr")
+    );
+    assert!(
+        !profile.join("loopback.json").exists(),
+        "the signal must be sent while boot is still running, before the loopback manifest exists"
+    );
+    process::send_sigterm(&child.child);
+
+    let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(60))
+        .expect("gardend should finish boot and then stop");
+    let stderr = process::read_log(&log_dir, "boot-stop", "stderr");
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "a SIGTERM during boot must end in a clean stop, got {status}:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("SIGTERM received") && stderr.contains("a stop signal during boot"),
+        "expected the signal to be logged as received during boot, got:\n{stderr}"
+    );
+    // The stop sequence ran, and from a fully booted process: the final
+    // durable flush published the graph before the exit.
+    assert!(
+        stderr.contains("gardend signal shutdown; running final durable flush"),
+        "expected the stop sequence to run for the remembered signal, got:\n{stderr}"
+    );
+    assert_eq!(
+        process::durable_current_seq(&durable),
+        Some(1),
+        "expected the final flush to publish the first snapshot, got:\n{stderr}"
+    );
+}
+
 #[test]
 fn z7_legacy_boot_runs_unfenced_with_a_warning() {
     let _guard = process_test_lock();
