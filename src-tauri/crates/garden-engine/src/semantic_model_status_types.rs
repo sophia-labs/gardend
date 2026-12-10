@@ -1,0 +1,63 @@
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticModelStatus {
+    pub provider_id: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub hf_repo: String,
+    pub dimensions: usize,
+    pub max_tokens: usize,
+    pub backend: String,
+    pub runtime: String,
+    pub default_batch_size: usize,
+    pub effective_batch_size: usize,
+    pub runtime_available: bool,
+    pub reason: Option<String>,
+    pub prepared: bool,
+    pub loaded: bool,
+    pub setup_required: bool,
+    pub config_path: String,
+    pub setup_path: String,
+    pub cache_policy: String,
+    pub cache_path: String,
+    pub prepared_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticModelDescriptor {
+    pub provider_id: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub family: String,
+    pub dimensions: usize,
+    pub max_tokens: usize,
+    pub backend: String,
+    pub task_prefixes: Vec<String>,
+    pub hf_repo: Option<String>,
+    pub runtime: String,
+    pub privacy: String,
+    pub cache_policy: String,
+    pub cache_path: String,
+    pub setup_path: String,
+    pub setup_required: bool,
+    pub prepared: bool,
+    pub loaded: bool,
+    pub prepared_at: Option<String>,
+    pub default_batch_size: usize,
+    pub effective_batch_size: usize,
+    pub speed: String,
+    pub quality: String,
+    pub available: bool,
+    pub selectable: bool,
+    pub reason: Option<String>,
+    pub setup_hint: Option<String>,
+    pub status: String,
+    pub selected: bool,
+    pub recommended: bool,
+    pub size_hint: String,
+    pub strengths: Vec<String>,
+    pub limitations: Vec<String>,
+}

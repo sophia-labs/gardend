@@ -193,8 +193,10 @@ cmd_build() {
 # `--workspace` silently overrides `-p`: cargo would compile and run everything while the caller believes one crate ran.
 # So a run that names a crate (-p, --package, before any `--`) selects that crate alone, and --workspace is left out.
 cmd_test() {
-  # The headless features belong to the garden package; the member crates have none, and cargo refuses a feature the
-  # selected package lacks. So `test -p garden-docmodel` runs without them; any selection that names garden keeps them.
+  # `--no-default-features --features headless` goes to a selection only when every package in it declares a `headless`
+  # feature: the whole workspace, or each `-p` named package (garden in src-tauri/Cargo.toml, a member in
+  # src-tauri/crates/<name>/Cargo.toml). Cargo refuses a feature the selected package lacks, so
+  # `test -p garden-docmodel` (no features) runs without them; `-p garden` and `-p garden-engine` keep them.
   local sel=(--workspace --exclude garden-ledger) pkgs=() feats=() a prev=
   for a in "$@"; do
     [[ $a == -- ]] && break
@@ -206,7 +208,12 @@ cmd_test() {
     esac
     prev=$a
   done
-  if ((${#pkgs[@]} == 0)) || [[ " ${pkgs[*]} " == *" garden "* ]]; then feats=("${FEATURES[@]}"); fi
+  feats=("${FEATURES[@]}")
+  local p mf
+  for p in ${pkgs[@]+"${pkgs[@]}"}; do
+    mf="$REPO/src-tauri/crates/$p/Cargo.toml"; [[ $p == garden ]] && mf="$REPO/src-tauri/Cargo.toml"
+    if ! grep -qE '^headless[[:space:]]*=' "$mf" 2>/dev/null; then feats=(); break; fi
+  done
   local t=("$CARGO" test --locked --manifest-path "$MANIFEST" ${feats[@]+"${feats[@]}"} ${sel[@]+"${sel[@]}"} --lib)
   if (($#)); then logged test "${t[@]}" "$@"; return; fi
   local rc=0 skips=() s

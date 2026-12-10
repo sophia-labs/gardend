@@ -9,11 +9,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8')
 const readJson = (relative) => JSON.parse(read(relative))
 
-const policy = readJson('src-tauri/src/cell_graph_boundary_policy.json')
+const policy = readJson('src-tauri/crates/garden-engine/src/cell_graph_boundary_policy.json')
 const openapi = readJson('parity/local-openapi.json')
 const effectRegistryText = read('parity/local-loopback-surface.json')
 const surface = JSON.parse(effectRegistryText)
-const mcpCatalog = readJson('src-tauri/src/mcp_tool_catalog.json')
+const mcpCatalog = readJson('src-tauri/crates/garden-engine/src/mcp_tool_catalog.json')
 const poisoned = readJson(
   'parity/fixtures/cell-graph-boundary-poisoned.json',
 )
@@ -174,7 +174,7 @@ for (const required of [
     fail(`opaque service proxy denial is missing: ${required}`)
   }
 }
-const opaqueServiceSource = read('src-tauri/src/loopback_service_routes.rs')
+const opaqueServiceSource = read('src-tauri/crates/garden-engine/src/loopback_service_routes.rs')
 const opaqueRoutes = new Set(
   [...opaqueServiceSource.matchAll(
     /\.route\(\s*"([^"]+)"\s*,\s*any\(/g,
@@ -340,12 +340,12 @@ for (const [name, effect] of mcpEffects) {
 }
 
 const bodyGraphSourceFiles = [
-  'src-tauri/src/loopback_ai_routes.rs',
-  'src-tauri/src/loopback_crdt_routes.rs',
-  'src-tauri/src/loopback_graph_routes.rs',
-  'src-tauri/src/loopback_graph_job_routes.rs',
-  'src-tauri/src/loopback_rdf_routes.rs',
-  'src-tauri/src/loopback_semantic_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_ai_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_crdt_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_graph_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_graph_job_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_rdf_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_semantic_routes.rs',
 ]
 const bodyGraphSource = bodyGraphSourceFiles.map(read).join('\n')
 const bodyRouteHandlers = new Map()
@@ -389,16 +389,16 @@ const rustFunction = (source, name) => {
 }
 
 const jobRouteSources = [
-  'src-tauri/src/loopback_graph_routes.rs',
-  'src-tauri/src/loopback_navigation_routes.rs',
-  'src-tauri/src/loopback_restore_routes.rs',
-  'src-tauri/src/loopback_semantic_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_graph_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_navigation_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_restore_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_semantic_routes.rs',
 ].map(read)
 const jobHandlerSources = [
-  'src-tauri/src/loopback_graph_job_routes.rs',
-  'src-tauri/src/loopback_navigation_read_routes.rs',
-  'src-tauri/src/loopback_restore_routes.rs',
-  'src-tauri/src/loopback_semantic_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_graph_job_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_navigation_read_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_restore_routes.rs',
+  'src-tauri/crates/garden-engine/src/loopback_semantic_routes.rs',
 ].map(read)
 const jobHandlers = policy.restJobHandlers ?? {}
 if (
@@ -432,17 +432,17 @@ for (const [operation, handler] of Object.entries(jobHandlers)) {
   }
 }
 
-const boundarySource = read('src-tauri/src/cell_graph_boundary.rs')
-const runtimeSource = read('src-tauri/src/tauri_runtime.rs')
-const serverSource = read('src-tauri/src/loopback_server.rs')
-const queueSource = read('src-tauri/src/crdt_queue.rs')
-const graphPathsSource = read('src-tauri/src/graph_paths.rs')
+const boundarySource = read('src-tauri/crates/garden-engine/src/cell_graph_boundary.rs')
+const runtimeSource = read('src-tauri/crates/garden-engine/src/tauri_runtime.rs')
+const serverSource = read('src-tauri/crates/garden-engine/src/loopback_server.rs')
+const queueSource = read('src-tauri/crates/garden-engine/src/crdt_queue.rs')
+const graphPathsSource = read('src-tauri/crates/garden-engine/src/graph_paths.rs')
 const schedulerSource = read(
-  'src-tauri/src/time_travel_interval_scheduler.rs',
+  'src-tauri/crates/garden-engine/src/time_travel_interval_scheduler.rs',
 )
-const dispatchSource = read('src-tauri/src/mcp_tool_dispatch.rs')
-const uploadSource = read('src-tauri/src/artifact_upload_service.rs')
-const wireSource = read('src-tauri/src/loopback_wire_routes.rs')
+const dispatchSource = read('src-tauri/crates/garden-engine/src/mcp_tool_dispatch.rs')
+const uploadSource = read('src-tauri/crates/garden-engine/src/artifact_upload_service.rs')
+const wireSource = read('src-tauri/crates/garden-engine/src/loopback_wire_routes.rs')
 
 const setupBody = rustFunction(runtimeSource, 'setup_core') ?? ''
 for (const anchor of [

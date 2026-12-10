@@ -23,7 +23,7 @@ const tauriRuntimePath = path.join(tauriRoot, 'src/tauri_runtime.rs')
 try {
   await fs.access(profileLockPath)
 } catch {
-  errors.push('src-tauri/src/profile_lock.rs is missing — profile-dir lock module must exist')
+  errors.push('src-tauri/crates/garden-engine/src/profile_lock.rs is missing — profile-dir lock module must exist')
 }
 try {
   const runtimeSource = await fs.readFile(tauriRuntimePath, 'utf8')

@@ -31,10 +31,10 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 
 const LIFECYCLE_JSON: &str =
-    include_str!("../src/observatory/fixtures/lifecycle_evaluation.input.json");
-const BILLING_JSON: &str = include_str!("../src/observatory/fixtures/billing_llm_dau_v1.ok.json");
-const RAW_NDJSON: &str = include_str!("../src/observatory/fixtures/valid.ndjson");
-const APPLY_SOURCE: &str = include_str!("../src/observatory/apply.rs");
+    include_str!("../crates/garden-engine/src/observatory/fixtures/lifecycle_evaluation.input.json");
+const BILLING_JSON: &str = include_str!("../crates/garden-engine/src/observatory/fixtures/billing_llm_dau_v1.ok.json");
+const RAW_NDJSON: &str = include_str!("../crates/garden-engine/src/observatory/fixtures/valid.ndjson");
+const APPLY_SOURCE: &str = include_str!("../crates/garden-engine/src/observatory/apply.rs");
 
 const MACH_NS: &str = "http://mnemosyne.dev/machine#";
 const OBS_NS: &str = "http://mnemosyne.dev/observatory#";
@@ -881,7 +881,7 @@ fn observatory_apply_catch_up_direction_4_rollup_upsert_is_subject_scoped() {
 // ---------------------------------------------------------------------------
 
 const CAPTURE_PACK_MULTI_SLICE_JSON: &str =
-    include_str!("../src/observatory/fixtures/capture_pack_usage_leverage_ratio_v1.ok.json");
+    include_str!("../crates/garden-engine/src/observatory/fixtures/capture_pack_usage_leverage_ratio_v1.ok.json");
 
 #[test]
 fn observatory_apply_multi_slice_capture_evaluations_mint_distinct_activities() {

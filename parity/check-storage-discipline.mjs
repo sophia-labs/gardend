@@ -3,7 +3,16 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 const here = path.dirname(new URL(import.meta.url).pathname)
-const rustSourceDir = path.resolve(here, '../src-tauri/src')
+// The engine's source is spread over the root shell and every member crate (src-tauri/src, src-tauri/crates/*/src):
+// a check that scanned one directory would lose coverage silently as modules move between crates.
+const srcTauri = path.resolve(here, '../src-tauri')
+const rustSourceDirs = [
+  path.join(srcTauri, 'src'),
+  ...(await fs.readdir(path.join(srcTauri, 'crates'), { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(srcTauri, 'crates', entry.name, 'src')),
+].sort()
+const rustSourceDirOf = (filePath) => rustSourceDirs.find((dir) => filePath.startsWith(dir + path.sep))
 
 async function walk(dir) {
   const entries = await fs.readdir(dir, { withFileTypes: true })
@@ -164,7 +173,7 @@ let checkedFiles = 0
 let testOnlyDirectWrites = 0
 const productionExceptions = new Map()
 
-const rustFiles = await walk(rustSourceDir)
+const rustFiles = (await Promise.all(rustSourceDirs.map((dir) => walk(dir)))).flat()
 const rustSources = new Map(await Promise.all(rustFiles.map(async (filePath) => [
   filePath,
   await fs.readFile(filePath, 'utf8'),
@@ -185,7 +194,7 @@ for (const filePath of rustFiles) {
   const testRanges = externalTestModuleFiles.has(filePath)
     ? [[0, source.length]]
     : testModuleRanges(source)
-  const relativeFile = path.relative(rustSourceDir, filePath)
+  const relativeFile = path.relative(rustSourceDirOf(filePath), filePath)
   for (const { name, pattern } of prohibitedPatterns) {
     pattern.lastIndex = 0
     let match

@@ -191,7 +191,7 @@ mod workspace_ops {
     }
 }
 
-#[path = "../src/crdt_engine/import_vault_ops.rs"]
+#[path = "../crates/garden-engine/src/crdt_engine/import_vault_ops.rs"]
 mod import_vault_ops;
 
 use import_vault_ops::{

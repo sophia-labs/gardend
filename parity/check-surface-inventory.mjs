@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -17,17 +18,31 @@ const localOpenApiPath = path.join(here, 'local-openapi.json')
 const surfaceContractsPath = path.join(here, 'surface-contracts.json')
 const mcpSchemaSnapshotPath = path.join(here, 'mcp-tool-schema-snapshot.json')
 const routeEnvelopeSnapshotPath = path.join(here, 'route-envelope-snapshot.json')
-const rustSourceDir = path.join(prototypeRoot, 'src-tauri/src')
-const localMcpCatalogPath = path.join(rustSourceDir, 'mcp_tool_catalog.json')
-const rustLoopbackScopesPath = path.join(rustSourceDir, 'loopback_scopes.rs')
-const rustLoopbackTokenGrantsPath = path.join(rustSourceDir, 'loopback_token_grants.rs')
-const rustMcpDispatchRegistryPath = path.join(rustSourceDir, 'mcp_dispatch_registry.rs')
+// The engine's source is spread over the root shell and every member crate (src-tauri/src, src-tauri/crates/*/src):
+// a name is looked up in each, and a scan covers all of them.
+const rustSourceDirs = [
+  path.join(prototypeRoot, 'src-tauri/src'),
+  ...(await fs.readdir(path.join(prototypeRoot, 'src-tauri/crates'), { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(prototypeRoot, 'src-tauri/crates', entry.name, 'src')),
+].sort()
+const rustSourcePath = (relativePath) => {
+  const found = rustSourceDirs.map((dir) => path.join(dir, relativePath)).filter((file) => fsSync.existsSync(file))
+  if (found.length !== 1) {
+    throw new Error(`${relativePath} is in ${found.length} Rust source dirs (want exactly one of ${rustSourceDirs.join(', ')})`)
+  }
+  return found[0]
+}
+const localMcpCatalogPath = rustSourcePath('mcp_tool_catalog.json')
+const rustLoopbackScopesPath = rustSourcePath('loopback_scopes.rs')
+const rustLoopbackTokenGrantsPath = rustSourcePath('loopback_token_grants.rs')
+const rustMcpDispatchRegistryPath = rustSourcePath('mcp_dispatch_registry.rs')
 const rustLoopbackScopeCatalogPaths = [
   'loopback_scope_catalog.rs',
   'loopback_system_scopes.rs',
   'loopback_workspace_scopes.rs',
   'loopback_knowledge_scopes.rs',
-].map((fileName) => path.join(rustSourceDir, fileName))
+].map((fileName) => rustSourcePath(fileName))
 
 const classification = JSON.parse(await fs.readFile(classificationPath, 'utf8'))
 const localSurface = JSON.parse(await fs.readFile(localSurfacePath, 'utf8'))
@@ -66,6 +81,10 @@ async function walk(dir, predicate) {
     }
   }
   return files
+}
+
+async function walkAll(dirs, predicate) {
+  return (await Promise.all(dirs.map((dir) => walk(dir, predicate)))).flat()
 }
 
 async function walkIfExists(dir, predicate) {
@@ -537,8 +556,8 @@ for (const filePath of hostedRouteFiles) {
   hostedRoutes.push(...parseHostedRoutes(await fs.readFile(filePath, 'utf8'), filePath))
 }
 
-const loopbackRouteFiles = await walk(
-  rustSourceDir,
+const loopbackRouteFiles = await walkAll(
+  rustSourceDirs,
   (filePath) => {
     const basename = path.basename(filePath)
     if (basename === 'loopback_router.rs' || /loopback_.*_routes\.rs$/.test(basename)) {
