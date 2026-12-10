@@ -193,12 +193,21 @@ cmd_build() {
 # `--workspace` silently overrides `-p`: cargo would compile and run everything while the caller believes one crate ran.
 # So a run that names a crate (-p, --package, before any `--`) selects that crate alone, and --workspace is left out.
 cmd_test() {
-  local sel=(--workspace --exclude garden-ledger) a
+  # The headless features belong to the garden package; the member crates have none, and cargo refuses a feature the
+  # selected package lacks. So `test -p garden-docmodel` runs without them; any selection that names garden keeps them.
+  local sel=(--workspace --exclude garden-ledger) pkgs=() feats=() a prev=
   for a in "$@"; do
     [[ $a == -- ]] && break
-    case $a in -p|-p?*|--package|--package=*|--workspace) sel=(); break ;; esac
+    case $prev in -p|--package) pkgs+=("$a") ;; esac
+    case $a in
+      -p|--package|--workspace) sel=() ;;
+      -p?*) sel=(); pkgs+=("${a#-p}") ;;
+      --package=*) sel=(); pkgs+=("${a#--package=}") ;;
+    esac
+    prev=$a
   done
-  local t=("$CARGO" test --locked --manifest-path "$MANIFEST" "${FEATURES[@]}" ${sel[@]+"${sel[@]}"} --lib)
+  if ((${#pkgs[@]} == 0)) || [[ " ${pkgs[*]} " == *" garden "* ]]; then feats=("${FEATURES[@]}"); fi
+  local t=("$CARGO" test --locked --manifest-path "$MANIFEST" ${feats[@]+"${feats[@]}"} ${sel[@]+"${sel[@]}"} --lib)
   if (($#)); then logged test "${t[@]}" "$@"; return; fi
   local rc=0 skips=() s
   for s in ${BUILDBOX_TEST_SKIP:-}; do skips+=(--skip "$s"); done  # e.g. a test that opens a macOS Keychain prompt
