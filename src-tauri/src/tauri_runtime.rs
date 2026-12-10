@@ -260,6 +260,15 @@ async fn drain_recovered_then_start_cell_services(app_handle: AppHandle) -> Resu
     }
     #[cfg(not(feature = "desktop"))]
     refuse_loopback_exposure_under_invalid_lease()?;
+    // Stop the boot-status server BEFORE the API server writes the loopback manifest. The manifest tells clients the
+    // API is there; a client that connects the moment it appears must reach the API server, not a boot server that
+    // is being shut down (its graceful stop closes a connection whose request it has not read yet: the client sees
+    // "connection reset" or an incomplete message). The socket stays bound and listening in between, so a
+    // connection made then waits in the backlog for the API server; none is refused. (Stopping it again from the
+    // API server's task, as before, is then a no-op.) Found on 2026-12-09 when the process tests stopped pausing
+    // 100 ms after the manifest appeared: 7 of 12 cell_life tests met a reset on their first /health.
+    #[cfg(not(feature = "desktop"))]
+    crate::cell_boot::stop_boot_server().await;
     start_local_loopback(app_handle.clone())?;
     #[cfg(not(feature = "desktop"))]
     if let Some(delay_ms) = std::env::var("GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_DELAY_MS")
