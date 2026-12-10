@@ -286,3 +286,9 @@ security-framework.workspace = true
 # four files (`git log -- vendor/oxigraph`); a version bump rebases those four files.
 [patch.crates-io]
 oxigraph = { path = "vendor/oxigraph" }
+
+# Dependencies are optimized in dev and test builds; our own crates are not (fast to rebuild after an edit). The tests
+# run against RocksDB, oxigraph and yrs; unoptimized, they made the storage tests take up to a minute each. Dependencies
+# rarely change, so the optimization costs one cold build. Measured in plans/2026-12-10-dev-loop/ (hub).
+[profile.dev.package."*"]
+opt-level = 2
