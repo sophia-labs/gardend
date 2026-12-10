@@ -15,7 +15,6 @@ path = "src/lib.rs"
 [features]
 desktop = []
 headless = []
-test-support = []
 
 [dependencies]
 yrs.workspace = true
