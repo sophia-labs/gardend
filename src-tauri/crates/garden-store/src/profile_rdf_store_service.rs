@@ -1,6 +1,6 @@
 use crate::app_runtime::AppHandle;
 use crate::{
-    paths::profile_dir,
+    profile_paths::profile_dir,
     storage::{create_dir_all, display_path},
 };
 use oxigraph::store::Store;
