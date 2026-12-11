@@ -3381,6 +3381,12 @@ pub mod child {
     #[test]
     #[ignore = "a child process of the supervision tests, not a test of its own"]
     fn child_main() {
+        run_child_role()
+    }
+
+    /// What `child_main` does, callable from another crate's test binary (the app re-runs ITS binary as the child, and
+    /// registers its own `local_service_host::child::child_main` test that calls this).
+    pub fn run_child_role() {
         match std::env::var(ROLE_ENV).as_deref() {
             Ok("serve") => serve(),
             Ok("heartbeat") => heartbeat(),

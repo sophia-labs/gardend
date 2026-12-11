@@ -197,8 +197,6 @@ pub use garden_engine::local_job_types;
 #[doc(hidden)]
 pub use garden_engine::local_jobs;
 #[doc(hidden)]
-pub use garden_engine::local_service_host;
-#[doc(hidden)]
 pub use garden_engine::loopback_audit_log;
 #[doc(hidden)]
 pub use garden_engine::loopback_client_token_audit;
@@ -554,6 +552,7 @@ pub mod local_crdt_jobs;
 #[cfg(test)]
 mod local_job_registry_tests;
 pub mod local_provider_keys;
+pub mod local_service_host;
 pub mod loopback_agent_memory;
 pub mod loopback_ai_routes;
 pub mod loopback_artifact_ingest_routes;
