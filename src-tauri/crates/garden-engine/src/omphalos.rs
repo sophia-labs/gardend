@@ -7,6 +7,7 @@ use crate::{
         terms::{Term, Triple, TripleDiff},
     },
     paths::profile_dir,
+    profile_rdf_store_service::OMPHALOS_STORES,
     runtime_config::RDF_TYPE,
     storage::{create_dir_all, display_path},
 };
@@ -18,7 +19,7 @@ use oxigraph::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 pub const NOMOS_NS: &str = "http://mnemosyne.dev/nomos#";
@@ -183,7 +184,9 @@ pub struct OracleBinding {
     pub max_persisted_candidates: usize,
 }
 
-static OMPHALOS_STORES: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Store>>>> = OnceLock::new();
+// The open omphalos stores (`OMPHALOS_STORES`) are kept by `profile_rdf_store_service`, beside the
+// profile metadata stores, so the durable plane's checkpoint pass lists them
+// (`open_omphalos_stores`) without reaching up into this module.
 
 pub fn omphalos_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(omphalos_path_from_profile_dir(&profile_dir(app)?))
@@ -249,27 +252,6 @@ pub fn open_omphalos(app: &AppHandle) -> Result<Arc<Store>, String> {
     crate::durable_plane::store_tap::register(&store, &store_path)?;
     stores.insert(store_path, Arc::clone(&store));
     Ok(store)
-}
-
-/// Snapshot the currently-open Omphalos stores for the durable-plane
-/// checkpoint pass. Omphalos uses the profile's `omphalos/` directory itself
-/// as its RocksDB root (rather than a `*.oxigraph` name), so it must be listed
-/// explicitly and skipped by exact path during the plain-file walk.
-///
-/// The caller must hold the RDF-store lifecycle gate exclusively; this helper
-/// intentionally does not re-enter it.
-#[cfg_attr(feature = "desktop", allow(dead_code))]
-pub fn open_omphalos_stores() -> Vec<(PathBuf, Arc<Store>)> {
-    let Some(stores) = OMPHALOS_STORES.get() else {
-        return Vec::new();
-    };
-    match stores.lock() {
-        Ok(stores) => stores
-            .iter()
-            .map(|(path, store)| (path.clone(), Arc::clone(store)))
-            .collect(),
-        Err(_) => Vec::new(),
-    }
 }
 
 /// Establish the profile's omphalos constitution before local services start.

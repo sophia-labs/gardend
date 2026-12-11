@@ -1655,7 +1655,7 @@ fn acquire_flush_gate(
 fn open_store_paths() -> Vec<(PathBuf, std::sync::Arc<oxigraph::store::Store>)> {
     let mut stores = crate::profile_rdf_store_service::open_profile_metadata_stores();
     stores.extend(crate::rdf_store_service::open_graph_stores());
-    stores.extend(crate::omphalos::open_omphalos_stores());
+    stores.extend(crate::profile_rdf_store_service::open_omphalos_stores());
     stores
 }
 

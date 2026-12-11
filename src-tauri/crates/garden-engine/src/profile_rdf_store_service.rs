@@ -12,6 +12,11 @@ use std::{
 
 static PROFILE_METADATA_STORES: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Store>>>> = OnceLock::new();
 
+/// The open omphalos stores, keyed by path. `omphalos::open_omphalos` opens and caches them
+/// (the engine); they are kept here, beside the profile metadata stores, so the durable
+/// plane's checkpoint pass can list them ([`open_omphalos_stores`]) without naming `omphalos`.
+pub static OMPHALOS_STORES: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Store>>>> = OnceLock::new();
+
 pub fn open_profile_metadata_store(app: &AppHandle) -> Result<Arc<Store>, String> {
     let profile_dir = profile_dir(app)?;
     let store_path = profile_dir.join("metadata.oxigraph");
@@ -63,6 +68,27 @@ pub fn open_profile_metadata_store(app: &AppHandle) -> Result<Arc<Store>, String
 #[cfg_attr(feature = "desktop", allow(dead_code))]
 pub fn open_profile_metadata_stores() -> Vec<(PathBuf, Arc<Store>)> {
     let Some(stores) = PROFILE_METADATA_STORES.get() else {
+        return Vec::new();
+    };
+    match stores.lock() {
+        Ok(stores) => stores
+            .iter()
+            .map(|(path, store)| (path.clone(), Arc::clone(store)))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Snapshot the currently-open Omphalos stores for the durable-plane
+/// checkpoint pass. Omphalos uses the profile's `omphalos/` directory itself
+/// as its RocksDB root (rather than a `*.oxigraph` name), so it must be listed
+/// explicitly and skipped by exact path during the plain-file walk.
+///
+/// The caller must hold the RDF-store lifecycle gate exclusively; this helper
+/// intentionally does not re-enter it.
+#[cfg_attr(feature = "desktop", allow(dead_code))]
+pub fn open_omphalos_stores() -> Vec<(PathBuf, Arc<Store>)> {
+    let Some(stores) = OMPHALOS_STORES.get() else {
         return Vec::new();
     };
     match stores.lock() {
