@@ -998,7 +998,7 @@ mod headless_tests {
     }
 
     fn run_isolated(name: &str, body: impl FnOnce() + std::panic::UnwindSafe) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let profile = temp_profile(name);
@@ -1118,7 +1118,7 @@ mod headless_tests {
     #[test]
     fn criteria_cover_every_operator_family_over_real_ingested_memory_records() {
         run_isolated("operators", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-operators";
             new_graph(&app, graph_id);
 
@@ -1209,7 +1209,7 @@ mod headless_tests {
     #[test]
     fn unknown_criteria_key_is_a_loud_rejection_naming_legal_keys() {
         run_isolated("loud-rejection", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-loud-rejection";
             new_graph(&app, graph_id);
 
@@ -1232,7 +1232,7 @@ mod headless_tests {
     #[test]
     fn illegal_operator_for_datatype_is_a_loud_rejection_naming_legal_operators() {
         run_isolated("loud-operator-rejection", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-loud-operator-rejection";
             new_graph(&app, graph_id);
 
@@ -1255,7 +1255,7 @@ mod headless_tests {
     #[test]
     fn commons_only_default_hides_a_membrane_record_until_observer_supplied() {
         run_isolated("commons-only", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-commons-only";
             new_graph(&app, graph_id);
 
@@ -1325,7 +1325,7 @@ mod headless_tests {
     #[test]
     fn perspectives_all_merges_every_membrane_with_witness_attribution() {
         run_isolated("perspectives-all", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-perspectives-all";
             new_graph(&app, graph_id);
 
@@ -1391,7 +1391,7 @@ mod headless_tests {
     #[test]
     fn contested_lineage_is_flagged_with_sibling_head_refs() {
         run_isolated("contested", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-contested";
             new_graph(&app, graph_id);
 
@@ -1442,7 +1442,7 @@ mod headless_tests {
     #[test]
     fn as_of_reconstructs_a_historical_head_for_a_contested_class() {
         run_isolated("contested-asof", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-contested-asof";
             new_graph(&app, graph_id);
 
@@ -1487,7 +1487,7 @@ mod headless_tests {
     #[test]
     fn pagination_pages_through_stable_order_with_next_cursor() {
         run_isolated("pagination", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-pagination";
             new_graph(&app, graph_id);
 
@@ -1587,7 +1587,7 @@ mod headless_tests {
     #[test]
     fn markdown_face_escapes_backticks_in_real_field_values() {
         run_isolated("markdown-face", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "oq-markdown-face";
             new_graph(&app, graph_id);
 

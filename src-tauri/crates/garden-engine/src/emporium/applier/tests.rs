@@ -41,7 +41,7 @@ use crate::rdf_service::{run_sparql_query_service, SparqlInput};
 /// `GARDEN_PROFILE_DIR` is process-global; serialize the headless tests that set
 /// it (across ALL modules — spine + applier) so they cannot stomp each other.
 fn env_serial() -> &'static Mutex<()> {
-    crate::tauri_runtime::profile_env_serial()
+    crate::test_support::profile_env_serial()
 }
 
 fn temp_profile(name: &str) -> PathBuf {
@@ -56,7 +56,7 @@ fn temp_profile(name: &str) -> PathBuf {
 /// so `enqueue_crdt_operation` drains through the in-process headless executor.
 /// Funnels through the ONE crate-wide `generate_context!()` call site.
 fn mock_app() -> AppHandle {
-    crate::tauri_runtime::build_mock_app_for_tests(true)
+    crate::test_support::build_mock_app_for_tests(true)
 }
 
 // ── the fixture: the planner's own demo workflow def (mirrors spine/tests.rs) ──

@@ -43,7 +43,7 @@ use crate::rdf_service::{run_sparql_query_service, SparqlInput};
 /// `GARDEN_PROFILE_DIR` is process-global; serialize the headless tests that set
 /// it (across ALL modules) so they cannot stomp each other's profile.
 fn env_serial() -> &'static Mutex<()> {
-    crate::tauri_runtime::profile_env_serial()
+    crate::test_support::profile_env_serial()
 }
 
 fn temp_profile(name: &str) -> PathBuf {
@@ -57,7 +57,7 @@ fn temp_profile(name: &str) -> PathBuf {
 /// MockRuntime app WITH the CRDT queue + room registry managed — the real applier
 /// enqueues CRDT ops that drain through the in-process headless executor.
 fn mock_app() -> AppHandle {
-    crate::tauri_runtime::build_mock_app_for_tests(true)
+    crate::test_support::build_mock_app_for_tests(true)
 }
 
 fn seed_graph(app: &AppHandle, graph_id: &str) {

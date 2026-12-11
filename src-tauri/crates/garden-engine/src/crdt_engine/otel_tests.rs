@@ -25,7 +25,7 @@ struct Profile {
 
 impl Profile {
     fn new() -> Self {
-        let serial = crate::tauri_runtime::profile_env_serial()
+        let serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let path = std::env::temp_dir().join(format!("garden-otel-test-{}", uuid::Uuid::new_v4()));

@@ -212,7 +212,7 @@ impl CheckpointLedger {
         self.next_retry_at_ms = at_ms;
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // `/health` reads the field; the tests ask
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // `/health` reads the field; the tests ask
     pub fn in_progress(&self) -> bool {
         self.in_progress.is_some()
     }

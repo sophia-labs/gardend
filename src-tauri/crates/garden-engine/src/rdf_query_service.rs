@@ -75,7 +75,7 @@ pub struct RdfDumpResult {
 const SPARQL_MAX_ROWS_ENV: &str = "GARDEN_SPARQL_MAX_ROWS";
 const SPARQL_MAX_ROWS_DEFAULT: usize = 50_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Thread-local (NOT env) so a tiny test cap can never leak into the
     /// many other tests that run SPARQL reads concurrently in this binary.
@@ -83,13 +83,13 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn set_sparql_max_rows_for_test(value: Option<usize>) {
     SPARQL_MAX_ROWS_OVERRIDE_FOR_TEST.with(|cell| cell.set(value));
 }
 
 pub(super) fn sparql_server_max_rows() -> usize {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(value) = SPARQL_MAX_ROWS_OVERRIDE_FOR_TEST.with(|cell| cell.get()) {
         return value;
     }
@@ -550,7 +550,7 @@ impl RdfDatasetTargetRefusal {
     /// Test-only: production code matches on the variant directly
     /// (`rdf_service.rs::load_rdf_dataset_service`); this accessor exists so
     /// unit tests can assert the classification without a full `match`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn is_reserved(&self) -> bool {
         matches!(self, Self::Reserved(_))
     }

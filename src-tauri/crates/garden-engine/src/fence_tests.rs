@@ -56,7 +56,7 @@ fn run<F: std::future::Future>(future: F) -> F::Output {
 }
 
 fn with_env(test: impl FnOnce(&Env)) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let previous = std::env::var_os("GARDEN_PROFILE_DIR");
@@ -64,7 +64,7 @@ fn with_env(test: impl FnOnce(&Env)) {
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let jobs_dir = std::env::temp_dir().join(format!("garden-fence-jobs-{}", uuid::Uuid::new_v4()));
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         crate::graph_service::create_graph_service(
             &app,
             crate::graph_service::CreateGraphInput {
@@ -293,7 +293,7 @@ fn a_restarted_process_finds_the_stamps_and_hydrates_none() {
         let ids = cold_and_current(env, 6);
         // A new process: a new registry over the same profile. This is
         // `boot.first_sparql`: before the stamp every document was decoded.
-        let restarted = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let restarted = crate::test_support::build_mock_app_for_tests(true);
         let counts = fence(&restarted);
         assert_eq!(counts.hydrated, 0, "{counts:?}");
         assert_eq!(counts.projected, 0, "{counts:?}");

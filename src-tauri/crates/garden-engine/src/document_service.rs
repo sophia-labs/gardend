@@ -12,7 +12,7 @@ pub(super) use crate::document_types::{
     BlockSnapshot, CreateDocumentInput, DocumentRecord, InlineMarkSnapshot, SaveDocumentInput,
     SaveDocumentYDocStateInput, SaveWorkspaceYDocStateInput, TreeNodeSnapshot, WorkspaceRecord,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use crate::document_types::{DocumentTreeSnapshot, TreeNodeAttributes};
 use crate::{
     clock::timestamp,

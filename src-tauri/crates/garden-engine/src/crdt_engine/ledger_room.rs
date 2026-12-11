@@ -144,12 +144,12 @@ pub struct LedgerRoom {
     /// subscribing to `frames`, which would count as a waiting peer and change the ship cadence.
     changes: watch::Sender<VersionVector>,
     /// Test seam for W7b F4: held open around the next barrier's fsync.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     barrier_hook: StdMutex<Option<Arc<BarrierHook>>>,
 }
 
 /// Holds the next barrier's fsync open so a test can race a second `persist` against it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct BarrierHook {
     entered: AtomicBool,
@@ -159,7 +159,7 @@ pub struct BarrierHook {
     fail: AtomicBool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl BarrierHook {
     /// Let the parked fsync run.
     pub fn release(&self) {
@@ -355,12 +355,12 @@ pub fn decode_bundle(bytes: &[u8]) -> Result<Vec<(OriginId, &[u8])>, ConvergeErr
 /// The cell's background-work lease, held by a room's timer tasks so idle drain and shutdown wait
 /// for them. Tests have no process lifecycle, so they hold none.
 fn background_lease(name: &'static str) -> Option<crate::cell_lifecycle::BackgroundLease> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let _ = name;
         None
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         crate::cell_lifecycle::process_lifecycle()
             .and_then(|lifecycle| lifecycle.begin_background(name).ok())
@@ -509,7 +509,7 @@ fn collect_steps(
 
 impl LedgerRoom {
     /// Park the next barrier in its fsync until the returned hook is released (tests only).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hold_next_barrier(&self) -> Arc<BarrierHook> {
         let hook = Arc::new(BarrierHook::default());
         *lock(&self.barrier_hook) = Some(hook.clone());
@@ -557,7 +557,7 @@ impl LedgerRoom {
             frames,
             awareness: AwarenessTable::new(),
             changes,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             barrier_hook: StdMutex::new(None),
         }))
     }
@@ -996,25 +996,25 @@ impl Convergent for LedgerRoom {
         }
         // The fsync runs on a blocking thread holding the owned guard: appends wait for it as they
         // always did, but no executor worker does.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let hook = lock(&self.barrier_hook).take();
         let shipping = self.shipping.clone();
         let owed_flag = self.barrier_owed.clone();
         match tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(hook) = &hook {
                 hook.before_fsync();
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let injected = hook.as_ref().is_some_and(|hook| hook.fails());
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let injected = false;
             let synced = if injected {
                 Err(std::io::Error::other("injected fsync failure"))
             } else {
                 ledger.sync_barrier()
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(hook) = &hook {
                 hook.after_fsync();
             }

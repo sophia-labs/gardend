@@ -273,14 +273,14 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn fresh_profile_initializes_default_constitution_for_local_ai() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _env = EnvVarGuard::capture();
         let profile = temp_profile_dir("fresh-profile");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         std::env::remove_var("SOPHIA_OMPHALOS");
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
 
         crate::profile_service::ensure_profile(&app).expect("initialize fresh profile");
         write_semantic_model_config(&app, SEMANTIC_MODEL_NOMIC_V2_MOE_ID, Some(17))
@@ -302,7 +302,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn malformed_override_fails_without_corrupting_prior_constitution() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _env = EnvVarGuard::capture();
@@ -310,7 +310,7 @@ mod tests {
         let omphalos_dir = profile.join("omphalos");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         std::env::remove_var("SOPHIA_OMPHALOS");
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
 
         crate::profile_service::ensure_profile(&app).expect("initialize valid profile");
 
@@ -335,14 +335,14 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn existing_store_constitution_is_not_replaced_by_default() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _env = EnvVarGuard::capture();
         let profile = temp_profile_dir("existing-store");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         std::env::remove_var("SOPHIA_OMPHALOS");
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
 
         let store = crate::omphalos::open_omphalos(&app).expect("open omphalos");
         crate::omphalos::constitute_turtle(&store, &custom_constitution_ttl())
@@ -364,7 +364,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn explicit_omphalos_constitution_is_used_without_overwriting_it() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _env = EnvVarGuard::capture();
@@ -378,7 +378,7 @@ mod tests {
 
         std::env::set_var("GARDEN_PROFILE_DIR", &explicit_profile);
         std::env::set_var("SOPHIA_OMPHALOS", &explicit_omphalos);
-        let explicit_app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let explicit_app = crate::test_support::build_mock_app_for_tests(false);
         crate::profile_service::ensure_profile(&explicit_app)
             .expect("initialize profile with explicit omphalos");
 
@@ -400,7 +400,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn read_semantic_model_config_remote_path_skips_omphalos_entirely() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _remote_serial =
@@ -430,7 +430,7 @@ mod tests {
             &endpoint,
         );
 
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         crate::profile_service::ensure_profile(&app)
             .expect("remote profile initializes without a local constitution");
         let config = read_semantic_model_config(&app)
@@ -450,7 +450,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn read_semantic_model_config_remote_path_honors_batch_size_override_file() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _remote_serial =
@@ -480,7 +480,7 @@ mod tests {
             &endpoint,
         );
 
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         write_semantic_model_config(
             &app,
             crate::semantic_model_remote::REMOTE_POOL_MODEL_ID,
@@ -502,7 +502,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn read_semantic_model_config_local_path_unchanged_when_env_unset() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .expect("profile env mutex");
         let _remote_serial =
@@ -517,7 +517,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         std::env::remove_var("SOPHIA_OMPHALOS");
 
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         let config =
             read_semantic_model_config(&app).expect("local path still resolves via omphalos");
 

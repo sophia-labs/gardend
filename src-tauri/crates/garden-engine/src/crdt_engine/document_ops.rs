@@ -68,16 +68,16 @@ enum DocumentWriteRevisionDisposition {
     Replay,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_DOCUMENT_WRITE_AFTER_HOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_RECREATION_BEFORE_WORKSPACE: std::sync::OnceLock<
     std::sync::Mutex<Option<String>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_document_write_after_hot_for_test(operation_id: impl Into<String>) {
     *FAIL_NEXT_DOCUMENT_WRITE_AFTER_HOT
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -85,7 +85,7 @@ pub fn fail_next_document_write_after_hot_for_test(operation_id: impl Into<Strin
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation_id.into());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_document_recreation_before_workspace_for_test(operation_id: impl Into<String>) {
     *FAIL_NEXT_RECREATION_BEFORE_WORKSPACE
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -93,7 +93,7 @@ pub fn fail_next_document_recreation_before_workspace_for_test(operation_id: imp
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation_id.into());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_document_write_after_hot_for_test(
     operation_id: &str,
 ) -> Result<(), ApplyOperationError> {
@@ -110,7 +110,7 @@ fn maybe_fail_document_write_after_hot_for_test(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_document_recreation_before_workspace_for_test(
     operation_id: &str,
 ) -> Result<(), ApplyOperationError> {
@@ -590,7 +590,7 @@ pub async fn document_write_classified(
             .map_err(ApplyOperationError::retryable_after_hot_commit)?;
         write_outcome = Some(outcome);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Err(error) = maybe_fail_document_write_after_hot_for_test(&operation.operation_id) {
         if recreation.is_some() {
             registry.evict_room(&room_key);
@@ -645,7 +645,7 @@ pub async fn document_write_classified(
         }
     };
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if recreation.is_some() {
         if let Err(error) =
             maybe_fail_document_recreation_before_workspace_for_test(&operation.operation_id)
@@ -3093,15 +3093,15 @@ pub fn edit_comment_in_doc(
 }
 
 /// Port of editDocumentComment (native-local-runtime.ts:2762).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_EDIT_COMMENT_AFTER_HOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TOMBSTONE_EDIT_COMMENT_AFTER_HOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_edit_comment_after_hot_for_test(operation_id: impl Into<String>) {
     *FAIL_NEXT_EDIT_COMMENT_AFTER_HOT
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -3109,7 +3109,7 @@ pub fn fail_next_edit_comment_after_hot_for_test(operation_id: impl Into<String>
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation_id.into());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn tombstone_edit_comment_after_hot_for_test(operation_id: &str) {
     *TOMBSTONE_EDIT_COMMENT_AFTER_HOT
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -3117,7 +3117,7 @@ pub fn tombstone_edit_comment_after_hot_for_test(operation_id: &str) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation_id.to_string());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_edit_comment_after_hot_for_test(
     operation_id: &str,
     graph_dir: &std::path::Path,
@@ -3233,7 +3233,7 @@ pub(super) async fn edit_comment_with_lease(
         .await
     }
     .map_err(ApplyOperationError::retryable_after_hot_commit)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     maybe_fail_edit_comment_after_hot_for_test(&operation.operation_id, &graph_dir, &document_id)?;
 
     // The sidecar includes the replay receipt. Publish the projection before
@@ -3468,7 +3468,7 @@ pub async fn live_projection(app: &AppHandle, operation: &CrdtOperation) -> Resu
 // native-local-runtime.ts:571)
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IngestFailurePoint {
     AfterOriginal,
@@ -3477,12 +3477,12 @@ pub enum IngestFailurePoint {
     AfterTail,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_INGEST_STEP: std::sync::OnceLock<
     std::sync::Mutex<Option<(String, IngestFailurePoint)>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_ingest_step_for_test(operation_id: impl Into<String>, point: IngestFailurePoint) {
     *FAIL_NEXT_INGEST_STEP
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -3490,7 +3490,7 @@ pub fn fail_next_ingest_step_for_test(operation_id: impl Into<String>, point: In
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((operation_id.into(), point));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_ingest_step_for_test(
     operation_id: &str,
     point: IngestFailurePoint,
@@ -3767,7 +3767,7 @@ pub async fn ingest_markdown_original_steps_classified(
         crate::original_file_service::save_original_file_manifest_service(app, input)
             .map_err(ApplyOperationError::retryable_after_hot_commit)?;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     maybe_fail_ingest_step_for_test(&operation.operation_id, IngestFailurePoint::AfterOriginal)?;
 
     // Workspace entry: readOnly with the full sf_* sourceFile metadata.
@@ -3794,7 +3794,7 @@ pub async fn ingest_markdown_original_steps_classified(
     )
     .await
     .map_err(ApplyOperationError::retryable_after_hot_commit)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     maybe_fail_ingest_step_for_test(&operation.operation_id, IngestFailurePoint::AfterWorkspace)?;
 
     // saveDocumentSnapshot equivalent: rebuild the room fragment from the
@@ -3837,7 +3837,7 @@ pub async fn ingest_markdown_original_steps_classified(
     })
     .await
     .map_err(ApplyOperationError::retryable_after_hot_commit)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     maybe_fail_ingest_step_for_test(&operation.operation_id, IngestFailurePoint::AfterHot)?;
     let record_value = persist_room_document(
         app,
@@ -3849,7 +3849,7 @@ pub async fn ingest_markdown_original_steps_classified(
     )
     .await
     .map_err(ApplyOperationError::retryable_after_hot_commit)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     maybe_fail_ingest_step_for_test(&operation.operation_id, IngestFailurePoint::AfterTail)?;
 
     let block_count = record_value

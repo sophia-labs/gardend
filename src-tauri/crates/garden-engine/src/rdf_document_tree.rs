@@ -70,7 +70,7 @@ pub const CONTENT_PREDICATES: &[&str] = &["body", "tiptapXml"];
 /// separate projection-meta emitter, NOT the fs face (OUT of scope here).
 pub const PROJECTION_META_PREDICATES: &[&str] = &["rdfTripleCount"];
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const _: () = {
     // The three partitions reconstruct the 10-union exactly (sizes; membership is
     // pinned by the `partition_is_disjoint_cover_of_document_level_predicates`

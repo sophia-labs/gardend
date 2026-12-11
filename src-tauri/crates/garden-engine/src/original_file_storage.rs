@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::storage::{read_json, write_json};
 use crate::{
     ids::safe_filename,
@@ -10,9 +10,9 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use std::path::Path;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::{fs, path::PathBuf};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use uuid::Uuid;
 
 pub(super) use crate::original_file_manifest_store::{

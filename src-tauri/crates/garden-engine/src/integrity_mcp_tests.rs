@@ -62,7 +62,7 @@ fn state(app: crate::app_runtime::AppHandle, dir: &Path) -> Arc<LoopbackState> {
 
 /// A throwaway profile with one graph, served by the real router.
 fn with_gardend(name: &str, test: impl FnOnce(Arc<LoopbackState>)) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root =
@@ -72,7 +72,7 @@ fn with_gardend(name: &str, test: impl FnOnce(Arc<LoopbackState>)) {
     let previous = std::env::var_os("GARDEN_PROFILE_DIR");
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         crate::graph_service::create_graph_service(
             &app,
             crate::graph_service::CreateGraphInput {

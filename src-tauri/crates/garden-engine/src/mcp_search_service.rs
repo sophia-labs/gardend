@@ -717,7 +717,7 @@ mod tests {
     /// engine, real `document.write` records, real MCP handlers — no mocks.
     #[test]
     fn search_and_get_workspace_list_documents_cold_without_sidecar_backfill() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -728,7 +728,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "search-cold-walks";
             create_graph_service(
                 &app,

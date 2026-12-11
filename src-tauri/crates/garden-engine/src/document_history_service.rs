@@ -23,7 +23,7 @@ use crate::{
     storage::{create_dir_all, read_json, write_json},
 };
 use fs4::fs_std::FileExt;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{mpsc::Sender, Mutex, OnceLock};
 use std::{
     fs::{File, OpenOptions},
@@ -125,16 +125,16 @@ struct DocumentHistoryMutationGuard {
     _file: File,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct HistoryLockAttemptHook {
     lock_path: PathBuf,
     sender: Sender<PathBuf>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static HISTORY_LOCK_ATTEMPT_HOOK: OnceLock<Mutex<Option<HistoryLockAttemptHook>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_history_lock_attempt_hook(lock_path: PathBuf, sender: Sender<PathBuf>) {
     *HISTORY_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -143,7 +143,7 @@ fn install_history_lock_attempt_hook(lock_path: PathBuf, sender: Sender<PathBuf>
         Some(HistoryLockAttemptHook { lock_path, sender });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn clear_history_lock_attempt_hook() {
     *HISTORY_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -151,7 +151,7 @@ fn clear_history_lock_attempt_hook() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn install_document_history_lock_attempt_hook(
     graph_dir: &Path,
     document_id: &str,
@@ -161,12 +161,12 @@ pub fn install_document_history_lock_attempt_hook(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn clear_document_history_lock_attempt_hook() {
     clear_history_lock_attempt_hook();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn notify_history_lock_attempt(lock_path: &Path) {
     let sender = HISTORY_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -205,7 +205,7 @@ fn acquire_document_history_mutation_lock(
         .truncate(false)
         .open(&lock_path)
         .map_err(|error| format!("open history lock {}: {error}", lock_path.display()))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     notify_history_lock_attempt(&lock_path);
     file.lock_exclusive()
         .map_err(|error| format!("lock document history {}: {error}", lock_path.display()))?;
@@ -1040,14 +1040,14 @@ mod tests {
         use crate::document_tombstone_store::{
             document_tombstone_path, write_document_tombstone_for_operation,
         };
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let profile = temp_graph_dir("garden-retained-history-surfaces");
         let old_profile = std::env::var_os("GARDEN_PROFILE_DIR");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "graph-a";
             let doc_id = "doc-a";
             create_graph_service(
@@ -1278,14 +1278,14 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn concurrent_automatic_manual_copy_and_delete_preserve_one_history_index() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_graph_dir("garden-history-concurrent-rmw");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "history-concurrent-rmw";
             let document_id = "history-document";
             create_graph_service(
@@ -1475,7 +1475,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn manual_snapshot_waits_for_graph_lifecycle_lease() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_graph_dir("garden-history-graph-lease");
@@ -1483,7 +1483,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "history-graph-lease";
                 let document_id = "history-document";
                 create_graph_service(

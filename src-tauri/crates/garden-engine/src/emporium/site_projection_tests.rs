@@ -165,7 +165,7 @@ mod headless {
     };
 
     fn env_serial() -> &'static Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile(name: &str) -> PathBuf {
@@ -197,7 +197,7 @@ mod headless {
         let profile = temp_profile("authority-loop");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let target_graph = "shrubbery-domain";
             let registry_graph = "platform-authority";
             seed_graph(&app, target_graph);

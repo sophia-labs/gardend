@@ -251,7 +251,7 @@ mod cell_self_heal_tests {
     /// could otherwise observe (or poison) a value they never set.
     #[test]
     fn cell_self_heal_materializes_a_never_created_graph_on_first_query() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -300,7 +300,7 @@ mod cell_self_heal_tests {
             "aduanera-diagnosis-test-secret-at-least-32-bytes-long",
         );
 
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         let boundary = crate::cell_graph_boundary::CellGraphBoundary::from_process_env()
             .expect("a fully-populated owner-scoped env must build a boundary");
         assert!(
@@ -340,7 +340,7 @@ mod cell_self_heal_tests {
 
     #[test]
     fn process_bound_authority_precedes_f4c_storage() {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         app.manage(Arc::new(
             crate::cell_graph_boundary::CellGraphBoundary::for_test(Some("graph-a")),
         ));

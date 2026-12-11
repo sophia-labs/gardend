@@ -42,7 +42,7 @@ fn lease() -> String {
 }
 
 fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
             Some(GRAPH.into()),
@@ -240,7 +240,7 @@ async fn artifact_row(state: &Arc<LoopbackState>, artifact_id: &str) -> Value {
 
 #[test]
 fn an_import_the_parser_pool_refuses_fails_at_once_and_the_file_says_why() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!("garden-upload-refusal-{}", uuid::Uuid::new_v4()));
@@ -256,7 +256,7 @@ fn an_import_the_parser_pool_refuses_fails_at_once_and_the_file_says_why() {
             .build()
             .unwrap()
             .block_on(async {
-                let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+                let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
                 crate::graph_service::create_graph_service(
                     &app,
                     crate::graph_service::CreateGraphInput {

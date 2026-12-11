@@ -512,7 +512,7 @@ async fn apply_operation_inner(
     match crate::visitor_fence::admit_operation(app, operation).await {
         Ok(None) => {}
         Ok(Some(fence)) => {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             assert!(
                 crate::visitor_fence::FENCED_KINDS.contains(&operation.kind.as_str()),
                 "tripwire: a fenced {} reached the executor",
@@ -664,7 +664,7 @@ mod incarnation_recovery_tests {
 
     #[test]
     fn detached_scheduled_retry_redrains_and_completes_without_restart() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -677,7 +677,7 @@ mod incarnation_recovery_tests {
                 .expect("current-thread Tokio runtime");
             runtime.block_on(async {
                 tokio::time::pause();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "scheduled-retry-no-restart";
                 let folder_id = "folder-after-scheduled-retry";
                 let graph = create_graph_service(
@@ -748,7 +748,7 @@ mod incarnation_recovery_tests {
 
     #[test]
     fn recovered_operation_rejects_recreated_graph_when_generation_is_zero() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -756,7 +756,7 @@ mod incarnation_recovery_tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "incarnation-recovery";
                 let original = create_graph_service(
                     &app,
@@ -847,7 +847,7 @@ mod incarnation_recovery_tests {
 
     #[test]
     fn legacy_tokenless_operation_rejects_missing_and_known_replacement_graphs() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -855,7 +855,7 @@ mod incarnation_recovery_tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "legacy-tokenless-recovery";
                 let legacy = CrdtOperation {
                     operation_id: "legacy-tokenless".to_string(),
@@ -1113,7 +1113,7 @@ mod post_hot_recovery_tests {
         use crate::crdt_operation_types::EnqueueCrdtOperationInput;
         const GRAPH: &str = "lost-done-line";
         const DOC: &str = "lost-doc";
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1123,7 +1123,7 @@ mod post_hot_recovery_tests {
             let (before_body, before_blocks) = {
                 let runtime = current_runtime();
                 runtime.block_on(async {
-                    let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                    let app = crate::test_support::build_mock_app_for_tests(true);
                     let incarnation = create_graph(&app, GRAPH);
                     let seed = ordinary_operation(
                         "seed-lost-done",
@@ -1214,7 +1214,7 @@ mod post_hot_recovery_tests {
             {
                 let runtime = current_runtime();
                 runtime.block_on(async {
-                    let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                    let app = crate::test_support::build_mock_app_for_tests(true);
                     assert_eq!(
                         crate::crdt_queue::recover_crdt_operations(app.clone())
                             .expect("recover into a fresh queue"),
@@ -1267,7 +1267,7 @@ mod post_hot_recovery_tests {
 
     #[test]
     fn classified_handlers_remain_pending_then_recover_across_restart() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1281,7 +1281,7 @@ mod post_hot_recovery_tests {
                     // Keep every scheduled retry behind its barrier. Dropping
                     // this runtime models the process exit before its timer.
                     tokio::time::pause();
-                    let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                    let app = crate::test_support::build_mock_app_for_tests(true);
                     let edit_incarnation = create_graph(&app, EDIT_GRAPH);
                     let ingest_incarnation = create_graph(&app, INGEST_GRAPH);
                     let upload_incarnation = create_graph(&app, UPLOAD_GRAPH);
@@ -1471,7 +1471,7 @@ mod post_hot_recovery_tests {
             {
                 let runtime = current_runtime();
                 runtime.block_on(async {
-                    let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                    let app = crate::test_support::build_mock_app_for_tests(true);
                     assert_eq!(
                         crate::crdt_queue::recover_crdt_operations(app.clone())
                             .expect("recover journal into fresh queue"),
@@ -1576,7 +1576,7 @@ mod post_hot_recovery_tests {
 
     #[test]
     fn ingest_boundaries_and_outer_ledgers_converge_without_revision_inflation() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1585,7 +1585,7 @@ mod post_hot_recovery_tests {
         let result = std::panic::catch_unwind(|| {
             current_runtime().block_on(async {
                 tokio::time::pause();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 for (index, failure) in [
                     Some(IngestFailurePoint::AfterOriginal),
                     Some(IngestFailurePoint::AfterWorkspace),
@@ -1726,7 +1726,7 @@ mod post_hot_recovery_tests {
 
     #[test]
     fn bulk_import_document_wire_and_ledger_failures_remain_retryable() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1735,7 +1735,7 @@ mod post_hot_recovery_tests {
         let result = std::panic::catch_unwind(|| {
             current_runtime().block_on(async {
                 tokio::time::pause();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let vault_incarnation = create_graph(&app, "vault-step-boundaries");
                 let vault_dir =
                     crate::graph_paths::existing_graph_dir(&app, "vault-step-boundaries")
@@ -1854,7 +1854,7 @@ mod post_hot_recovery_tests {
         const OPERATION_ID: &str = "op-cell-restore-existing";
         const GENERATION: u64 = 7;
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1862,7 +1862,7 @@ mod post_hot_recovery_tests {
 
         let result = std::panic::catch_unwind(|| {
             current_runtime().block_on(async {
-                let app = crate::tauri_runtime::build_mock_cell_app_for_tests(
+                let app = crate::test_support::build_mock_cell_app_for_tests(
                     GRAPH_ID,
                     &format!("user:{OWNER}"),
                     GENERATION,
@@ -1904,7 +1904,7 @@ mod post_hot_recovery_tests {
                 journal_enqueue_and_attempt_once_before_crash(&app, operation.clone()).await;
                 assert!(pending.exists());
                 drop(app);
-                let app = crate::tauri_runtime::build_mock_cell_app_for_tests(
+                let app = crate::test_support::build_mock_cell_app_for_tests(
                     GRAPH_ID,
                     &format!("user:{OWNER}"),
                     GENERATION,
@@ -1992,13 +1992,13 @@ mod post_hot_recovery_tests {
             trace_context: Default::default(),
         };
         let profile = temp_profile();
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         let result = std::panic::catch_unwind(|| {
             current_runtime().block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 assert!(matches!(
                     crate::crdt_engine::document_ops::edit_comment_classified(&app, &operation)
                         .await,
@@ -2023,7 +2023,7 @@ mod post_hot_recovery_tests {
 
     impl RetryProfile {
         fn new() -> Self {
-            let serial = crate::tauri_runtime::profile_env_serial()
+            let serial = crate::test_support::profile_env_serial()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let path = temp_profile();
@@ -2132,7 +2132,7 @@ mod post_hot_recovery_tests {
         tracing::dispatcher::with_default(&dispatch, || {
             current_runtime().block_on(async {
                 tokio::time::pause();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let edit =
                     comment_for_retry_test(&app, "terminal-comment", "op-terminal-comment").await;
                 let follower = folder_after(
@@ -2259,7 +2259,7 @@ mod post_hot_recovery_tests {
         tracing::dispatcher::with_default(&dispatch, || {
             current_runtime().block_on(async {
                 tokio::time::pause();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let mut edit =
                     comment_for_retry_test(&app, "bounded-comment", "op-bounded-comment").await;
                 // Single comments now acknowledge authority and defer their
@@ -2353,7 +2353,7 @@ mod post_hot_recovery_tests {
         let _profile = RetryProfile::new();
         current_runtime().block_on(async {
             tokio::time::pause();
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let edit = comment_for_retry_test(&app, "retry-graph-a", "op-graph-a").await;
             let incarnation_b = create_graph(&app, "ready-graph-b");
             let follower_a = folder_after(

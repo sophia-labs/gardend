@@ -25,7 +25,7 @@ pub const NOMOS_NS: &str = "http://mnemosyne.dev/nomos#";
 pub const WORLD_SUBJECT: &str = "urn:mnemosyne:local:world";
 const CONSTITUTION_FILE: &str = "constitution.ttl";
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub const DEFAULT_CONSTITUTION_TTL: &str = r#"@prefix nomos: <http://mnemosyne.dev/nomos#> .
 @prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
 

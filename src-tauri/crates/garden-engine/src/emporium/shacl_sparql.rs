@@ -183,12 +183,12 @@ pub fn evaluate_sparql_constraints(
 /// ACTUAL constraint extractions (cache misses of [`cached_sparql_constraints`])
 /// per shapes TTL: the observable of the cache test, keyed by the shapes text so
 /// parallel tests over other shapes cannot move it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static EXTRACT_COUNTS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::BTreeMap<String, u64>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn extract_count_for(shapes_ttl: &str) -> u64 {
     EXTRACT_COUNTS
         .get_or_init(Default::default)
@@ -223,7 +223,7 @@ pub fn cached_sparql_constraints(
     }
     // A concurrent double-miss extracts twice; the result is a pure function of
     // the TTL, so the last insert wins harmlessly.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         *EXTRACT_COUNTS
             .get_or_init(Default::default)

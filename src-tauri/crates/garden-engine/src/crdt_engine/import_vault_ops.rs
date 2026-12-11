@@ -2141,19 +2141,19 @@ pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> Result<Value, 
         .map_err(ApplyOperationError::into_message)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultFailurePoint {
     BeforeDocument,
     BeforeWire,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_VAULT_STEP: std::sync::OnceLock<
     std::sync::Mutex<Option<(String, VaultFailurePoint)>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_vault_step_for_test(operation_id: impl Into<String>, point: VaultFailurePoint) {
     *FAIL_NEXT_VAULT_STEP
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -2161,7 +2161,7 @@ pub fn fail_next_vault_step_for_test(operation_id: impl Into<String>, point: Vau
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((operation_id.into(), point));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_vault_step_for_test(
     operation_id: &str,
     point: VaultFailurePoint,
@@ -2341,7 +2341,7 @@ pub async fn apply_classified(
 
     // ── per-document writes (this.writeDocument per assignment)
     for (index, assignment) in plan.assignments.iter().enumerate() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Err(error) =
             maybe_fail_vault_step_for_test(&operation_id, VaultFailurePoint::BeforeDocument)
         {
@@ -2378,7 +2378,7 @@ pub async fn apply_classified(
 
     // ── wikilink → wire creation
     for wire in &plan.wires {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Err(error) =
             maybe_fail_vault_step_for_test(&operation_id, VaultFailurePoint::BeforeWire)
         {

@@ -1,4 +1,4 @@
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 
 use crate::{
     runtime_config::{MDOC_NS, MNEMO_NS, RDF_TYPE, WIRE_NS},

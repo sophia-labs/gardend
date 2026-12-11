@@ -247,7 +247,7 @@ fn next_store_write_epoch() -> u64 {
 /// (`cell_lease`'s same-stroke revocation tests) can pin "a write completed
 /// before the stroke" without constructing a store or racing the dirty
 /// bookkeeping lock.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn advance_write_epoch_for_tests() -> u64 {
     next_store_write_epoch()
 }
@@ -387,7 +387,7 @@ pub fn mark_rdf_store_written(store: &oxigraph::store::Store) {
         return;
     };
     let epoch = next_store_write_epoch();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pause_inside_mark_dirty_for_test();
     for state in bookkeeping.stores.values_mut() {
         if std::ptr::eq(Weak::as_ptr(&state.identity), store) {
@@ -529,11 +529,11 @@ pub struct ImportGuard {
 /// tested by driving `IMPORT_ACTIVE` directly; the integration is validated on
 /// the cluster.
 pub fn import_guard() -> ImportGuard {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     IMPORT_ACTIVE.fetch_add(1, Ordering::SeqCst);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let lifecycle = None;
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let lifecycle = crate::cell_lifecycle::process_lifecycle()
         .and_then(|lifecycle| lifecycle.begin_background("heavy-import").ok());
     ImportGuard {
@@ -544,7 +544,7 @@ pub fn import_guard() -> ImportGuard {
 
 impl Drop for ImportGuard {
     fn drop(&mut self) {
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             let prev = IMPORT_ACTIVE.fetch_sub(1, Ordering::SeqCst);
             if prev == 1 {
@@ -686,7 +686,7 @@ fn acquire_write_guard(origin: DirtyOrigin) -> Option<CellDurabilityWriteGuard> 
 /// gate usage (and the explicit gate-contention test) go through
 /// [`flush_gate`] directly and are unaffected; the production binary is built
 /// without `cfg(test)`, so it always takes the real guard.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 #[track_caller]
 pub fn write_guard() -> Option<CellDurabilityWriteGuard> {
     let origin = if tracing_enabled() {
@@ -697,12 +697,12 @@ pub fn write_guard() -> Option<CellDurabilityWriteGuard> {
     acquire_write_guard(origin)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_guard() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
     None
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn write_guard_for_test() -> Option<CellDurabilityWriteGuard> {
     acquire_write_guard(DirtyOrigin::Other)
 }
@@ -973,7 +973,7 @@ pub fn checkpoint_forced_through(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn flush_inner_with_gate_wait(
     profile_dir: &Path,
     durable_dir: &Path,
@@ -1181,7 +1181,7 @@ fn flush_inner_body(
 /// One store a capture checkpointed, with the watermark the design calls
 /// `S_c` (storage.md section 4.2 step 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // read by the object plane's manifest (storage.md section 5 row 3)
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // read by the object plane's manifest (storage.md section 5 row 3)
 pub struct CapturedStore {
     /// The store's directory, relative to the profile.
     pub rel: PathBuf,
@@ -1254,7 +1254,7 @@ impl Capture {
     }
 
     /// Every store this capture checkpointed, with its `S_c`.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the object plane's manifest (row 3)
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // read by the object plane's manifest (row 3)
     pub fn stores(&self) -> &[CapturedStore] {
         &self.stores
     }
@@ -1456,7 +1456,7 @@ fn capture_profile(
                 .into_iter()
                 .filter(|(store_path, _)| store_path.is_dir())
                 .collect::<Vec<_>>();
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pause_after_rdf_store_enumeration_for_test();
             let mut clean_store_rels = Vec::new();
             for (store_path, store) in &open_stores {
@@ -2292,17 +2292,17 @@ fn copy_registered_store_sidecars(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct RdfStoreEnumerationPause {
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static RDF_STORE_ENUMERATION_PAUSE: OnceLock<Mutex<Option<RdfStoreEnumerationPause>>> =
     OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn install_rdf_store_enumeration_pause_for_test(
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
@@ -2314,7 +2314,7 @@ pub fn install_rdf_store_enumeration_pause_for_test(
         Some(RdfStoreEnumerationPause { reached, release });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_after_rdf_store_enumeration_for_test() {
     let pause = RDF_STORE_ENUMERATION_PAUSE
         .get_or_init(|| Mutex::new(None))
@@ -2335,16 +2335,16 @@ fn pause_after_rdf_store_enumeration_for_test() {
 /// the fix (lock acquired before the epoch bump, held across both) it must
 /// block here rather than observing the epoch already moved with the
 /// dirty-map not yet caught up.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct MarkDirtyPause {
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static MARK_DIRTY_PAUSE: OnceLock<Mutex<Option<MarkDirtyPause>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_mark_dirty_pause_for_test(
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
@@ -2356,7 +2356,7 @@ fn install_mark_dirty_pause_for_test(
         Some(MarkDirtyPause { reached, release });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_inside_mark_dirty_for_test() {
     let pause = MARK_DIRTY_PAUSE
         .get_or_init(|| Mutex::new(None))
@@ -2855,7 +2855,7 @@ const HYDRATE_COPY_PARALLELISM: usize = 16;
 /// with the serial walk, an errored copy may leave a partial tree under
 /// `target`; hydrate already treats any `Err` as fatal and never publishes a
 /// clean-hydration proof for it.)
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn copy_tree(source: &Path, target: &Path) -> Result<u64, String> {
     fs::create_dir_all(target).map_err(|error| format!("create {}: {error}", display(target)))?;
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -3313,7 +3313,7 @@ fn prune_building_dir_for_seq(durable_dir: &Path, seq: u64) -> Result<(), String
 /// The lock this module's flush tests serialize on (see `tests::test_serial`),
 /// shared with the `durable_plane` seam tests, which flush real directories
 /// through the same process-global gate and serializer.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn durability_test_serial() -> &'static Mutex<()> {
     static T: OnceLock<Mutex<()>> = OnceLock::new();
     T.get_or_init(|| Mutex::new(()))

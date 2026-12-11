@@ -652,7 +652,7 @@ mod local_service_host_manifest_tests {
         let path = write_service_manifest(&dir, "toys", &[], extra);
         let host = crate::local_service_host::LocalServiceHost::default();
         host.pin_manifest("toys", path);
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         let outcome = if host.configured("toys", &app) {
             Ok(())
         } else {
@@ -784,7 +784,7 @@ mod local_service_host_lending_tests {
     }
 
     fn with_profile(name: &str, test: impl FnOnce(&Path)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root =
@@ -867,7 +867,7 @@ mod local_service_host_lending_tests {
     #[test]
     fn lent_tools_join_gardends_mcp_and_answer_through_it() {
         with_profile("lent", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(app, root, CellGraphBoundary::for_test(None));
             let baseline = crate::app_runtime::async_runtime::block_on(rpc(
                 &state,
@@ -1135,7 +1135,7 @@ mod local_service_host_lending_tests {
     #[test]
     fn nothing_is_lent_without_a_declaration_or_in_a_cell() {
         with_profile("inert", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(app, root, CellGraphBoundary::for_test(None));
             let baseline = crate::app_runtime::async_runtime::block_on(rpc(
                 &state,
@@ -1165,7 +1165,7 @@ mod local_service_host_lending_tests {
             });
             state.services.shutdown();
 
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let cell = state_for_cell(app, root);
             cell.services.pin_manifest(
                 SERVICE,
@@ -1206,7 +1206,7 @@ mod local_service_host_lending_tests {
         with_profile("public", |root| {
             let profile = root.join("profile");
             for (services, lends) in [(json!([SERVICE]), true), (json!([]), false)] {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let self_host =
                     SelfHost::from_settings(crate::loopback_self_host::SelfHostSettings::default())
                         .unwrap()

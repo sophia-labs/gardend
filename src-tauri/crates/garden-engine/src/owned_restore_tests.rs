@@ -47,7 +47,7 @@ mod tests {
     }
 
     fn legacy_history_api_trial(reopen: bool) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let input = std::path::PathBuf::from(
@@ -207,7 +207,7 @@ fn state(profile: &std::path::Path) -> Arc<LoopbackState> {
 }
 
 fn state_for(profile: &std::path::Path, owner: &str, graph: &str) -> Arc<LoopbackState> {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(graph, owner, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(graph, owner, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
             Some(graph.into()),
@@ -461,7 +461,7 @@ async fn await_job_for(
 fn owned_restore_signed_http_queue_persistence_and_closed_negatives() {
     let _ = log::set_logger(&RESTORE_TEST_LOGGER);
     log::set_max_level(log::LevelFilter::Warn);
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let profile =
@@ -624,7 +624,7 @@ fn owned_restore_signed_http_queue_persistence_and_closed_negatives() {
 
 #[test]
 fn owned_restore_orphan_text_receipts_refuse_before_publication() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     // Receipt contents and operation IDs do not confer permission to discard
@@ -704,7 +704,7 @@ fn owned_restore_orphan_text_receipts_refuse_before_publication() {
 
 #[test]
 fn owned_restore_preopened_room_refuses_without_eviction_and_normal_mutation_survives() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let profile = std::env::temp_dir().join(format!(

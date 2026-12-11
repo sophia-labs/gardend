@@ -812,7 +812,7 @@ impl FlushTrace {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn render_for_test(&self, outcome: TraceOutcome) -> String {
         self.observe_io(1, 2, 1, 3);
         self.set_snapshot_sequence(1);

@@ -121,7 +121,7 @@ fn boot(cloud: &Cloud, epoch: u64, disk: &str, cold: ColdHydrate) -> (Cell, Arc<
         .hydrate_and_replay(&profile)
         .expect("hydrate and replay");
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-    let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+    let app = crate::test_support::build_mock_app_for_tests(true);
     crate::headless::register_rooms_with_plane(&selection, &app);
     (
         Cell {

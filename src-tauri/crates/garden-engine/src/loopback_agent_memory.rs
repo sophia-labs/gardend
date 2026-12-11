@@ -299,7 +299,7 @@ mod local_service_host_agent_memory_tests {
     }
 
     fn with_profile(name: &str, test: impl FnOnce(&Path)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!(
@@ -385,7 +385,7 @@ mod local_service_host_agent_memory_tests {
     #[test]
     fn a_service_with_agent_memory_writes_only_witnessed_memory() {
         with_profile("grant", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             crate::graph_service::create_graph_service(
                 &app,
                 crate::graph_service::CreateGraphInput {
@@ -657,7 +657,7 @@ mod local_service_host_agent_memory_tests {
     #[test]
     fn only_a_service_token_carries_the_observed_scopes() {
         with_profile("mint", |_root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let grant = crate::loopback_token_grants::session_all_token_grant();
             for scope in ["memory.write.observed", "salience.write.observed"] {
                 assert!(!grant.scopes.contains(&scope), "{scope}");

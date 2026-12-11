@@ -13,7 +13,7 @@ use crate::{
 };
 use std::{fs, path::Path};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     // Actual reader-dispatch counts on this test thread, not filesystem byte
     // or allocator measurements. There is no production counter/global state.
@@ -23,12 +23,12 @@ thread_local! {
 }
 
 /// Test-only: how many cold and hydrating record reads this thread has made.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn record_read_counts_for_test() -> (usize, usize) {
     RECORD_READ_COUNTS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn reset_record_read_counts_for_test() {
     RECORD_READ_COUNTS.with(|counts| counts.set((0, 0)));
 }
@@ -137,7 +137,7 @@ pub(super) fn read_document_record_cold(
     graph_dir: &Path,
     manifest_path: &Path,
 ) -> Result<DocumentRecord, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RECORD_READ_COUNTS.with(|counts| {
         let (cold, hydration) = counts.get();
         counts.set((cold + 1, hydration));
@@ -207,7 +207,7 @@ fn hydrate_document_record(
     mut document: DocumentRecord,
     backfill: SidecarBackfill,
 ) -> Result<DocumentRecord, PersistenceError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RECORD_READ_COUNTS.with(|counts| {
         let (cold, hydration) = counts.get();
         counts.set((cold, hydration + 1));

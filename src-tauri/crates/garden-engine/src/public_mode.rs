@@ -387,7 +387,7 @@ impl PublicMode {
         Some(info)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(json: serde_json::Value, profile_dir: &Path) -> Self {
         let file: PublicFile = serde_json::from_value(json).expect("public.json for a test");
         Self::from_file(file, profile_dir, None, "test".into())

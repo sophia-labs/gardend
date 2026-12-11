@@ -74,7 +74,7 @@ static SHAPES_SCHEMA_CACHE: OnceLock<Mutex<BTreeMap<String, Arc<SchemaIR>>>> = O
 /// cache-hit test's observable.
 static SHACL_COMPILE_COUNT: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn shacl_compile_count() -> u64 {
     SHACL_COMPILE_COUNT.load(Ordering::Relaxed)
 }

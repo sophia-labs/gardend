@@ -620,7 +620,7 @@ async fn apply_inner(
     if let Some(before) = &receipt.before_revision_id {
         crate::artifact_revisions::publish_text_snapshot(&root, before, receipt.created_at, true)?;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if fail_tail_for_test(&input.operation_id) {
         return Err(AppError::storage("injected committed HTML tail failure"));
     }
@@ -664,9 +664,9 @@ async fn apply_inner(
     Ok(receipt_result(&receipt, false))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_TAIL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fail_tail_for_test(id: &str) -> bool {
     let mut slot = FAIL_TAIL.lock().unwrap();
     if slot.as_deref() == Some(id) {

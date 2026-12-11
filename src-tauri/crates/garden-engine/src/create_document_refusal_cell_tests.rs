@@ -43,7 +43,7 @@ fn editor_lease_for(sub: &str) -> String {
 }
 
 fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
             Some(GRAPH.into()),
@@ -139,7 +139,7 @@ fn create_document_call(arguments: Value) -> Value {
 
 #[test]
 fn a_refused_create_is_an_mcp_error_and_an_http_400_at_once() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!("garden-create-refusal-{}", uuid::Uuid::new_v4()));
@@ -148,7 +148,7 @@ fn a_refused_create_is_an_mcp_error_and_an_http_400_at_once() {
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+            let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
             crate::graph_service::create_graph_service(
                 &app,
                 crate::graph_service::CreateGraphInput {
@@ -220,7 +220,7 @@ fn tool_call(name: &str, arguments: Value) -> Value {
 /// owner as "Owner"), whatever `author` the caller sends.
 #[test]
 fn a_hosted_cell_refuses_a_takeover_and_signs_comments_by_the_lease() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!("garden-cell-integrity-{}", uuid::Uuid::new_v4()));
@@ -229,7 +229,7 @@ fn a_hosted_cell_refuses_a_takeover_and_signs_comments_by_the_lease() {
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+            let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
             crate::graph_service::create_graph_service(
                 &app,
                 crate::graph_service::CreateGraphInput {

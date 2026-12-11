@@ -52,7 +52,7 @@ pub(super) const GRAPH: &str = "hooks-e2e";
 
 /// The process-wide profile variable, then the durability serial (in that order everywhere here).
 pub(super) fn serial() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
-    let env = crate::tauri_runtime::profile_env_serial()
+    let env = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let durability = crate::cell_durability::durability_test_serial()
@@ -198,7 +198,7 @@ impl Cell {
             .hydrate_and_replay(&profile)
             .expect("hydrate and replay");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         crate::headless::register_rooms_with_plane(&selection, &app);
         Cell {
             plane,
@@ -1710,7 +1710,7 @@ impl Cell {
             .hydrate_and_replay(&profile)
             .expect("hydrate and replay");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         crate::headless::register_rooms_with_plane(&selection, &app);
         Cell {
             plane,

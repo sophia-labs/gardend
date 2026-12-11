@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn direct_original_file_write_waits_for_graph_lifecycle_lease() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -411,7 +411,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "original-file-lease";
                 let document_id = "original-document";
                 create_graph_service(

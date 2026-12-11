@@ -678,7 +678,7 @@ mod headless_tests {
     }
 
     fn run_isolated(name: &str, body: impl FnOnce() + std::panic::UnwindSafe) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let profile = temp_profile(name);
@@ -694,7 +694,7 @@ mod headless_tests {
     #[test]
     fn by_id_reads_the_seeded_bookmark_and_warns_on_a_missing_subject() {
         run_isolated("byid", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-byid";
             seed_graph(&app, graph_id, "Query Engine ByID");
 
@@ -773,7 +773,7 @@ mod headless_tests {
     #[test]
     fn by_id_rejects_a_subject_param_carrying_sparql_injection_syntax() {
         run_isolated("byid-injection", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-byid-injection";
             seed_graph(&app, graph_id, "Query Engine ByID Injection");
 
@@ -808,7 +808,7 @@ mod headless_tests {
     #[test]
     fn count_by_rejects_an_undeclared_attr_and_counts_a_declared_one() {
         run_isolated("countby", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-countby";
             seed_graph(&app, graph_id, "Query Engine CountBy");
 
@@ -864,7 +864,7 @@ mod headless_tests {
     #[test]
     fn current_heads_and_lineage_of_surface_a_real_contested_fork() {
         run_isolated("heads", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-heads";
             seed_graph(&app, graph_id, "Query Engine Heads");
 
@@ -922,7 +922,7 @@ mod headless_tests {
     #[test]
     fn as_of_reconstructs_a_prior_head_after_a_later_supersession() {
         run_isolated("asof", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-asof";
             seed_graph(&app, graph_id, "Query Engine AsOf");
 
@@ -999,7 +999,7 @@ mod headless_tests {
     #[test]
     fn as_of_sees_a_cross_graph_supersession_when_observer_is_supplied() {
         run_isolated("asof-cross-graph", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-asof-cross-graph";
             seed_graph(&app, graph_id, "Query Engine AsOf Cross Graph");
 
@@ -1063,7 +1063,7 @@ mod headless_tests {
     #[test]
     fn as_of_before_a_later_retraction_still_sees_the_head() {
         run_isolated("asof-retract", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-asof-retract";
             seed_graph(&app, graph_id, "Query Engine AsOf Retract");
 
@@ -1156,7 +1156,7 @@ mod headless_tests {
     #[test]
     fn observer_split_no_observer_sees_commons_only() {
         run_isolated("observer", || {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "query-engine-observer";
             seed_graph(&app, graph_id, "Query Engine Observer");
 

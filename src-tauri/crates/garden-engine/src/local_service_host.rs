@@ -3773,7 +3773,7 @@ mod supervision_tests {
     /// Serializes on the crate's profile-env mutex (these tests set
     /// `GARDEN_PROFILE_DIR`) and hands the test a fresh root.
     fn with_profile(name: &str, test: impl FnOnce(&Path, &Path)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("garden-svc-{name}-{}", Uuid::new_v4()));
@@ -3848,7 +3848,7 @@ mod supervision_tests {
             host.pin_manifest("vehicle", manifest);
             host.set_timing(fast_timing());
             host.set_local_api_url("http://127.0.0.1:7999".into());
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
 
             let error = host.start("vehicle", &app, &test_manifest()).unwrap_err();
             assert!(
@@ -3945,7 +3945,7 @@ mod supervision_tests {
             }
             std::env::set_var("GARDEN_TEST_SENTINEL_SECRET", "must-not-leak");
             let host = host_with(manifest);
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
             let status = host
                 .start(CHOREOGRAPH_SERVICE_ID, &app, &test_manifest())
                 .unwrap();
@@ -4025,7 +4025,7 @@ mod supervision_tests {
                     &[(HEARTBEAT_ENV, heartbeat.display().to_string())],
                 );
                 let host = host_with(manifest);
-                let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+                let app = crate::test_support::build_mock_app_for_tests(false);
                 host.start(CHOREOGRAPH_SERVICE_ID, &app, &test_manifest())
                     .unwrap();
                 wait_healthy(&host);
@@ -4059,7 +4059,7 @@ mod supervision_tests {
     fn a_crash_is_restarted_and_a_crash_loop_is_given_up() {
         with_profile("restart", |root, _profile| {
             let host = host_with(write_manifest(&root.join("svc"), &[]));
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
             let first = host
                 .start(CHOREOGRAPH_SERVICE_ID, &app, &test_manifest())
                 .unwrap();
@@ -4164,7 +4164,7 @@ mod supervision_tests {
 
             // The next gardend starts the service: the orphan goes first.
             let host = host_with(write_manifest(&root.join("svc"), &[]));
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
             host.start(CHOREOGRAPH_SERVICE_ID, &app, &test_manifest())
                 .unwrap();
             assert_heartbeat_stops(&heartbeat);
@@ -4213,7 +4213,7 @@ mod supervision_tests {
     #[test]
     fn autostart_starts_only_a_configured_service_and_never_in_a_cell() {
         with_profile("autostart", |root, _profile| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
             let unconfigured = Arc::new(LocalServiceHost::default());
             // Nothing pinned; the test binary's folder has no services/.
             if std::env::var_os("GARDEN_CHOREOGRAPH_MANIFEST").is_none()
@@ -4263,7 +4263,7 @@ mod supervision_tests {
             host.pin_services_dir(dir.clone());
             host.set_timing(fast_timing());
             host.set_local_api_url("http://127.0.0.1:7999".into());
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
 
             // The manifests' defaults: compute off, chatty on.
             assert_eq!(host.status("compute", &app).enabled, Some(false));
@@ -4377,7 +4377,7 @@ mod supervision_tests {
             host.pin_services_dir(dir.clone());
             host.set_timing(fast_timing());
             host.set_local_api_url("http://127.0.0.1:7999".into());
-            let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+            let app = crate::test_support::build_mock_app_for_tests(false);
             let ids = host.service_ids(&app);
             assert!(ids.contains("vehicle") && ids.contains("quiet"), "{ids:?}");
             assert!(

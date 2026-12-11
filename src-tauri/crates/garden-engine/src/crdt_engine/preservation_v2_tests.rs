@@ -2484,7 +2484,7 @@ fn persisted_orphan_checkpoint_refuses_restore_without_any_disk_effect() {
         visit(root, root, &mut rows);
         rows
     }
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous = std::env::var_os("GARDEN_PROFILE_DIR");
@@ -2511,7 +2511,7 @@ fn persisted_orphan_checkpoint_refuses_restore_without_any_disk_effect() {
         let _: crate::graph_record_store::GraphRecord =
             serde_json::from_value(record.clone()).unwrap();
         fs::write(graph_dir.join("graph.json"), json_bytes(&record).unwrap()).unwrap();
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         assert!(crate::graph_paths::existing_graph_dir(&app, graph).unwrap() == graph_dir);
         persist_graph_history(&graph_dir, graph, &prepared.graph_history).unwrap();
         let point = &prepared.graph_history[0];

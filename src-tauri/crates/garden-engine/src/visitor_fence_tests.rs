@@ -75,7 +75,7 @@ fn state(
 }
 
 fn with_profile(name: &str, test: impl FnOnce(&Path, &Path)) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!("garden-fence-{name}-{}", uuid::Uuid::new_v4()));
@@ -207,7 +207,7 @@ fn account_token(key: &TestKey, sub: &str, verified: bool) -> String {
 /// `elsewhere` and `owner-in-moo` in `moo`), a private `other`, accounts
 /// alice and bob (verified) and carol (not), and a member token.
 async fn fixture(root: &Path, profile: &Path, visitor_folders: bool, quotas: Value) -> Fixture {
-    let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+    let app = crate::test_support::build_mock_app_for_tests(true);
     let self_host = SelfHost::from_settings(SelfHostSettings::default())
         .unwrap()
         .with_public(
@@ -1626,7 +1626,7 @@ fn every_tool_and_route_leaves_what_is_not_hers_alone() {
 #[test]
 fn a_visitors_agent_writes_inside_its_fence_only() {
     with_profile("agent", |root, profile| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let mut config = config(true, json!({}));
         config["services"] = json!(["vehicle"]);
         let self_host = SelfHost::from_settings(SelfHostSettings::default())

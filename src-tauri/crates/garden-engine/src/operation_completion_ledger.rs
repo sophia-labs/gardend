@@ -4,7 +4,7 @@ use crate::{
     storage::{append_secret_line, display_path},
 };
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, OnceLock};
 use std::{
     fs,
@@ -45,7 +45,7 @@ pub struct OperationCompletionEntry {
     pub result: Option<serde_json::Value>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl OperationCompletionEntry {
     pub fn new(
         operation_id: impl Into<String>,
@@ -88,17 +88,17 @@ pub fn append_completion_entry(
     app: &AppHandle,
     entry: OperationCompletionEntry,
 ) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     maybe_fail_completion_append_for_test(&entry.operation_id)?;
     let _flush_guard = crate::cell_durability::write_guard();
     let path = operation_completion_ledger_path(app)?;
     append_completion_entry_at_path(&path, entry)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_COMPLETION_APPEND: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_completion_append_for_test(operation_id: impl Into<String>) {
     *FAIL_NEXT_COMPLETION_APPEND
         .get_or_init(|| Mutex::new(None))
@@ -106,7 +106,7 @@ pub fn fail_next_completion_append_for_test(operation_id: impl Into<String>) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation_id.into());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_completion_append_for_test(operation_id: &str) -> Result<(), String> {
     let mut pending = FAIL_NEXT_COMPLETION_APPEND
         .get_or_init(|| Mutex::new(None))

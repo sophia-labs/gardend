@@ -13,13 +13,13 @@ const GRAPH: &str = "create-once-tests";
 const DOCUMENT: &str = "starter-page";
 
 fn fixture(test: impl FnOnce(AppHandle, PathBuf)) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let profile = std::env::temp_dir().join(format!("garden-create-once-{}", uuid::Uuid::new_v4()));
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         create_graph_service(
             &app,
             CreateGraphInput {
@@ -411,7 +411,7 @@ fn create_once_partial_failures_are_terminal_and_recovered_operation_never_retri
                 // Simulate crash before terminal journaling: use a new managed app,
                 // recover the original journal and exercise the real worker.
                 app.state::<RoomRegistry>().evict_graph(GRAPH);
-                let replacement = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let replacement = crate::test_support::build_mock_app_for_tests(true);
                 assert_eq!(
                     crate::crdt_queue::recover_crdt_operations(replacement.clone()).unwrap(),
                     1

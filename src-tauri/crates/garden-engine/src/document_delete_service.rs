@@ -13,14 +13,14 @@ use crate::{
     storage::remove_dir_all,
 };
 use oxigraph::sparql::SparqlEvaluator;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_DELETE_AFTER_TOMBSTONE: OnceLock<Mutex<Option<(String, String)>>> =
     OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_document_delete_after_tombstone_for_test(
     graph_id: impl Into<String>,
     document_id: impl Into<String>,
@@ -32,7 +32,7 @@ pub fn fail_next_document_delete_after_tombstone_for_test(
         Some((graph_id.into(), document_id.into()));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fail_delete_after_tombstone_if_requested(
     graph_id: &str,
     document_id: &str,
@@ -55,7 +55,7 @@ fn fail_delete_after_tombstone_if_requested(
     Ok(())
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn fail_delete_after_tombstone_if_requested(
     _graph_id: &str,
     _document_id: &str,

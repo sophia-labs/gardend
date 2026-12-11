@@ -894,7 +894,7 @@ pub(super) fn legacy_nonnegative_integral_lexical(value: &str) -> Option<u64> {
     whole.parse().ok()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn authored_rdf_original_matches(
     rdf: &str,
     user: &str,
@@ -1029,7 +1029,7 @@ impl OriginalRdfIndex {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn authored_rdf_original_matches_with_evidence(
     rdf: &str,
     user: &str,
@@ -4117,7 +4117,7 @@ pub(super) fn apply(
         let input: crate::document_types::SaveWorkspaceInput = serde_json::from_value(json!({"graphId":graph,
             "ydocUpdateBase64":encode_bytes_base64(&prepared.workspace),"snapshot":prepared.snapshot,"traceOperationId":operation.operation_id})).map_err(|e|e.to_string())?;
         crate::document_persistence_service::save_workspace_with_lease(app.clone(), input)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         maybe_fail_archive_step_for_test(
             &operation.operation_id,
             ArchiveFailurePoint::BeforeDocument,

@@ -412,7 +412,7 @@ fn retain_admission(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn retain_admission_for_test(graph_dir: &Path, document_id: &str) -> Result<(), String> {
     retain_admission(
         graph_dir,
@@ -459,7 +459,7 @@ pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperation
         &operation.operation_id,
     )
     .map_err(uncertain)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     after_admission_for_test(&graph_dir, document_id, &operation.operation_id).await?;
     let mut write = operation.clone();
     // Internal only: absence was decided under the execution lease. This
@@ -471,7 +471,7 @@ pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperation
         .map_err(uncertain)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 enum TestAction {
     AdmissionFailure,
     HotFailure,
@@ -483,10 +483,10 @@ enum TestAction {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_ACTION: std::sync::Mutex<Option<(String, TestAction)>> = std::sync::Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn after_admission_for_test(
     graph_dir: &Path,
     document_id: &str,

@@ -7,9 +7,8 @@
 #
 #   1. the root's resolved feature graph, dev edges included, must never contain `test-support`
 #      (checked for the headless and the desktop build; cargo tree only resolves, it compiles nothing);
-#   2. the lowest crate (`garden-base`) must refuse to compile `test-support` in a release build. The crate does not exist
-#      until the split reaches the store; until then no member may declare `test-support`, and from then on the guard
-#      line below must be in garden-base's lib.rs.
+#   2. the lowest crate that declares `test-support` must refuse to compile it in a release build: `garden-base` once it
+#      exists (S4), until then `garden-engine`. The guard line below must be in that crate's lib.rs.
 #
 # Active now: (1) passes vacuously until a member declares the feature, and (2) fails the day a member does so without
 # the guard. Run by `scripts/buildbox gate` and by CI. Needs only cargo.
@@ -34,10 +33,11 @@ check_graph() { # check_graph <label> <cargo args...>
 check_graph headless --no-default-features --features headless
 check_graph desktop --features desktop
 
-# Tripwire 1: any member that declares a test-support feature obliges garden-base to carry the guard.
+# Tripwire 1: any member that declares a test-support feature obliges the lowest crate that has it to carry the guard.
 declares=$(grep -lE '^test-support[[:space:]]*=' src-tauri/crates/*/Cargo.toml 2>/dev/null || true)
 if [[ -n $declares ]]; then
   base=src-tauri/crates/garden-base/src/lib.rs
+  [[ -d src-tauri/crates/garden-base ]] || base=src-tauri/crates/garden-engine/src/lib.rs
   if [[ ! -f $base ]] || ! grep -qF "$GUARD" "$base"; then
     echo "tripwire 1: ${declares//$'\n'/ } declare test-support, but $base lacks: $GUARD compile_error!(\"test-support in a release build\")" >&2
     fail=1

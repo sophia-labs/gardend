@@ -244,7 +244,7 @@ mod remote_setup_gate_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn profile_serial() -> &'static std::sync::Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile(name: &str) -> PathBuf {
@@ -272,7 +272,7 @@ mod remote_setup_gate_tests {
         });
         std::env::set_var(REMOTE_EMBEDDINGS_ENV, &endpoint);
 
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
 
         // No `semantic-model-setup/` dir exists anywhere under `profile` —
         // this is what "a fresh remote cell" means.
@@ -303,7 +303,7 @@ mod remote_setup_gate_tests {
         std::env::remove_var("SOPHIA_OMPHALOS");
         let profile = temp_profile("endpoint-swap");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
 
         let endpoint_a = spawn_fake_pool(|_method, path, body| match path {
             "/embed" => (200, embed_vectors_response(embed_input_count(body), 8)),

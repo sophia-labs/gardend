@@ -274,7 +274,7 @@ fn actual_rich_signed_profile_owned(
     let clock = std::time::Instant::now();
     let phase = |name: &str| eprintln!("POPULATION_PHASE {} {}", name, clock.elapsed().as_millis());
     phase("start");
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let bytes =
@@ -588,7 +588,7 @@ fn independent_v2_tree_comparator_retains_attribute_values() {
 #[test]
 #[ignore = "needs GARDEN_PRESERVATION_* operator data; run with --include-ignored"]
 fn independent_v2_real_caller_preserves_and_refuses() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let base = std::env::temp_dir().join(format!("garden-independent-v2-{}", uuid::Uuid::new_v4()));
@@ -768,7 +768,7 @@ fn independent_v2_real_caller_preserves_and_refuses() {
 #[test]
 #[ignore = "needs GARDEN_PRESERVATION_* operator data; run with --include-ignored"]
 fn independent_v2_partial_import_cannot_overwrite_later_edit() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let profile = std::env::temp_dir().join(format!(

@@ -300,7 +300,7 @@ mod tests {
 
         #[test]
         fn already_leased_heal_uses_the_non_reentrant_create_body() {
-            let _serial = crate::tauri_runtime::profile_env_serial()
+            let _serial = crate::test_support::profile_env_serial()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let profile = temp_graph_dir("already-leased-heal-profile");
@@ -308,7 +308,7 @@ mod tests {
             std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
             let result = std::panic::catch_unwind(|| {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "already-leased-ghost-graph";
                 let document_id = "already-leased-ghost-document";
                 crate::graph_service::create_graph_service(

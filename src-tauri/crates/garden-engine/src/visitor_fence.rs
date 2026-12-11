@@ -307,7 +307,7 @@ impl VisitorFolders {
         )
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
     }

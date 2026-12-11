@@ -1851,7 +1851,7 @@ mod headless_dispatch_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn env_serial() -> &'static Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -1920,7 +1920,7 @@ mod headless_dispatch_tests {
     }
 
     fn run_emporium_family_serve_trace(jobs_dir: &Path) {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let graph_id = "emporium-mcp-serve-lab";
         create_graph_service(
             &app,

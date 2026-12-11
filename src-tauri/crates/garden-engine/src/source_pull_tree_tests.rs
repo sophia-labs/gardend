@@ -242,7 +242,7 @@ fn with_disposable_profile(
     label: &str,
     test: impl FnOnce(&std::path::Path) + std::panic::UnwindSafe,
 ) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous = std::env::var_os("GARDEN_PROFILE_DIR");
@@ -280,7 +280,7 @@ fn a_pull_on_a_sync_clients_broadcast_carries_that_write_in_its_tree() {
             let graph_id = "pull-after-flush-socket";
             let (folder_id, folder) = ("followed-folder", "Followed folder");
             let (document_id, title) = ("followed-note", "Followed note");
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph(&app, graph_id);
 
             // The page activates its local copy, then holds the room open.
@@ -372,7 +372,7 @@ fn a_pull_on_an_mcp_writes_broadcast_carries_that_write_in_its_tree() {
     with_disposable_profile("pull-after-flush-mcp", |profile| {
         crate::app_runtime::async_runtime::block_on(async {
             let graph_id = "pull-after-flush-mcp";
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph(&app, graph_id);
             let jobs = Arc::new(
                 crate::local_jobs::LocalJobRegistry::new(profile.join("jobs")).expect("jobs"),
@@ -556,7 +556,7 @@ fn a_push_started_beside_a_delete_waits_for_it() {
     with_disposable_profile("push-beside-delete", |profile| {
         crate::app_runtime::async_runtime::block_on(async {
             let graph_id = "push-beside-delete";
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph(&app, graph_id);
             let incarnation = incarnation_of(&pull(&app, graph_id).await);
             let room = open_room_as_the_socket_does(&app, graph_id).await;
@@ -597,7 +597,7 @@ fn a_rebuild_started_beside_a_delete_waits_for_it() {
     with_disposable_profile("rebuild-beside-delete", |profile| {
         crate::app_runtime::async_runtime::block_on(async {
             let graph_id = "rebuild-beside-delete";
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph(&app, graph_id);
             let incarnation = incarnation_of(&pull(&app, graph_id).await);
             let room = open_room_as_the_socket_does(&app, graph_id).await;
@@ -690,7 +690,7 @@ fn a_push_while_a_collaborators_rename_waits_for_its_flush_keeps_the_rename() {
         crate::app_runtime::async_runtime::block_on(async {
             let graph_id = "push-beside-rename";
             let document_id = "renamed-by-a-collaborator";
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph(&app, graph_id);
             let incarnation = incarnation_of(&pull(&app, graph_id).await);
             let room = open_room_as_the_socket_does(&app, graph_id).await;
@@ -758,7 +758,7 @@ fn a_rebuild_while_a_collaborators_frame_waits_for_its_flush_reports_no_drift() 
     with_disposable_profile("rebuild-beside-frame", |_| {
         crate::app_runtime::async_runtime::block_on(async {
             let graph_id = "rebuild-beside-frame";
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph(&app, graph_id);
             let incarnation = incarnation_of(&pull(&app, graph_id).await);
             let room = open_room_as_the_socket_does(&app, graph_id).await;

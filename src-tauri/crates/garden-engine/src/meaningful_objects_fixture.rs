@@ -133,7 +133,7 @@ use oxigraph::store::Store;
 //    `profile_env_serial()` and point the profile at a unique temp dir.
 
 fn env_serial() -> &'static std::sync::Mutex<()> {
-    crate::tauri_runtime::profile_env_serial()
+    crate::test_support::profile_env_serial()
 }
 
 fn temp_profile(name: &str) -> PathBuf {
@@ -159,7 +159,7 @@ fn with_profile(name: &str, body: impl FnOnce() + std::panic::UnwindSafe) {
 }
 
 fn mock_app() -> AppHandle {
-    crate::tauri_runtime::build_mock_app_for_tests(true)
+    crate::test_support::build_mock_app_for_tests(true)
 }
 
 /// Write `markdown` into `doc_id` through the REAL CRDT engine (the same

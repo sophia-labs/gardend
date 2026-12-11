@@ -1,9 +1,9 @@
 use crate::app_runtime::AppHandle;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::document_service::{
     DocumentRecord, DocumentTreeSnapshot, TreeNodeAttributes, TreeNodeSnapshot,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::rdf::{document_subject, format_rdf_triple};
 use crate::{
     app_error::{AppError, AppResult},
@@ -498,7 +498,7 @@ mod tests {
     ///     is genuinely queryable back out of the real store afterward.
     #[test]
     fn load_rdf_dataset_service_precheck_runs_before_seeding_and_refuses_reserved_targets() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = std::env::temp_dir().join(format!(
@@ -508,7 +508,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "load-rdf-dataset-service-graph";
             crate::graph_service::create_graph_service(
                 &app,

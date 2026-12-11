@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// as the P3a oracle baseline (the equivalence/domination tests run it against the
 /// reconcile path on twin stores), so it is `dead_code` in a non-test build —
 /// annotated, not deleted: it is the ground truth the reconcile path is proven against.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn materialize_workspace_snapshot(
     store: &Store,
     graph_id: &str,
@@ -484,7 +484,7 @@ fn reconcile_scoped_desired(
 /// Reconcile the projection from `previous` (what the store holds) to `snapshot`
 /// touching only the entities that differ. The result is the same projection the
 /// whole-workspace reconcile reaches, provided the store holds `previous`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn reconcile_workspace_snapshot_incremental(
     store: &Store,
     graph_id: &str,

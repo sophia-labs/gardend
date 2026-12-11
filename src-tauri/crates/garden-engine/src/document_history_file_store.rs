@@ -6,12 +6,12 @@ use crate::{
     },
     storage::{create_dir_all, read_json, remove_file_if_exists, write_json},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::fs;
 use std::path::Path;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, OnceLock};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use uuid::Uuid;
 
 fn default_document_history_store(graph_id: &str, document_id: &str) -> LocalDocumentHistoryStore {
@@ -26,10 +26,10 @@ fn default_document_history_store(graph_id: &str, document_id: &str) -> LocalDoc
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_HISTORY_STORE_WRITE: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn fail_next_history_store_write(path: std::path::PathBuf) {
     *FAIL_NEXT_HISTORY_STORE_WRITE
         .get_or_init(|| Mutex::new(None))
@@ -69,7 +69,7 @@ pub(super) fn write_document_history_store(
     store: &LocalDocumentHistoryStore,
 ) -> Result<(), String> {
     let path = document_history_store_path(graph_dir, &store.document_id);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let mut failure = FAIL_NEXT_HISTORY_STORE_WRITE
             .get_or_init(|| Mutex::new(None))

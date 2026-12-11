@@ -136,7 +136,7 @@ mod semantic_job_tests {
         let _remote = crate::semantic_model_remote::test_support::remote_embeddings_test_serial()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let profile =
@@ -148,7 +148,7 @@ mod semantic_job_tests {
         std::env::remove_var(remote_key);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph = "semantic-job-graph";
                 crate::graph_service::create_graph_service(
                     &app,

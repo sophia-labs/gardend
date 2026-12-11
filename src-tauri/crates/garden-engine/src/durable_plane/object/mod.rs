@@ -54,7 +54,7 @@
 
 // Garbage collection and repack (a scheduled job) and the tests are the only
 // callers of much of this module in a cell build.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 
 pub mod chunk;
 pub mod gc;
@@ -724,7 +724,7 @@ impl ObjectPlane {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl ObjectPlane {
     /// Evict a cold file of the current checkpoint from the local disk, as
     /// the cold seam will (tests only; the first ship never evicts).
@@ -1106,20 +1106,20 @@ pub enum KillPoint {
     AfterCommit,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static KILL_AT: std::cell::Cell<Option<KillPoint>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn kill_at(point: Option<KillPoint>) {
     KILL_AT.with(|slot| slot.set(point));
 }
 
 fn kill_point(point: KillPoint) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let killed = KILL_AT.with(|slot| slot.get()) == Some(point);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let killed = false;
     if killed {
         return Err(format!("killed at {point:?} (test)"));

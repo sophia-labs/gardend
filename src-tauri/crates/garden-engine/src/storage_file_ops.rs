@@ -58,7 +58,7 @@ fn write_bytes_at(path: &Path, bytes: &[u8], durability: Durability) -> AppResul
 /// and the check needs no state that could go stale. A skipped write leaves the
 /// existing file, which an earlier atomic write already synced, untouched. Returns
 /// whether the file was written.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_bytes_if_changed(path: &Path, bytes: &[u8]) -> AppResult<bool> {
     write_bytes_if_changed_at(path, bytes, Durability::Full)
 }
@@ -165,7 +165,7 @@ pub fn copy_file_atomic(source: &Path, target: &Path) -> AppResult<u64> {
     result
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn remove_file(path: &Path) -> AppResult<()> {
     remove_file_inner(path, false).map(|_| ())
 }

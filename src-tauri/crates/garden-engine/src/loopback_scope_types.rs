@@ -19,7 +19,7 @@ impl LoopbackScopeDetail {
         self.access
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn default_grant(&self) -> bool {
         self.default_grant
     }

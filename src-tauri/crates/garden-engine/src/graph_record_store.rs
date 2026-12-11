@@ -12,7 +12,7 @@ use crate::{
 };
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{mpsc::Sender, Mutex, OnceLock};
 use std::{
     fs::{File, OpenOptions},
@@ -27,16 +27,16 @@ struct GraphRecordMutationGuard {
     _file: File,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct GraphLockAttemptHook {
     lock_path: PathBuf,
     sender: Sender<PathBuf>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static GRAPH_LOCK_ATTEMPT_HOOK: OnceLock<Mutex<Option<GraphLockAttemptHook>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_graph_lock_attempt_hook(lock_path: PathBuf, sender: Sender<PathBuf>) {
     *GRAPH_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -45,7 +45,7 @@ fn install_graph_lock_attempt_hook(lock_path: PathBuf, sender: Sender<PathBuf>) 
         Some(GraphLockAttemptHook { lock_path, sender });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn clear_graph_lock_attempt_hook() {
     *GRAPH_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -53,7 +53,7 @@ fn clear_graph_lock_attempt_hook() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn notify_graph_lock_attempt(lock_path: &Path) {
     let sender = GRAPH_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -92,7 +92,7 @@ fn acquire_graph_record_mutation_lock(graph_dir: &Path) -> AppResult<GraphRecord
                 lock_path.display()
             ))
         })?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     notify_graph_lock_attempt(&lock_path);
     file.lock_exclusive().map_err(|error| {
         AppError::storage(format!(

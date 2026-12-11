@@ -270,14 +270,14 @@ fn parse_refuses_bad_arguments() {
 #[cfg(all(feature = "headless", not(feature = "desktop")))]
 #[test]
 fn agent_self_image_real_mcp_generate_variant_cache_and_staleness() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let previous = std::env::var_os("GARDEN_PROFILE_DIR");
     let profile = std::env::temp_dir().join(format!("garden-self-image-{}", uuid::Uuid::new_v4()));
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let outcome = std::panic::catch_unwind(|| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let graph = "self-image-lab";
         crate::graph_service::create_graph_service(
             &app,
@@ -501,7 +501,7 @@ fn agent_self_image_openrouter_integration_when_credentials_are_present() {
         );
         return;
     }
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let previous = std::env::var_os("GARDEN_PROFILE_DIR");
@@ -509,7 +509,7 @@ fn agent_self_image_openrouter_integration_when_credentials_are_present() {
         std::env::temp_dir().join(format!("garden-self-image-live-{}", uuid::Uuid::new_v4()));
     std::env::set_var("GARDEN_PROFILE_DIR", &profile);
     let outcome = std::panic::catch_unwind(|| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let graph = "self-image-live";
         crate::graph_service::create_graph_service(
             &app,

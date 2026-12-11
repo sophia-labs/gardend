@@ -74,7 +74,7 @@ known, separate item.)
 
 ### Tripwires
 
-1. `garden-base` (the lowest crate) carries `#[cfg(all(feature = "test-support", not(debug_assertions)))]
+1. The lowest crate that declares `test-support` (`garden-engine` today, `garden-base` once it exists) carries `#[cfg(all(feature = "test-support", not(debug_assertions)))]
    compile_error!("test-support in a release build");`.
 2. The root's resolved feature graph, dev edges included, never contains `test-support`:
    `cargo tree -p garden --no-default-features --features headless -e features,normal,dev | grep -F '"test-support"'` prints
@@ -82,7 +82,7 @@ known, separate item.)
 3. A test in the top crate asserts the fast-fsync constant is on, so it fails loudly if the switch did not reach its test binary.
 
 `scripts/check-test-support.sh` runs 2, and checks for 1 as soon as any member declares a `test-support` feature (it fails if
-`garden-base` lacks the line). `buildbox gate` and CI run it. Tripwire 3 is added with the first member that has the feature.
+that crate lacks the line). `buildbox gate` and CI run it. Tripwire 3 is `fast_fsync_reached_this_test_binary` in `garden-app` (`src/test_support_reach_tests.rs`).
 
 ## Modules move without rewriting paths
 

@@ -727,14 +727,14 @@ mod observer_tests {
     const SILENT: &str = "agent-00000000000000aa";
 
     fn with_lab(check: impl FnOnce(AppHandle)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let profile =
             std::env::temp_dir().join(format!("garden-semantic-witness-{}", uuid::Uuid::new_v4()));
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph_service(
                 &app,
                 CreateGraphInput {

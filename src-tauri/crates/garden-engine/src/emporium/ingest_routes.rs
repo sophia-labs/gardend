@@ -25,13 +25,13 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use serde::Serialize;
 
 use crate::app_error::AppError;
 use crate::emporium::schemas::IngestRequest;
 use crate::emporium::spine::{apply_and_assert, gather_and_plan, gather_and_plan_with};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::emporium::survey::Live;
 use crate::loopback_http::{loopback_app_error, loopback_error, require_loopback_scope};
 use crate::loopback_state::LoopbackState;
@@ -39,7 +39,7 @@ use crate::loopback_state::LoopbackState;
 /// The surveyed counts that project from a [`Live`] snapshot (read-graph anchor
 /// + entity tallies). Retained as a test fixture / projection helper now that the
 /// apply path returns the applier report instead of an ACK envelope.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurveyCounts {
@@ -51,7 +51,7 @@ pub struct SurveyCounts {
     pub nodes: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<&Live> for SurveyCounts {
     fn from(live: &Live) -> Self {
         let nodes = live.nodes_by_workflow.values().map(|m| m.len()).sum();

@@ -761,7 +761,11 @@ fn soft_delete_graph_service_with_lease(
 /// Controlled test seam: execute the real lifecycle bodies while the test
 /// holds their existing exclusive lease, so waiting public admissions resume
 /// only after an actual hard delete and same-ID recreation.
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(
+    any(test, feature = "test-support"),
+    feature = "headless",
+    not(feature = "desktop")
+))]
 pub fn replace_graph_under_test_lease(
     app: &AppHandle,
     graph_id: &str,
@@ -983,14 +987,14 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn same_millisecond_metadata_writes_share_the_monotonic_revision_helper() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "metadata-monotonic";
             create_graph_service(
                 &app,
@@ -1049,7 +1053,7 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn metadata_waiter_cannot_rewrite_deleted_graph_from_stale_record() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1057,7 +1061,7 @@ mod lifecycle_serialization_tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "metadata-delete-race";
                 create_graph_service(
                     &app,
@@ -1120,14 +1124,14 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn canonical_catalog_discovers_missing_rows_repairs_tombstones_and_resorts() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph_service(
                 &app,
                 CreateGraphInput {
@@ -1212,14 +1216,14 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn corrupt_manifest_type_errors_without_deleting_cached_row() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph_service(
                 &app,
                 CreateGraphInput {
@@ -1254,7 +1258,7 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn canonical_tombstone_commits_and_evicts_rooms_even_when_cache_projection_fails() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1262,7 +1266,7 @@ mod lifecycle_serialization_tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "delete-cache-failure";
                 create_graph_service(
                     &app,
@@ -1329,7 +1333,7 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn hard_delete_purges_storage_and_allows_fresh_same_id_incarnation() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1337,7 +1341,7 @@ mod lifecycle_serialization_tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "hard-delete-recreate";
                 let original = create_graph_service(
                     &app,
@@ -1419,14 +1423,14 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn hard_delete_can_finish_an_existing_soft_tombstone() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "soft-then-hard-delete";
             create_graph_service(
                 &app,
@@ -1471,7 +1475,7 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn tauri_create_command_waits_for_the_graph_lifecycle_lease() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1479,7 +1483,7 @@ mod lifecycle_serialization_tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "tauri-create-lease";
                 let coordinator = app.state::<
                     crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator,
@@ -1537,14 +1541,14 @@ mod lifecycle_serialization_tests {
 
     #[test]
     fn stale_active_publish_tail_projects_the_canonical_tombstone_above_full_refresh_limit() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile_dir_path = temp_profile();
         std::env::set_var("GARDEN_PROFILE_DIR", &profile_dir_path);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "stale-publish-tail";
             let active = create_graph_service(
                 &app,

@@ -49,7 +49,7 @@ fn lease(role: &str) -> String {
 }
 
 fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
             Some(GRAPH.into()),
@@ -265,7 +265,7 @@ where
     F: FnOnce(std::path::PathBuf) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!("garden-{name}-{}", uuid::Uuid::new_v4()));
@@ -280,7 +280,7 @@ where
             .build()
             .unwrap()
             .block_on(async move {
-                let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+                let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
                 crate::graph_service::create_graph_service(
                     &app,
                     crate::graph_service::CreateGraphInput {

@@ -424,7 +424,7 @@ impl SpanExporter for JsonFileExporter {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::*;
     use opentelemetry_sdk::trace::InMemorySpanExporter;

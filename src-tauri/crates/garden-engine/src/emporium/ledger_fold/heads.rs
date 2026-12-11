@@ -575,7 +575,7 @@ impl HeadTable {
     }
 
     /// The same count by walking every head (what the maintained counter must equal; tests only).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn contested_count_by_walk(&self) -> usize {
         self.heads
             .values()
@@ -592,7 +592,7 @@ impl HeadTable {
     }
 
     /// True when any head sits in the single layer (tests: a contractless fold never writes it).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn holds_single_layer(&self) -> bool {
         self.heads.keys().any(|k| !k.set)
     }

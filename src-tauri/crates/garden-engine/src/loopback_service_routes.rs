@@ -2044,7 +2044,7 @@ mod proxy_tests {
     }
 
     fn with_profile(name: &str, test: impl FnOnce(&Path)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("garden-proxy-{name}-{}", Uuid::new_v4()));
@@ -2125,7 +2125,7 @@ mod proxy_tests {
     #[test]
     fn gardends_workflow_calls_and_the_owner_through_the_proxy_are_one_person() {
         with_profile("workflow-owner", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(
                 app,
                 root,
@@ -2171,7 +2171,7 @@ mod proxy_tests {
     fn the_proxy_streams_server_sent_events_as_they_come() {
         with_profile("sse", |root| {
             let release = root.join("release");
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(
                 app,
                 root,
@@ -2255,7 +2255,7 @@ mod proxy_tests {
                 .unwrap()
                 .install_keys(jwks(&[&key]).as_bytes())
                 .unwrap();
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(app, root, self_host, CellGraphBoundary::for_test(None));
             start_child(&state, root, &[]);
             let issue = |grant: &str| {
@@ -2524,7 +2524,7 @@ mod proxy_tests {
                 ..SelfHostSettings::default()
             })
             .unwrap();
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(app, root, self_host, CellGraphBoundary::for_test(None));
             let bin = root.join("bin");
             crate::local_service_host::child::put_node_on(&bin, "18.20.4");
@@ -2576,7 +2576,7 @@ mod proxy_tests {
     #[test]
     fn a_hosted_cell_denies_the_service_proxy() {
         with_profile("cell", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(
                 app,
                 root,
@@ -2614,7 +2614,7 @@ mod proxy_tests {
     #[test]
     fn any_service_gets_the_minted_headers_and_its_declared_member_access() {
         with_profile("generic", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(
                 app,
                 root,
@@ -2733,7 +2733,7 @@ mod proxy_tests {
     #[test]
     fn only_the_owner_and_sessions_drive_carry_the_owners_proof() {
         with_profile("session-door", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(
                 app,
                 root,
@@ -2880,7 +2880,7 @@ mod proxy_tests {
     #[test]
     fn a_delegation_token_acts_for_the_caller_on_its_graph_only() {
         with_profile("delegation", |root| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let state = state(
                 app,
                 root,

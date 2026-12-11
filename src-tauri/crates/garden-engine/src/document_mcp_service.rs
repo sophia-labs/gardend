@@ -183,7 +183,7 @@ fn read_document_includes_comments(arguments: &serde_json::Value) -> bool {
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn mcp_local_read_document(
     app: AppHandle,
     arguments: &serde_json::Value,

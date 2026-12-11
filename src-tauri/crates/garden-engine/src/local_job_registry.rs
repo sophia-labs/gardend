@@ -1,4 +1,4 @@
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use crate::cell_lifecycle::process_lifecycle;
 use crate::{
     app_error::{AppError, AppResult},
@@ -41,9 +41,9 @@ impl LocalJobRegistry {
         // binding an ordinary registry to the process-global weak slot would
         // couple unrelated tests. Lifecycle tests inject their tracker through
         // `new_with_lifecycle` explicitly.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let lifecycle = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let lifecycle = process_lifecycle();
         Self::new_with_authority(jobs_dir, lifecycle, None)
     }
@@ -52,9 +52,9 @@ impl LocalJobRegistry {
         jobs_dir: PathBuf,
         boundary: &crate::cell_graph_boundary::CellGraphBoundary,
     ) -> AppResult<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let lifecycle = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let lifecycle = process_lifecycle();
         let authority = match (
             boundary.owner_principal(),

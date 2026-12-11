@@ -167,7 +167,7 @@ pub fn write_stamp(graph_dir: &Path, document_id: &str, witness: &SidecarWitness
 }
 
 /// Test hook: forget a document's stamp, as a graph that predates stamps has none.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn forget_stamp_for_test(graph_dir: &Path, document_id: &str) {
     let _ = std::fs::remove_file(stamp_path(graph_dir, document_id));
 }

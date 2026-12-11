@@ -695,7 +695,7 @@ mod tests {
     /// still bump. Real engine, real graph, real save path.
     #[test]
     fn identical_workspace_resave_does_not_bump_content_revision() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -706,7 +706,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "ws-noop-graph";
             crate::graph_service::create_graph_service(
                 &app,

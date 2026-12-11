@@ -149,7 +149,7 @@ fn spawn_fence_task(
                 graph_id: graph_id.clone(),
                 pass,
             });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             hold_pass_for_test(&graph_id).await;
             let fence = tracing::info_span!(target: "gardend_otel", "read.fence",
                 sophia.graph.id = graph_id.as_str(),
@@ -185,7 +185,7 @@ fn spawn_fence_task(
             );
             fence.record("sophia.fence.docs_hydrated", counts.hydrated);
             fence.record("sophia.fence.docs_projected", counts.projected);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             record_fence_counts_for_test(&graph_id, counts);
             if let Some(pass) = progress {
                 // Leave the map before announcing, so a reader that sees the
@@ -245,7 +245,7 @@ fn join_or_start_pass(app: &AppHandle, graph_id: &str) -> (Arc<Pass>, bool) {
     });
     map.insert(graph_id.to_string(), pass.clone());
     drop(map);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     count_pass_start_for_test(graph_id);
     // Detached on purpose: the pass outlives any reader's deadline.
     drop(spawn_fence_task(
@@ -689,19 +689,19 @@ async fn fence_projections_inner(
 
 /// Test hooks: hold a graph's next passes at their start, and count the passes
 /// that were started (not joined).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PASS_HOLD_FOR_TEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PASS_STARTS_FOR_TEST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn hold_passes_for_test(graph_id: Option<&str>) {
     *PASS_HOLD_FOR_TEST
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = graph_id.map(str::to_string);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn hold_pass_for_test(graph_id: &str) {
     loop {
         let held = PASS_HOLD_FOR_TEST
@@ -716,7 +716,7 @@ async fn hold_pass_for_test(graph_id: &str) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn count_pass_start_for_test(graph_id: &str) {
     PASS_STARTS_FOR_TEST
         .lock()
@@ -724,7 +724,7 @@ fn count_pass_start_for_test(graph_id: &str) {
         .push(graph_id.to_string());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn pass_starts_for_test(graph_id: &str) -> usize {
     PASS_STARTS_FOR_TEST
         .lock()
@@ -734,13 +734,13 @@ pub fn pass_starts_for_test(graph_id: &str) -> usize {
         .count()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FENCE_COUNTS_FOR_TEST: std::sync::OnceLock<
     std::sync::Mutex<std::collections::BTreeMap<String, FenceCounts>>,
 > = std::sync::OnceLock::new();
 
 /// Test counter hook: the counts of the most recent fence for `graph_id`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_fence_counts_for_test(graph_id: &str, counts: FenceCounts) {
     FENCE_COUNTS_FOR_TEST
         .get_or_init(Default::default)
@@ -749,7 +749,7 @@ fn record_fence_counts_for_test(graph_id: &str, counts: FenceCounts) {
         .insert(graph_id.to_string(), counts);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn last_fence_counts_for_test(graph_id: &str) -> FenceCounts {
     FENCE_COUNTS_FOR_TEST
         .get_or_init(Default::default)
@@ -760,7 +760,7 @@ pub fn last_fence_counts_for_test(graph_id: &str) -> FenceCounts {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct FlushFailureInjection {
     graph_id: String,
@@ -768,11 +768,11 @@ struct FlushFailureInjection {
     attempts: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FLUSH_FAILURE_INJECTION: std::sync::OnceLock<std::sync::Mutex<FlushFailureInjection>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_flush_attempts_for_test(graph_id: &str, attempts: usize) {
     *FLUSH_FAILURE_INJECTION
         .get_or_init(|| std::sync::Mutex::new(FlushFailureInjection::default()))
@@ -784,7 +784,7 @@ pub fn fail_next_flush_attempts_for_test(graph_id: &str, attempts: usize) {
     };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn flush_attempts_for_test(graph_id: &str) -> usize {
     let state = FLUSH_FAILURE_INJECTION
         .get_or_init(|| std::sync::Mutex::new(FlushFailureInjection::default()))
@@ -795,7 +795,7 @@ pub fn flush_attempts_for_test(graph_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_flush_for_test(graph_id: &str) -> Result<(), String> {
     let mut state = FLUSH_FAILURE_INJECTION
         .get_or_init(|| std::sync::Mutex::new(FlushFailureInjection::default()))
@@ -984,7 +984,7 @@ pub async fn apply_classified(
     // sweep's own rooms are already evicted inline on success AND error.)
     let named_document_hydrated = hydrate_rooms && !named_document_was_live;
     let outcome: ApplyOperationResult<Value> = async {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         maybe_fail_flush_for_test(graph_id).map_err(classify_flush_text)?;
 
         // Desktop flushes the filesystem/workspace channel before document
@@ -1409,7 +1409,7 @@ mod tests {
 
     #[test]
     fn automatic_flush_repairs_after_more_than_eight_failures_without_new_mutation() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1417,7 +1417,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "flush-beyond-eight";
                 create_graph_service(
                     &app,
@@ -1490,7 +1490,7 @@ mod tests {
 
     #[test]
     fn explicit_hydration_rejects_tombstoned_sidecar_and_graph_scan_skips_it() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1498,7 +1498,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "flush-tombstoned-sidecar";
                 let document_id = "deleted-sidecar";
                 create_graph_service(
@@ -1576,7 +1576,7 @@ mod tests {
 
     #[test]
     fn flush_materializes_live_sync_rooms_for_stored_reads_search_and_rdf() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1584,7 +1584,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-live-projection";
                 let document_id = "daily-note-2026-07-11";
                 let title = "Daily Note — 2026-07-11";
@@ -1847,7 +1847,7 @@ mod tests {
     fn automatic_flush_coalesces_client_burst_and_explicit_flush_stays_idempotent() {
         use tracing::instrument::WithSubscriber;
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1865,7 +1865,7 @@ mod tests {
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let work = async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-auto-debounce";
                 let document_id = "daily-note-auto";
                 let title = "Automatically Flushed Daily Note";
@@ -2031,7 +2031,7 @@ mod tests {
 
     #[test]
     fn automatic_flush_stops_on_not_found_and_new_update_can_reschedule() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2039,7 +2039,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-auto-retry";
                 let document_id = "retry-document";
                 let graph_dir = profile.join("graphs").join(graph_id);
@@ -2148,7 +2148,7 @@ mod tests {
 
     #[test]
     fn graph_deletion_evicts_room_and_cancels_pending_automatic_flush() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2156,7 +2156,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-auto-teardown";
                 create_graph_service(
                     &app,
@@ -2226,7 +2226,7 @@ mod tests {
 
     #[test]
     fn stale_automatic_flush_generation_is_rejected_after_graph_id_recreation() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2234,7 +2234,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-generation-recreate";
                 create_graph_service(
                     &app,
@@ -2309,7 +2309,7 @@ mod tests {
     /// room projection path.
     #[test]
     fn first_flush_title_sweep_reconciles_cold_manifests_without_hydrating_rooms() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2317,7 +2317,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "title-sweep-oom";
                 const DOC_COUNT: usize = 40;
                 let doc_id = |index: usize| format!("sweep-doc-{index:03}");
@@ -2652,7 +2652,7 @@ mod tests {
     /// registry residency via `rooms_with_prefix` — no mocks.
     #[test]
     fn recovered_graph_flush_sweeps_cold_rooms_one_at_a_time_and_retains_only_prior_live() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2660,7 +2660,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "recovered-sweep-oom";
                 const DOC_COUNT: usize = 12;
                 let doc_id = |index: usize| format!("sweep-doc-{index:03}");
@@ -2899,7 +2899,7 @@ mod tests {
 
     #[test]
     fn flush_that_keeps_failing_stops_at_the_retry_ceiling_and_next_write_repairs_it() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2908,7 +2908,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "flush-retry-ceiling";
                 create_graph_service(
                     &app,

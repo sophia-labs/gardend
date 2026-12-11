@@ -2741,18 +2741,18 @@ fn archive_failure(error: String, durable_started: bool) -> ApplyOperationError 
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveFailurePoint {
     BeforeDocument,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_ARCHIVE_STEP: std::sync::OnceLock<
     std::sync::Mutex<Option<(String, ArchiveFailurePoint)>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_archive_step_for_test(
     operation_id: impl Into<String>,
     point: ArchiveFailurePoint,
@@ -2763,7 +2763,7 @@ pub fn fail_next_archive_step_for_test(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((operation_id.into(), point));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_archive_step_for_test(
     operation_id: &str,
     point: ArchiveFailurePoint,
@@ -3079,7 +3079,7 @@ pub async fn apply_classified(
     let mut warnings = parsed.warnings.clone();
     let documents_started = Instant::now();
     for (document_id, document_bytes) in &parsed.documents {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         maybe_fail_archive_step_for_test(operation_id, ArchiveFailurePoint::BeforeDocument)?;
         match import_one_document(
             app,

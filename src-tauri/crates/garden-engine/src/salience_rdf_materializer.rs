@@ -31,7 +31,7 @@ fn value_subject(graph_id: &str, document_id: &str, block_id: &str) -> String {
 /// twin stores). Only the `#[cfg(test)]` oracle references it now, so it is
 /// `dead_code` in a non-test build — annotated, not deleted: it is the ground
 /// truth the reconcile path is proven against.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn materialize_value_store(
     graph_dir: &Path,
     store: &LocalValueStore,

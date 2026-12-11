@@ -63,7 +63,7 @@ fn state(
 }
 
 fn with_profile(name: &str, test: impl FnOnce(&Path, &Path)) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!("garden-public-{name}-{}", uuid::Uuid::new_v4()));
@@ -230,7 +230,7 @@ fn public_mode_is_inert_unless_configured() {
             PublicMode::load(profile, None).unwrap().is_none(),
             "no public.json, no GARDEN_PUBLIC_GRAPHS: off"
         );
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let state = state(app, root, SelfHost::default());
         graphs(&state, &["uruguay-cows"]);
         crate::app_runtime::async_runtime::block_on(async {
@@ -275,7 +275,7 @@ fn public_mode_is_inert_unless_configured() {
 #[test]
 fn a_visitor_reads_the_public_graphs_and_nothing_else() {
     with_profile("visitor", |root, profile| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let state = public_state(
             app,
             root,
@@ -486,7 +486,7 @@ fn a_visitor_reads_the_public_graphs_and_nothing_else() {
 #[test]
 fn rate_limits_trip_and_recover() {
     with_profile("limits", |root, profile| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let state = public_state(
             app,
             root,
@@ -542,7 +542,7 @@ fn rate_limits_trip_and_recover() {
 #[test]
 fn a_sophia_account_is_a_viewer_with_its_id_token() {
     with_profile("accounts", |root, profile| {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let state = public_state(
             app,
             root,
@@ -835,7 +835,7 @@ fn the_site_is_at_the_root_and_the_app_under_app() {
             "console.log('organism')",
         )
         .unwrap();
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let self_host = SelfHost::from_settings(SelfHostSettings {
             ui_dir: Some(ui.display().to_string()),
             ..SelfHostSettings::default()

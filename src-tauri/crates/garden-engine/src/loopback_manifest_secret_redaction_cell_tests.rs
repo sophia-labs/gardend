@@ -47,7 +47,7 @@ fn lease_for(role: &str) -> String {
 }
 
 fn state(profile: &std::path::Path) -> Arc<LoopbackState> {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
             Some(GRAPH.into()),
@@ -129,7 +129,7 @@ async fn call(
 
 #[test]
 fn manifest_is_secret_free_under_viewer_role_cell_boundary_and_write_still_denied() {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let profile = std::env::temp_dir().join(format!(

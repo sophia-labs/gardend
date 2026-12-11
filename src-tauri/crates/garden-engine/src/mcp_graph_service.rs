@@ -231,7 +231,7 @@ pub mod async_graph_alias_test_support {
         F: FnOnce(AppHandle, String) -> Fut + Send + 'static,
         Fut: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = SystemTime::now()
@@ -242,7 +242,7 @@ pub mod async_graph_alias_test_support {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             crate::graph_service::create_graph_service(
                 &app,
                 CreateGraphInput {

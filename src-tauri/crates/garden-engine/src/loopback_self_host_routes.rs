@@ -594,7 +594,7 @@ mod tests {
     }
 
     fn with_profile(name: &str, test: impl FnOnce(&Path)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("garden-{name}-{}", uuid::Uuid::new_v4()));
@@ -628,7 +628,7 @@ mod tests {
         with_profile("selfhost-off", |root| {
             crate::app_runtime::async_runtime::block_on(async {
                 let key = TestKey::generate("k1");
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let state = state(app, root, SelfHost::default());
 
                 let (status, headers, body) =
@@ -682,7 +682,7 @@ mod tests {
     fn a_member_token_calls_mcp_tools_and_narrow_grants_call_only_their_own() {
         with_profile("selfhost-member-token", |root| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let state = state(app, root, SelfHost::default());
                 let issue = |profile: &str| {
                     create_client_token(
@@ -791,7 +791,7 @@ mod tests {
                     ..SelfHostSettings::default()
                 })
                 .unwrap();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let state = state(app, root, self_host);
                 let navigate = || {
                     vec![
@@ -956,7 +956,7 @@ mod tests {
                     .unwrap()
                     .install_keys(jwks(&[&key]).as_bytes())
                     .unwrap();
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let state = state(app, root, self_host);
                 let vera = key.sign(&person_claims("Vera@example.com"));
                 let cousin = key.sign(&person_claims("cousin@example.com"));

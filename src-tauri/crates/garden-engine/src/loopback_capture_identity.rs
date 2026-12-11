@@ -126,7 +126,7 @@ mod tests {
     const TEST_TOKEN: &str = "test-master-loopback-token";
 
     fn test_state() -> Arc<LoopbackState> {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(false);
+        let app = crate::test_support::build_mock_app_for_tests(false);
         let jobs_dir =
             std::env::temp_dir().join(format!("capture-identity-jobs-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&jobs_dir).expect("create test jobs dir");
@@ -235,7 +235,7 @@ mod tests {
     /// headless test module that touches it (established pattern — see
     /// `document_meaningful_object`'s `env_serial`/`temp_profile`).
     fn env_serial() -> &'static std::sync::Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile_dir() -> std::path::PathBuf {

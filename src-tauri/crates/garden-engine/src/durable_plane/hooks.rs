@@ -623,15 +623,15 @@ pub fn default_reply_timeout() -> Duration {
 /// tests.
 #[inline(always)]
 pub fn witness(event: impl FnOnce() -> HookEvent) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     recorder::record(event);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = event;
 }
 
 /// A seam point, as the test recorder sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // read only by the recorder's tests
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // read only by the recorder's tests
 pub enum HookEvent {
     Hydrate,
     Replay,
@@ -649,7 +649,7 @@ pub enum HookEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // read only by the recorder's tests
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // read only by the recorder's tests
 pub enum JournalKind {
     Ydoc,
     LedgerAppended,
@@ -690,7 +690,7 @@ impl HookEvent {
 /// The per-thread hook recorder (tests only). Arm it with [`Recorder::start`]
 /// or [`Recorder::with_probe`]; it sees only hooks that run on the arming
 /// thread, so tests running in parallel never see each other's writes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod recorder {
     use super::HookEvent;
     use std::cell::RefCell;

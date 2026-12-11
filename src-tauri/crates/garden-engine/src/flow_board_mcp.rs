@@ -90,7 +90,7 @@ mod tests {
     ));
 
     fn with_profile(prefix: &str, test: impl FnOnce() + UnwindSafe) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile: PathBuf = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
@@ -156,7 +156,7 @@ mod tests {
         graph_id: &str,
         jobs_dir: &Path,
     ) -> (crate::app_runtime::AppHandle, Arc<LocalJobRegistry>) {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         create_graph_service(
             &app,
             CreateGraphInput {

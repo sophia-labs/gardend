@@ -219,7 +219,7 @@ pub fn materialize(dir: &Path) -> Result<(), String> {
 /// direct read of one of its absent cold files panics, because it bypassed
 /// the seam (a read through the seam fetches first, so the file is no longer
 /// absent).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn tripwire(path: &Path) {
     if !active() {
         return;
@@ -235,6 +235,6 @@ pub fn tripwire(path: &Path) {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 #[inline(always)]
 pub fn tripwire(_path: &Path) {}

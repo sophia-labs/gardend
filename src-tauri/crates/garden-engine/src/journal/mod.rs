@@ -105,7 +105,7 @@
 //!   (an epoch refused), stop the process: nothing it does can become durable.
 
 // Nothing outside the tests calls the journal until the write-path lane wires it.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 
 pub mod derive;
 pub mod file_sink;

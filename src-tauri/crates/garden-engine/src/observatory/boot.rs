@@ -1312,12 +1312,12 @@ pub async fn run_boot_hook_for_cell(app: &AppHandle, own_graph_id: &str) -> Boot
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tauri_runtime::build_mock_app_for_tests;
+    use crate::test_support::build_mock_app_for_tests;
     use std::time::Instant;
 
     /// Env vars this module's tests touch are process-global; every test
     /// that sets any of them holds this lock for its whole body — mirrors
-    /// `tauri_runtime::profile_env_serial()`'s own precedent for the SAME
+    /// `test_support::profile_env_serial()`'s own precedent for the SAME
     /// class of hazard (Rust runs `#[test]`/`#[tokio::test]` fns in this
     /// binary on a thread pool by default).
     fn env_serial() -> &'static std::sync::Mutex<()> {

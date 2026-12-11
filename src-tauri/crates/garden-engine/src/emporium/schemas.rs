@@ -654,7 +654,7 @@ impl IngestRequest {
     /// the raw body (the route / `remember`) run this BEFORE deserialize-driven
     /// drop so a misspelled provenance key (`sourceRef`) is flagged loudly instead
     /// of being silently stripped. `raw` is the `payload.records` array value.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn scan_unknown_memory_keys(records_raw: &serde_json::Value) -> Result<(), String> {
         let Some(arr) = records_raw.as_array() else {
             return Ok(());

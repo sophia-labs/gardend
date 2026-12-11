@@ -1,6 +1,11 @@
 //! Internal to the garden workspace: no API or stability promise; items are pub so sibling crates can reach them.
 #![recursion_limit = "512"]
 
+// Tripwire 1 (docs/workspace-crates.md): the lowest crate that declares `test-support` refuses to build it in a release
+// build. `garden-base` takes this line when it exists (S4); until then the engine is the lowest.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!("test-support in a release build");
+
 pub mod active_documents;
 pub mod agent_self_image;
 pub mod agent_status;
@@ -445,6 +450,7 @@ pub mod storage;
 pub mod storage_atomic;
 pub mod storage_file_ops;
 pub mod tauri_runtime;
+pub mod test_support;
 pub mod text_utils;
 pub mod time_travel_interval_scheduler;
 pub mod time_travel_mcp;

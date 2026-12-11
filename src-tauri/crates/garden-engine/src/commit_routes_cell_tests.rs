@@ -62,7 +62,7 @@ fn lease() -> String {
 }
 
 fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     let boundary = Arc::new(
         CellGraphBoundary::new_with_binding(
             Some(GRAPH.into()),
@@ -116,7 +116,7 @@ fn state_for(profile: &std::path::Path) -> Arc<LoopbackState> {
 
 /// Run `test` in a fresh profile (the profile directory is process-global).
 fn with_cell(name: &str, test: impl FnOnce(&std::path::Path)) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = std::env::temp_dir().join(format!(
@@ -143,7 +143,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 }
 
 fn create_fixture_graph() {
-    let app = crate::tauri_runtime::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
+    let app = crate::test_support::build_mock_cell_app_for_tests(GRAPH, OWNER, 1);
     crate::graph_service::create_graph_service(
         &app,
         crate::graph_service::CreateGraphInput {

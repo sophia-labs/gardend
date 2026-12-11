@@ -71,7 +71,7 @@ pub const SEMANTIC_GOLDEN_JSON: &str = include_str!("vocabs/emporium-semantic.go
 
 /// Pinned sha256 — recompute with
 /// `shasum -a 256 src/emporium/vocabs/emporium-semantic.golden.json`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub const SEMANTIC_GOLDEN_SHA: &str =
     "0c54a2847f132d11f51a8f4680c11a43b7f3c204510efa4779c89609ee05cc99";
 
@@ -291,7 +291,7 @@ pub const GARDEN_FILE_VIEWS_GOLDEN_SHA: &str =
 pub const NOMOS_GOLDEN_JSON: &str = include_str!("vocabs/nomos.golden.json");
 
 /// Pinned sha256 for the `nomos` constitution contract.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub const NOMOS_GOLDEN_SHA: &str =
     "8fe96b4ff59ff793789a2f861053b1cced2308a2ceeb02c991f1100b4ba0dded";
 
@@ -834,7 +834,7 @@ pub fn workflow_contract() -> VocabContract {
 
 /// The memory-core contract as a thin `VocabContract`, resolved by name off the
 /// table-driven registry. Cheap to call repeatedly.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub fn memory_core_contract() -> VocabContract {
     find_contract("sophia-memory-core", "latest").expect("sophia-memory-core is a registered vocab")
 }
@@ -910,7 +910,7 @@ pub fn find_contract(name: &str, version_or_latest: &str) -> Option<VocabContrac
 
 /// Compute the sha256 hex digest of arbitrary bytes. Used by the sha-pin test
 /// to prove the embedded bytes match the published sha.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

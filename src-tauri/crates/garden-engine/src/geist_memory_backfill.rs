@@ -339,7 +339,7 @@ mod tests {
     // ── harness (mirrors emporium/state_trace_tests.rs) ─────────────────────
 
     fn env_serial() -> &'static std::sync::Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile(name: &str) -> PathBuf {
@@ -351,7 +351,7 @@ mod tests {
     }
 
     fn mock_app() -> AppHandle {
-        crate::tauri_runtime::build_mock_app_for_tests(true)
+        crate::test_support::build_mock_app_for_tests(true)
     }
 
     fn seed_graph(app: &AppHandle, graph_id: &str) {

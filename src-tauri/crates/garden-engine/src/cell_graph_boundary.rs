@@ -376,12 +376,12 @@ impl CellGraphBoundary {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(owner_graph_id: Option<&str>) -> Self {
         Self::new(owner_graph_id.map(str::to_string)).expect("test cell graph boundary")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_test_binding(
         owner_graph_id: &str,
         owner_principal: &str,
