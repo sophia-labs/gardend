@@ -362,9 +362,14 @@ fn swarm_real_export_masking_and_publication() {
 
 #[test]
 fn swarm_mcp_names_have_dispatch_catalog_scope_and_cell_policy() {
-    let catalog: Value = serde_json::from_str(include_str!("mcp_tool_catalog.json")).unwrap();
-    let policy: Value =
-        serde_json::from_str(include_str!("cell_graph_boundary_policy.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../garden-engine/src/mcp_tool_catalog.json"
+    ))
+    .unwrap();
+    let policy: Value = serde_json::from_str(include_str!(
+        "../../garden-engine/src/cell_graph_boundary_policy.json"
+    ))
+    .unwrap();
     for name in [
         "swarm_load",
         "swarm_query",

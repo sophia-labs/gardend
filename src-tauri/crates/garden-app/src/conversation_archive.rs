@@ -6,8 +6,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-pub const SCHEMA: &str = include_str!("emporium/vocabs/sophia-conversation-archive.schema.json");
-pub const VOCAB: &str = include_str!("emporium/vocabs/sophia-conversation.golden.json");
+pub const SCHEMA: &str =
+    include_str!("../../garden-engine/src/emporium/vocabs/sophia-conversation-archive.schema.json");
+pub const VOCAB: &str =
+    include_str!("../../garden-engine/src/emporium/vocabs/sophia-conversation.golden.json");
 type Checked<T> = Result<T, &'static str>;
 
 pub struct ArchiveScope<'a> {

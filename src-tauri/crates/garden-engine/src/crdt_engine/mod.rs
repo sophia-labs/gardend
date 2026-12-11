@@ -53,8 +53,3 @@ mod flow_board_flush_tests;
 mod flow_board_seed_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod persistence_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
-pub mod workspace_ops_poison_tests;
-
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
-mod otel_tests;

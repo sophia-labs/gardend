@@ -1123,9 +1123,6 @@ pub fn public_graph_entries(
 // The test modules carry `loopback_self_host` in their names: public mode is
 // part of the self-host surface, and the cells lane's gating passes select
 // tests by that name (`ship/lanes/cells.sh`).
-#[cfg(all(test, feature = "headless"))]
-#[path = "public_mode_tests.rs"]
-mod loopback_self_host_public_mode_tests;
 
 #[cfg(test)]
 mod loopback_self_host_public_mode_unit {

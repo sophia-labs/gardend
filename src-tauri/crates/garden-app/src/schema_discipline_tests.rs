@@ -27,7 +27,7 @@ const DRAMA_V5: &str = include_str!(concat!(
 ));
 const CATALOG: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/src/mcp_tool_catalog.json"
+    "/../garden-engine/src/mcp_tool_catalog.json"
 ));
 
 fn fixture(text: &str) -> Value {

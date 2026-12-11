@@ -967,44 +967,49 @@ fn cold_seam_census_every_source_naming_a_cold_location_was_reviewed() {
     ]
     .into_iter()
     .collect();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found: BTreeSet<String> = BTreeSet::new();
-    let mut pending = vec![root.clone()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir)
-            .expect("read the source tree")
-            .flatten()
-        {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if path.is_dir() {
-                if name != "tests" {
-                    pending.push(path);
+    // Every crate's source: the engine's and the app's.
+    for crate_dir in ["", "../garden-app"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(crate_dir)
+            .join("src");
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir)
+                .expect("read the source tree")
+                .flatten()
+            {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if name != "tests" {
+                        pending.push(path);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).expect("read a source file");
-            // Everything from the first inline `#[cfg(test)] mod name {` on is test code (a
-            // `#[cfg(test)] mod name;` declaration is not).
-            let cut = source
-                .match_indices("#[cfg(test)]")
-                .find(|&(at, _)| {
-                    let rest = source[at + "#[cfg(test)]".len()..].trim_start();
-                    let declaration = rest.split(['{', ';']).next().unwrap_or_default();
-                    declaration.split_whitespace().any(|word| word == "mod")
-                        && rest[declaration.len()..].starts_with('{')
-                })
-                .map_or(source.len(), |(at, _)| at);
-            if NEEDLES.iter().any(|needle| source[..cut].contains(needle)) {
-                let rel = path
-                    .strip_prefix(&root)
-                    .expect("under src")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                found.insert(rel);
+                if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("read a source file");
+                // Everything from the first inline `#[cfg(test)] mod name {` on is test code (a
+                // `#[cfg(test)] mod name;` declaration is not).
+                let cut = source
+                    .match_indices("#[cfg(test)]")
+                    .find(|&(at, _)| {
+                        let rest = source[at + "#[cfg(test)]".len()..].trim_start();
+                        let declaration = rest.split(['{', ';']).next().unwrap_or_default();
+                        declaration.split_whitespace().any(|word| word == "mod")
+                            && rest[declaration.len()..].starts_with('{')
+                    })
+                    .map_or(source.len(), |(at, _)| at);
+                if NEEDLES.iter().any(|needle| source[..cut].contains(needle)) {
+                    let rel = path
+                        .strip_prefix(&root)
+                        .expect("under src")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    found.insert(rel);
+                }
             }
         }
     }

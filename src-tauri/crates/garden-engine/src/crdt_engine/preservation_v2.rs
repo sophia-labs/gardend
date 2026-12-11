@@ -12,10 +12,6 @@ use oxigraph::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-#[cfg(test)]
-#[path = "preservation_v2_tests.rs"]
-mod tests;
-
 const V21: &str = "cloud1-immutable-capture-v2.1";
 const V22: &str = "cloud1-maintenance-capture-v2.2";
 const V23: &str = "cloud1-legacy-snapshot-capture-v2.3";

@@ -117,16 +117,12 @@ pub mod classes;
 pub mod cold;
 #[cfg(test)]
 mod cold_tests;
-#[cfg(test)]
-mod engine_tests;
 pub mod hooks;
 pub mod joined;
 pub mod object;
 pub mod store_tap;
 #[cfg(test)]
 mod store_tap_tests;
-#[cfg(test)]
-mod tests;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

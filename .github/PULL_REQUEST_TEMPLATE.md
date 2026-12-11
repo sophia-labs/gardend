@@ -10,7 +10,7 @@ Run the checks below locally first: CI runs the same ones.
 
 ## Surface impact
 
-- [ ] Loopback HTTP routes (`src-tauri/crates/garden-engine/src/loopback_*`)
+- [ ] Loopback HTTP routes (`src-tauri/crates/garden-app/src/loopback_*`)
 - [ ] MCP tools / scopes (`mcp_tool_catalog.json`, `mcp_dispatch_registry.rs`)
 - [ ] Storage layout (`docs/storage-format.md`)
 - [ ] Security boundary (`docs/loopback-security.md`)

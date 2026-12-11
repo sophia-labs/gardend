@@ -676,6 +676,3 @@ fn fail_tail_for_test(id: &str) -> bool {
         false
     }
 }
-#[cfg(test)]
-#[path = "artifact_text_tests.rs"]
-mod tests;

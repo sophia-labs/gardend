@@ -223,7 +223,3 @@ pub async fn mcp_write(app: AppHandle, args: &Value) -> AppResult<Value> {
         .map_err(|e| AppError::validation(format!("invalid CSS request: {e}")))?;
     submit(app, graph, input).await
 }
-
-#[cfg(test)]
-#[path = "custom_css_tests.rs"]
-mod tests;

@@ -1,0 +1,127 @@
+[package]
+name = "garden-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Everything that faces a caller: the loopback HTTP routes, the MCP tools, self-host, the services behind them, and the Tauri commands and runtime."
+
+[lib]
+name = "garden_app"
+path = "src/lib.rs"
+
+# The same features the engine has, forwarded: a build of the root and a build of this crate alone resolve the engine with
+# identical features and compile it once. Nothing here is hard-coded on the engine dependency.
+[features]
+desktop = ["garden-engine/desktop", "dep:tauri", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
+headless = [
+  "garden-engine/headless",
+  "dep:env_logger",
+  "dep:ulid",
+  "dep:aws-config",
+  "dep:aws-sdk-dynamodb",
+  "dep:aws-smithy-http-client",
+]
+test-support = ["garden-engine/test-support"]
+
+[dependencies]
+# The engine: documents, graphs, the CRDT core and the durable plane. This crate re-exports its modules (src/lib.rs).
+garden-engine = { path = "../garden-engine", default-features = false }
+# The pure document model (minimal edits, block contract, markdown and HTML), a leaf crate.
+garden-docmodel = { path = "../garden-docmodel" }
+garden-ledger = { path = "../garden-ledger" }
+# Text layers of artifacts (EPUB, XHTML, HTML, markdown, text): addressed blocks, in the engine.
+garden-text = { path = "../garden-text" }
+blake3.workspace = true
+zstd.workspace = true
+serde_json.workspace = true
+pdfium-render.workspace = true
+image.workspace = true
+serde_json_canonicalizer.workspace = true
+serde.workspace = true
+axum.workspace = true
+base64.workspace = true
+hmac.workspace = true
+chrono.workspace = true
+candle-core.workspace = true
+fastembed.workspace = true
+ort.workspace = true
+tokenizers.workspace = true
+fs4.workspace = true
+log.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-opentelemetry.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+oxigraph.workspace = true
+spargebra.workspace = true
+rudof_rdf.workspace = true
+sparql_service.workspace = true
+prefixmap.workspace = true
+shacl_validation.workspace = true
+shacl_ir.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+jsonwebtoken.workspace = true
+tauri = { workspace = true, optional = true }
+tauri-plugin-log = { workspace = true, optional = true }
+tauri-plugin-opener = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+ulid = { workspace = true, optional = true }
+aws-config = { workspace = true, optional = true }
+aws-sdk-dynamodb = { workspace = true, optional = true }
+aws-smithy-http-client = { workspace = true, optional = true }
+tokio.workspace = true
+tower-http.workspace = true
+turso.workspace = true
+uuid.workspace = true
+yrs.workspace = true
+rquickjs.workspace = true
+futures-util.workspace = true
+pulldown-cmark.workspace = true
+roxmltree.workspace = true
+regex.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+ureq.workspace = true
+scraper.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# The tests of this crate (and of the engine tests that moved here) need the engine's test helpers and its cfg(test)
+# switches. Never the root: scripts/check-test-support.sh.
+garden-engine = { path = "../garden-engine", default-features = false, features = ["test-support"] }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+# Deterministic current-thread retry scheduler tests use Tokio's paused clock.
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }
+rusqlite.workspace = true
+
+# W7 ledger fold property tests (the garden-ledger crate pins the same major).
+proptest.workspace = true
+
+# Already present transitively via axum (Router implements tower::Service);
+# declared directly so tests can drive a real Router end-to-end with
+# `ServiceExt::oneshot` instead of hand-constructing axum's internal `Next`.
+tower.workspace = true
+
+# Self-host Access tests sign real RS256 tokens with an RSA key generated in
+# the test (ring verifies but cannot generate RSA keys).
+rsa.workspace = true
+
+# W6 visitor-fence tests drive the real document and workspace rooms as a
+# y-websocket client (already in the lock through axum's ws).
+tokio-tungstenite.workspace = true
+
+# macOS-only: runtime title-bar style tweaks (transparent titlebar / hidden
+# title / full-size content view) for the Minimal window mode, applied live via
+# NSWindow from the desktop-only `window_settings` module. Present transitively
+# through Tauri on macOS; declared directly so window_settings.rs can call it.
+# The headless `gardend` cell does not use it (window_settings is desktop-gated).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+security-framework.workspace = true

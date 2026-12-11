@@ -529,7 +529,3 @@ async fn after_admission_for_test(
     }
     Ok(())
 }
-
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
-#[path = "create_once_tests.rs"]
-mod tests;

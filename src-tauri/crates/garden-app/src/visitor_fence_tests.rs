@@ -1540,8 +1540,10 @@ fn every_tool_and_route_leaves_what_is_not_hers_alone() {
             let f = fixture(root, profile, true, json!({ "writesPerMinute": 100000.0 })).await;
             let alice = f.alice.clone();
             let bobs = f.bob_doc.clone();
-            let catalog: Value =
-                serde_json::from_str(include_str!("mcp_tool_catalog.json")).unwrap();
+            let catalog: Value = serde_json::from_str(include_str!(
+                "../../garden-engine/src/mcp_tool_catalog.json"
+            ))
+            .unwrap();
             let arguments = json!({
                 "graphId": GRAPH, "graph_id": GRAPH, "documentId": bobs, "document_id": bobs,
                 "entity_type": "document", "entity_id": bobs, "new_name": "pwned", "title": "pwned",

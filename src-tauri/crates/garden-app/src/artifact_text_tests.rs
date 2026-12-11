@@ -147,7 +147,10 @@ fn artifact_text_strict_utf8_bounds_and_surface_closure() {
     assert!(cell
         .authorize_crdt_operation("artifact.mutateText", "foreign", &json!({}))
         .is_err());
-    let catalog: Value = serde_json::from_str(include_str!("mcp_tool_catalog.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../garden-engine/src/mcp_tool_catalog.json"
+    ))
+    .unwrap();
     assert_eq!(
         catalog["tools"]
             .as_array()

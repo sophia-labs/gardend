@@ -1768,8 +1768,10 @@ mod tests {
         struct CatalogTool {
             name: String,
         }
-        let catalog: Catalog = serde_json::from_str(include_str!("mcp_tool_catalog.json"))
-            .expect("embedded MCP tool catalog must be valid JSON");
+        let catalog: Catalog = serde_json::from_str(include_str!(
+            "../../garden-engine/src/mcp_tool_catalog.json"
+        ))
+        .expect("embedded MCP tool catalog must be valid JSON");
 
         let registry_names: BTreeSet<&'static str> =
             REGISTRY.iter().map(|entry| entry.name).collect();

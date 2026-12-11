@@ -979,7 +979,3 @@ impl Bm25 {
         out
     }
 }
-
-#[cfg(test)]
-#[path = "entity_index_tests.rs"]
-mod tests;
