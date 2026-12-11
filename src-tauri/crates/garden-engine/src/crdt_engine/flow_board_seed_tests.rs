@@ -10,7 +10,7 @@ use super::minimal_edit::OpCounts;
 
 const GOLDEN_BOARD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/flow/golden-board.json"
+    "/../../tests/fixtures/flow/golden-board.json"
 ));
 
 /// Restore `roots` of `current` toward `target` in one transaction; returns the counts.
