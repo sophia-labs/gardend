@@ -109,10 +109,7 @@ fn contract_and_sink(
 /// selection the apply partitioner and shacl_emit use). `pub` so the
 /// query-face engine ([`crate::emporium::query_engine`]) shares this exact
 /// resolution instead of re-deriving it.
-pub fn class_rdf_type(
-    contract: &VocabularyContract,
-    class: &str,
-) -> Result<String, ObjectError> {
+pub fn class_rdf_type(contract: &VocabularyContract, class: &str) -> Result<String, ObjectError> {
     let spec = contract.classes.get(class).ok_or_else(|| {
         ObjectError::NotFound(format!(
             "class '{class}' is not declared by vocab '{}'",

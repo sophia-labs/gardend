@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 319e0253 (feat/typed-faces-20261020), byte for byte.
 const EDITOR_SCHEMA: &str =
     include_str!("../../../../tests/fixtures/block_contract/editor-kernel-319e0253.schema.json");
-const BATTERY: &str = include_str!("../../../../tests/fixtures/block_contract/list-loss-battery.json");
+const BATTERY: &str =
+    include_str!("../../../../tests/fixtures/block_contract/list-loss-battery.json");
 const CONTRACT_FILE: &str = block_contract::CONTRACT_FILE_TEXT;
 
 fn contract_path() -> std::path::PathBuf {

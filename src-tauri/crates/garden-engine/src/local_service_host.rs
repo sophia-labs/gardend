@@ -242,10 +242,7 @@ pub fn write_service_grant(
 /// requestable without the manifest saying so: a released Compute (0.1.4)
 /// predates the grant, and its folder is not edited. A Compute release that
 /// files its runs through the ingest lane carries `"requestsGrant": "compute"`.
-pub fn requestable_grant(
-    service_id: &str,
-    manifest_requests: Option<&str>,
-) -> Option<String> {
+pub fn requestable_grant(service_id: &str, manifest_requests: Option<&str>) -> Option<String> {
     manifest_requests.map(str::to_string).or_else(|| {
         (service_id == CHOREOGRAPH_SERVICE_ID)
             .then(|| crate::loopback_token_grants::COMPUTE_GRANT_PROFILE.to_string())
@@ -1493,11 +1490,7 @@ impl LocalServiceHost {
         }
     }
 
-    pub fn stop(
-        &self,
-        service_id: &str,
-        app: &AppHandle,
-    ) -> Result<LocalServiceStatus, String> {
+    pub fn stop(&self, service_id: &str, app: &AppHandle) -> Result<LocalServiceStatus, String> {
         if !is_supported_service_id(service_id) {
             return Err(format!("unsupported local service: {service_id}"));
         }
@@ -1557,11 +1550,7 @@ impl LocalServiceHost {
         }
     }
 
-    pub fn logs(
-        &self,
-        service_id: &str,
-        tail: Option<usize>,
-    ) -> Result<LocalServiceLogs, String> {
+    pub fn logs(&self, service_id: &str, tail: Option<usize>) -> Result<LocalServiceLogs, String> {
         if !is_supported_service_id(service_id) {
             return Err(format!("unsupported local service: {service_id}"));
         }
@@ -2160,10 +2149,7 @@ fn is_supported_service_id(service_id: &str) -> bool {
 
 /// The service folders: `GARDEN_SERVICES_DIR`, then `services/` beside the
 /// binary.
-pub fn services_dirs_from(
-    services_dir: Option<&str>,
-    resource_dir: Option<&Path>,
-) -> Vec<PathBuf> {
+pub fn services_dirs_from(services_dir: Option<&str>, resource_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = services_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
         dirs.push(PathBuf::from(dir));
@@ -3529,10 +3515,7 @@ pub mod child {
         wait_service_healthy(host, CHOREOGRAPH_SERVICE_ID)
     }
 
-    pub fn wait_service_healthy(
-        host: &LocalServiceHost,
-        service_id: &str,
-    ) -> LocalServiceTarget {
+    pub fn wait_service_healthy(host: &LocalServiceHost, service_id: &str) -> LocalServiceTarget {
         let mut target = None;
         wait_until(
             "the child to answer /health",

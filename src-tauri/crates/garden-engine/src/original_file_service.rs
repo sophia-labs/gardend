@@ -30,7 +30,7 @@ pub(super) use crate::original_file_types::{
 };
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn save_original_file(
+pub fn save_original_file(
     app: AppHandle,
     input: SaveOriginalFileInput,
 ) -> Result<OriginalFileRecord, String> {
@@ -79,7 +79,7 @@ pub(super) fn save_original_file_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn save_original_file_manifest(
+pub fn save_original_file_manifest(
     app: AppHandle,
     input: SaveOriginalFileInput,
 ) -> Result<OriginalFileManifestRecord, String> {
@@ -127,7 +127,7 @@ pub(super) fn save_original_file_manifest_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn adopt_pending_original_file(
+pub fn adopt_pending_original_file(
     app: AppHandle,
     input: AdoptPendingOriginalFileInput,
 ) -> Result<OriginalFileManifestRecord, String> {
@@ -194,7 +194,7 @@ fn adopt_pending_original_file_inner(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn read_original_file(
+pub fn read_original_file(
     app: AppHandle,
     graph_id: String,
     document_id: String,

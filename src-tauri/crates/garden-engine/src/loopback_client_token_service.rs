@@ -27,9 +27,7 @@ const TAURI_ACTOR: &str = "tauri";
 // writer (the desktop app, or `gardend token ...` against the profile of a
 // running gardend) takes effect on the next request with no restart.
 
-pub fn list_client_tokens(
-    app: &AppHandle,
-) -> Result<Vec<LoopbackClientTokenSummary>, String> {
+pub fn list_client_tokens(app: &AppHandle) -> Result<Vec<LoopbackClientTokenSummary>, String> {
     list_client_tokens_in(&profile_dir(app)?)
 }
 

@@ -109,10 +109,7 @@ impl SparqlAdmission {
         }
     }
 
-    pub fn effective_query_limits(
-        &self,
-        requested: ExternalSparqlOptions,
-    ) -> EffectiveQueryLimits {
+    pub fn effective_query_limits(&self, requested: ExternalSparqlOptions) -> EffectiveQueryLimits {
         let timeout = requested
             .timeout_ms
             .map(Duration::from_millis)

@@ -3,7 +3,8 @@ use flate2::{write::GzEncoder, Compression};
 
 #[test]
 fn retained_dataset_typed_mapping_and_exact_side_terms() {
-    let bytes = include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
+    let bytes =
+        include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
     let prepared =
         prepare(bytes, &manifest_operation(bytes)).expect("retained dataset full prepare");
     let source = member(&prepared.members, "rdf/dataset.nq").unwrap();
@@ -69,7 +70,8 @@ fn retained_dataset_concessions_apply_only_to_main_authority() {
         UNRESOLVED_SOURCE_DOCUMENT_IDENTITY,
     };
 
-    let bytes = include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
+    let bytes =
+        include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
     let mut prepared = prepare(bytes, &manifest_operation(bytes)).unwrap();
     let graph = prepared.manifest["source"]["graphId"]
         .as_str()
@@ -170,7 +172,8 @@ fn retained_dataset_concessions_apply_only_to_main_authority() {
 
 #[test]
 fn retained_dataset_rejects_forged_partition_witnesses() {
-    let bytes = include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
+    let bytes =
+        include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
     let members = unpack(bytes).unwrap();
     let manifest = parse_json(member(&members, "manifest.json").unwrap()).unwrap();
     let graph = manifest["source"]["graphId"].as_str().unwrap();
@@ -211,7 +214,8 @@ fn retained_dataset_rejects_forged_partition_witnesses() {
 
 #[test]
 fn retained_dataset_quoted_triples_are_explicitly_held() {
-    let bytes = include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
+    let bytes =
+        include_bytes!("../../../../tests/fixtures/retained-dataset/retained-dataset-v1.tar.gz");
     let baseline = unpack(bytes).unwrap();
     let manifest = parse_json(member(&baseline, "manifest.json").unwrap()).unwrap();
     let graph = manifest["source"]["graphId"].as_str().unwrap();

@@ -193,11 +193,7 @@ pub fn get_provider_keys(app: AppHandle) -> Result<HashMap<String, String>, Stri
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub fn store_provider_key(
-    app: AppHandle,
-    provider: String,
-    api_key: String,
-) -> Result<(), String> {
+pub fn store_provider_key(app: AppHandle, provider: String, api_key: String) -> Result<(), String> {
     if !is_known_provider(&provider) {
         return Err(format!("unknown provider: {provider}"));
     }

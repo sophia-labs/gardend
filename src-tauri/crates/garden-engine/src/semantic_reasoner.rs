@@ -31,7 +31,7 @@ const SALIENCE_WEIGHT: f32 = 0.05;
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SemanticReasonInput {
+pub struct SemanticReasonInput {
     #[serde(default, alias = "graph_id")]
     pub(super) graph_id: String,
     #[serde(default, alias = "head", alias = "h", alias = "head_iri")]
@@ -52,7 +52,7 @@ pub(super) struct SemanticReasonInput {
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SemanticReasonResult {
+pub struct SemanticReasonResult {
     pub(super) graph_id: String,
     pub(super) query: SemanticReasonQuery,
     pub(super) provider_id: String,
@@ -135,7 +135,7 @@ pub(super) fn mcp_local_semantic_reason(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn semantic_reason(
+pub fn semantic_reason(
     app: AppHandle,
     input: SemanticReasonInput,
 ) -> Result<SemanticReasonResult, String> {

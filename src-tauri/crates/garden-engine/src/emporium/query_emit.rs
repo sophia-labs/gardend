@@ -133,10 +133,7 @@ fn predicate_uri_by_local_name(
         .and_then(|curie| contract.expand(curie).ok())
 }
 
-pub fn lineage_shape(
-    contract: &VocabularyContract,
-    spec: &ClassSpec,
-) -> Option<LineageShape> {
+pub fn lineage_shape(contract: &VocabularyContract, spec: &ClassSpec) -> Option<LineageShape> {
     let lineage = predicate_uri_by_local_name(contract, spec, "lineage")?;
     let is_current = predicate_uri_by_local_name(contract, spec, "isCurrent")?;
     Some(LineageShape {

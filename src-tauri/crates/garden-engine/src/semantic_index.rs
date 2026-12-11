@@ -148,10 +148,7 @@ pub fn read_semantic_index(graph_dir: &Path) -> Result<SemanticIndexFile, String
     read_json::<SemanticIndexFile>(&path).map_err(Into::into)
 }
 
-pub fn write_semantic_index(
-    graph_dir: &Path,
-    index: &SemanticIndexFile,
-) -> Result<(), String> {
+pub fn write_semantic_index(graph_dir: &Path, index: &SemanticIndexFile) -> Result<(), String> {
     let _flush_guard = crate::cell_durability::write_guard();
     create_dir_all(&semantic_index_dir(graph_dir))?;
     write_json(&semantic_index_path(graph_dir), index).map_err(Into::into)

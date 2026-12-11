@@ -232,10 +232,7 @@ pub fn compile_check_contract(contract: &VocabularyContract) -> Result<String, S
 /// this string path unchanged.
 ///
 /// An empty `desired` (a fully-reclaimed projection) trivially conforms.
-pub fn validate_desired(
-    desired: &[Triple],
-    contract: &VocabularyContract,
-) -> Result<(), String> {
+pub fn validate_desired(desired: &[Triple], contract: &VocabularyContract) -> Result<(), String> {
     match validate_desired_structured(desired, contract) {
         Ok(()) => Ok(()),
         Err(violations) => Err(violations_to_halt_string(contract, &violations)),

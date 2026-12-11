@@ -202,10 +202,7 @@ pub async fn mcp_local_whiteboard_create(
     Ok(json!({ "graphId": graph_id, "documentId": document_id, "title": title }))
 }
 
-pub async fn mcp_local_whiteboard_read(
-    app: AppHandle,
-    arguments: &Value,
-) -> Result<Value, String> {
+pub async fn mcp_local_whiteboard_read(app: AppHandle, arguments: &Value) -> Result<Value, String> {
     let graph_id = mcp_required_graph_id(arguments)?;
     let document_id = mcp_required_document_id(arguments)?;
     let format = mcp_arg_string(arguments, &["format"]).unwrap_or_else(|| "outline".to_string());

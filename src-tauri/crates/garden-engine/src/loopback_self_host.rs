@@ -311,10 +311,7 @@ fn parse_origin_list(list: &str) -> Result<Vec<String>, String> {
 /// exposed incarnation headers), but an `Origin` is answered only when the
 /// server would accept it anyway: loopback, Tauri or listed. `null` is never
 /// answered.
-pub fn self_host_cors_layer(
-    self_host: Arc<SelfHost>,
-    exposed: &[&'static str],
-) -> CorsLayer {
+pub fn self_host_cors_layer(self_host: Arc<SelfHost>, exposed: &[&'static str]) -> CorsLayer {
     CorsLayer::new()
         .allow_credentials(true)
         .allow_headers(AllowHeaders::mirror_request())
@@ -447,11 +444,7 @@ impl std::fmt::Debug for CfAccess {
 }
 
 impl CfAccess {
-    pub fn new(
-        team_domain: &str,
-        aud: &str,
-        admin_emails: Option<&str>,
-    ) -> Result<Self, String> {
+    pub fn new(team_domain: &str, aud: &str, admin_emails: Option<&str>) -> Result<Self, String> {
         let team_domain = team_domain
             .trim()
             .trim_start_matches("https://")

@@ -3438,9 +3438,10 @@ mod cell_restore_contract_tests {
     }
 
     fn independent_archive() -> ParsedGraphArchive {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/owned-restore-v1.json"))
-                .unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/owned-restore-v1.json"
+        ))
+        .unwrap();
         let bytes = decode_bytes_base64(fixture["archiveBase64"].as_str().unwrap()).unwrap();
         parse_graph_archive(&bytes).unwrap()
     }

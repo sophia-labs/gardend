@@ -26,7 +26,7 @@ pub struct PendingUploadFileRecord {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn read_pending_upload_file(
+pub fn read_pending_upload_file(
     app: AppHandle,
     input: PendingUploadFileInput,
 ) -> Result<PendingUploadFileRecord, String> {
@@ -43,10 +43,7 @@ pub(super) fn read_pending_upload_file(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn cleanup_pending_upload(
-    app: AppHandle,
-    input: PendingUploadFileInput,
-) -> Result<(), String> {
+pub fn cleanup_pending_upload(app: AppHandle, input: PendingUploadFileInput) -> Result<(), String> {
     let pending_path =
         resolved_pending_upload_path(&app, input.graph_id.as_deref(), &input.pending_path)?;
     cleanup_pending_upload_file(&pending_path);

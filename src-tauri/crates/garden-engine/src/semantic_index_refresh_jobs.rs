@@ -18,7 +18,7 @@ use std::{sync::Arc, thread};
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RefreshSemanticIndexInput {
+pub struct RefreshSemanticIndexInput {
     #[serde(alias = "graph_id")]
     pub(super) graph_id: String,
     #[serde(default, alias = "flush_boundary")]

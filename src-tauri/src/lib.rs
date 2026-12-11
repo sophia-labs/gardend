@@ -2,7 +2,9 @@
 //! `gardend` example reach through `garden_lib::`) and `run()`, the Tauri entry point that names every command.
 #![recursion_limit = "512"]
 
-pub use garden_engine::{app_runtime, conversation_archive, crdt_engine, observatory, self_update, storage_format};
+pub use garden_engine::{
+    app_runtime, conversation_archive, crdt_engine, observatory, self_update, storage_format,
+};
 #[cfg(not(feature = "desktop"))]
 pub use garden_engine::{headless, selfhost};
 
@@ -19,6 +21,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(garden_engine::tauri_runtime::setup_native_app)
+        // A command reached through a re-export (`document_service::delete_document`) is named at its definition: the
+        // `__cmd__` macro beside it is not re-exported.
         .invoke_handler(tauri::generate_handler![
             garden_engine::runtime_capabilities::get_capabilities,
             garden_engine::profile_service::get_profile,
@@ -51,12 +55,12 @@ pub fn run() {
             garden_engine::document_service::list_documents,
             garden_engine::document_service::create_document,
             garden_engine::document_service::read_document,
-            garden_engine::document_service::delete_document,
+            garden_engine::document_delete_service::delete_document,
             garden_engine::document_service::read_workspace,
-            garden_engine::document_service::save_workspace,
-            garden_engine::document_service::save_workspace_ydoc_state,
-            garden_engine::document_service::save_document,
-            garden_engine::document_service::save_document_ydoc_state,
+            garden_engine::document_persistence_service::save_workspace,
+            garden_engine::document_persistence_service::save_workspace_ydoc_state,
+            garden_engine::document_persistence_service::save_document,
+            garden_engine::document_persistence_service::save_document_ydoc_state,
             garden_engine::active_documents::set_active_documents,
             garden_engine::original_file_service::save_original_file,
             garden_engine::original_file_service::save_original_file_manifest,
@@ -86,8 +90,8 @@ pub fn run() {
             garden_engine::semantic_service::get_semantic_index_refresh_job,
             garden_engine::semantic_service::cancel_semantic_index_refresh_job,
             garden_engine::semantic_service::refresh_semantic_index,
-            garden_engine::semantic_service::semantic_search,
-            garden_engine::semantic_service::semantic_reason,
+            garden_engine::semantic_search_service::semantic_search,
+            garden_engine::semantic_reasoner::semantic_reason,
             garden_engine::crdt_queue::poll_crdt_operations,
             garden_engine::crdt_queue::complete_crdt_operation,
             garden_engine::window_settings::get_window_appearance,

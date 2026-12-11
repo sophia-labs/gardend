@@ -399,9 +399,7 @@ pub fn journal_stopped(path: &Path) -> Option<String> {
 
 /// The status of the journal under `path`, to watch for lag and failure
 /// (the websocket loop closes its socket on either).
-pub fn journal_status_watch(
-    path: &Path,
-) -> Option<tokio::sync::watch::Receiver<JournalStatus>> {
+pub fn journal_status_watch(path: &Path) -> Option<tokio::sync::watch::Receiver<JournalStatus>> {
     plane_for(path).map(|plane| plane.journal_handle().subscribe())
 }
 

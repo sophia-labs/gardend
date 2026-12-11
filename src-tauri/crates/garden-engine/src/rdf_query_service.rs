@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct MutationResult {
+pub struct MutationResult {
     pub(super) ok: bool,
     pub(super) quad_count: usize,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SparqlQueryResult {
+pub struct SparqlQueryResult {
     pub(super) result_type: String,
     pub(super) variables: Vec<String>,
     pub(super) rows: Vec<BTreeMap<String, String>>,
@@ -50,7 +50,7 @@ pub(super) struct SparqlQueryResult {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RdfDumpResult {
+pub struct RdfDumpResult {
     pub(super) format: String,
     pub(super) media_type: String,
     pub(super) data: String,

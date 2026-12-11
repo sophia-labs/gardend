@@ -64,7 +64,7 @@ fn fail_delete_after_tombstone_if_requested(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn delete_document(
+pub fn delete_document(
     app: AppHandle,
     graph_id: String,
     document_id: String,

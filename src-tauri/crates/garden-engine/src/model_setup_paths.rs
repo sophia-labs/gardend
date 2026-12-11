@@ -13,10 +13,7 @@ pub fn semantic_model_config_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(semantic_model_setup_dir(app)?.join(SEMANTIC_MODEL_CONFIG_FILE))
 }
 
-pub fn semantic_model_setup_path(
-    app: &AppHandle,
-    model_id: &str,
-) -> Result<PathBuf, String> {
+pub fn semantic_model_setup_path(app: &AppHandle, model_id: &str) -> Result<PathBuf, String> {
     Ok(semantic_model_setup_dir(app)?.join(format!("{}.json", semantic_model_file_stem(model_id))))
 }
 

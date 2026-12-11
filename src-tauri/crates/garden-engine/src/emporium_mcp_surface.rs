@@ -235,10 +235,7 @@ pub fn mcp_local_emporium_query(app: AppHandle, arguments: &Value) -> AppResult<
 /// (the writer's own membrane; per-record `observerAgentId` overrides it).
 /// Returns `{graphId, vocab, dryRun, ok, results:[{subject, outcome:
 /// applied|converged|halted, flags?}], journalRef?, warnings, violations?}`.
-pub async fn mcp_local_emporium_write(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_local_emporium_write(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let vocab = required_field(arguments, "vocab")?;
     let records: Vec<Value> = arguments
@@ -290,10 +287,7 @@ pub async fn mcp_local_emporium_write(
 /// optional `kind` (`"retract"` default, or `"archive"`), `observer` (the
 /// witness recording the retraction — NOT used to locate the subject, which
 /// is found by a store-wide scan since this tool takes no vocab/class).
-pub async fn mcp_local_emporium_retract(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_local_emporium_retract(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let subject = required_field(arguments, "subject")?;
     let rationale = required_field(arguments, "rationale")?;

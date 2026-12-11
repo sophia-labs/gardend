@@ -7,11 +7,7 @@ pub fn wire_is_active(wire: &serde_json::Value) -> bool {
         && json_string(wire.get("_tombstonedAt")).is_none()
 }
 
-pub fn wire_matches_document(
-    wire: &serde_json::Value,
-    document_id: &str,
-    direction: &str,
-) -> bool {
+pub fn wire_matches_document(wire: &serde_json::Value, document_id: &str, direction: &str) -> bool {
     let is_source = json_string(wire.get("sourceDocumentId")).as_deref() == Some(document_id);
     let is_target = json_string(wire.get("targetDocumentId")).as_deref() == Some(document_id);
     // A board lists the wires drawn on it too (`sceneDocumentId`), under "both" only: the arrow belongs to the

@@ -631,10 +631,7 @@ impl Journal {
     /// durable; their unshipped batches are dropped; the sink is truncated to it before the
     /// next append; barriers at or below it are released; and a checkpoint marker is
     /// sequenced. Returns the marker's sequence.
-    pub fn checkpoint_committed(
-        &self,
-        watermark: JournalSeq,
-    ) -> Result<JournalSeq, JournalError> {
+    pub fn checkpoint_committed(&self, watermark: JournalSeq) -> Result<JournalSeq, JournalError> {
         let w = watermark.0;
         let wall = wall_ms();
         let now = Instant::now();

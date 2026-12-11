@@ -142,10 +142,7 @@ pub fn start_restore(
     }))
 }
 
-pub fn get_restore_operation(
-    jobs: &LocalJobRegistry,
-    operation_id: &str,
-) -> AppResult<Value> {
+pub fn get_restore_operation(jobs: &LocalJobRegistry, operation_id: &str) -> AppResult<Value> {
     let record = jobs
         .get(operation_id)
         .map_err(AppError::internal)?
@@ -155,10 +152,7 @@ pub fn get_restore_operation(
     Ok(restore_operation_json(&record))
 }
 
-pub fn cancel_restore_operation(
-    jobs: &LocalJobRegistry,
-    operation_id: &str,
-) -> AppResult<Value> {
+pub fn cancel_restore_operation(jobs: &LocalJobRegistry, operation_id: &str) -> AppResult<Value> {
     let response = jobs.cancel(operation_id).map_err(AppError::internal)?;
     let cancelled = response.as_ref().map(|r| r.cancelled).unwrap_or(false);
     let message = response

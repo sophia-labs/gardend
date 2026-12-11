@@ -375,10 +375,7 @@ fn prepare_snapshot(root: &Path, id: &str, name: &str, mime: &str, bytes: &[u8])
         .map_err(AppError::storage)?;
     Ok(())
 }
-pub async fn apply(
-    app: &AppHandle,
-    operation: &CrdtOperation,
-) -> ApplyOperationResult<Value> {
+pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperationResult<Value> {
     let mut committed = false;
     let result = apply_inner(app, operation, &mut committed).await;
     result.map_err(|e| {

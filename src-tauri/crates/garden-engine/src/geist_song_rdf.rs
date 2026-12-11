@@ -185,10 +185,7 @@ fn song_value_triples(store: &LocalSongStore) -> Vec<RdfTriple> {
 /// P3c oracle baseline (equivalence/domination run it against the reconcile path)
 /// and is therefore test-only on the non-test build.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn materialize_song_store(
-    graph_dir: &Path,
-    store: &LocalSongStore,
-) -> Result<(), String> {
+pub fn materialize_song_store(graph_dir: &Path, store: &LocalSongStore) -> Result<(), String> {
     let oxi_store = open_graph_store(graph_dir)?;
     let authority_graph = song_projection_graph_iri_for(&store.graph_id, &store.observer);
     let graph_id_literal = sparql_string_literal(&store.graph_id);

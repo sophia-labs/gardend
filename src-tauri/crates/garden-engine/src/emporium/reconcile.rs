@@ -183,11 +183,7 @@ pub fn class_diff(
 /// each rendered DATA body in `GRAPH <iri> { … }`; `Default` adds NOTHING (the
 /// salience default-graph WART). `render_updates` chunks at 60 (one statement per
 /// chunk — an incremental edit is a handful of triples = ONE chunk = atomic).
-pub fn apply_diff(
-    store: &Store,
-    placement: &Placement,
-    diff: &TripleDiff,
-) -> Result<(), String> {
+pub fn apply_diff(store: &Store, placement: &Placement, diff: &TripleDiff) -> Result<(), String> {
     // Detection surface: op counts are the algebra's convergence observable
     // (zero on a steady-state save). Emit them instead of discarding them, so
     // an operator can see non-convergence (a face drifting out of its lane, a

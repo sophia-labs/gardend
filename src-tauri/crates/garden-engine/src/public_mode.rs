@@ -209,10 +209,7 @@ impl PublicMode {
     /// `GARDEN_PUBLIC_GRAPHS`, or no graph listed). A file that does not
     /// parse, or a value out of range, is an error: gardend does not start
     /// half-open.
-    pub fn load(
-        profile_dir: &Path,
-        binary_dir: Option<&Path>,
-    ) -> Result<Option<Self>, String> {
+    pub fn load(profile_dir: &Path, binary_dir: Option<&Path>) -> Result<Option<Self>, String> {
         let path = env_value(PUBLIC_CONFIG_ENV)
             .map(PathBuf::from)
             .unwrap_or_else(|| profile_dir.join(PUBLIC_CONFIG_FILE));

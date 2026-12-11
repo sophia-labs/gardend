@@ -22,17 +22,11 @@ pub fn restore_point_manifest_path(graph_dir: &Path, restore_point_id: &str) -> 
     restore_point_dir(graph_dir, restore_point_id).join(RESTORE_POINT_MANIFEST_FILE)
 }
 
-pub fn restore_point_workspace_bytes_path(
-    graph_dir: &Path,
-    restore_point_id: &str,
-) -> PathBuf {
+pub fn restore_point_workspace_bytes_path(graph_dir: &Path, restore_point_id: &str) -> PathBuf {
     restore_point_dir(graph_dir, restore_point_id).join(RESTORE_POINT_WORKSPACE_BYTES_FILE)
 }
 
-pub fn restore_point_workspace_snapshot_path(
-    graph_dir: &Path,
-    restore_point_id: &str,
-) -> PathBuf {
+pub fn restore_point_workspace_snapshot_path(graph_dir: &Path, restore_point_id: &str) -> PathBuf {
     restore_point_dir(graph_dir, restore_point_id).join(RESTORE_POINT_WORKSPACE_SNAPSHOT_FILE)
 }
 

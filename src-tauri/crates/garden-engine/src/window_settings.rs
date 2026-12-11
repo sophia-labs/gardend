@@ -126,10 +126,7 @@ pub fn build_main_window(app: &App, mode: TitleBarMode) -> Result<(), String> {
 
 /// Apply a title-bar mode to a live window - no restart. Toggles the OS frame
 /// and, on macOS, the transparent/overlay title-bar attributes.
-pub fn apply_title_bar_mode(
-    window: &WebviewWindow,
-    mode: TitleBarMode,
-) -> Result<(), String> {
+pub fn apply_title_bar_mode(window: &WebviewWindow, mode: TitleBarMode) -> Result<(), String> {
     window
         .set_decorations(mode.decorations())
         .map_err(|error| format!("set decorations: {error}"))?;

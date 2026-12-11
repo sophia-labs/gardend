@@ -1226,9 +1226,7 @@ fn push_projection_run(triples: &mut Vec<Triple>, eval: &LifecycleEvalJson) -> R
 /// the optional capacity estimate, every sequence gap (minted subject), and
 /// the wrapper itself as `obs:ProjectionRun` (minted subject, the freshness
 /// object §A.4 reads).
-pub fn map_lifecycle(
-    eval: &LifecycleEvalJson,
-) -> Result<Vec<(GraphTarget, Vec<Triple>)>, String> {
+pub fn map_lifecycle(eval: &LifecycleEvalJson) -> Result<Vec<(GraphTarget, Vec<Triple>)>, String> {
     let mut triples = Vec::new();
 
     push_lifecycle_source_snapshot(&mut triples, &eval.source_snapshot);
@@ -1293,9 +1291,7 @@ fn require_nonempty_metric_field(value: &str, field: &str) -> Result<(), String>
 /// PENDING/spec-intent entity is rejected even though it could satisfy the
 /// structural SHACL: only definitions already bound to a verified SQL digest
 /// are publishable through this authority path.
-pub fn map_metric_definition(
-    definition: &MetricDefinitionJson,
-) -> Result<Vec<Triple>, String> {
+pub fn map_metric_definition(definition: &MetricDefinitionJson) -> Result<Vec<Triple>, String> {
     if definition.metric_id.is_empty()
         || !definition
             .metric_id
@@ -1859,9 +1855,7 @@ fn push_metric_evaluation_failure(
 /// a synthetic zero `MetricObservation` (`contract/DECISIONS.md`) — only
 /// `Success` emits one; `Failure` emits only the `MetricEvaluation` activity
 /// (plus its source snapshot, if one was captured before the failure).
-pub fn map_billing(
-    eval: &BillingEvalJson,
-) -> Result<Vec<(GraphTarget, Vec<Triple>)>, String> {
+pub fn map_billing(eval: &BillingEvalJson) -> Result<Vec<(GraphTarget, Vec<Triple>)>, String> {
     let mut triples = Vec::new();
     match eval {
         BillingEvalJson::Success(success) => {

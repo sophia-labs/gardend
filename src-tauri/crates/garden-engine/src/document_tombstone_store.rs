@@ -31,10 +31,7 @@ pub fn document_tombstones_dir(graph_dir: &Path) -> PathBuf {
     graph_dir.join("ydocs").join(DOCUMENT_TOMBSTONES_DIR)
 }
 
-pub fn document_tombstone_path(
-    graph_dir: &Path,
-    document_id: &str,
-) -> Result<PathBuf, String> {
+pub fn document_tombstone_path(graph_dir: &Path, document_id: &str) -> Result<PathBuf, String> {
     validate_local_id(document_id, "document_id")?;
     Ok(document_tombstones_dir(graph_dir).join(format!("{document_id}.json")))
 }

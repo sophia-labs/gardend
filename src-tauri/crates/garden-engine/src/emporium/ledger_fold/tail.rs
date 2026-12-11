@@ -454,11 +454,7 @@ fn policy_and_kind(
 
 /// The graph a reader should query for the fold of `(graph_id, vocab)`: `user:rdf`, or the
 /// current generation of the contract's projection sink (the pointer a live rebuild moves).
-pub fn resolve_sink_graph(
-    store: &Store,
-    graph_id: &str,
-    vocab: &str,
-) -> Result<String, String> {
+pub fn resolve_sink_graph(store: &Store, graph_id: &str, vocab: &str) -> Result<String, String> {
     let (_, kind) = policy_and_kind(store, graph_id, vocab)?;
     match kind {
         SinkKind::UserRdf => Ok(user_rdf_graph_iri(graph_id)),

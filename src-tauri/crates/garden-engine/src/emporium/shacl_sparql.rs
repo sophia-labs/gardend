@@ -64,9 +64,7 @@ pub struct SparqlConstraint {
 /// Shapes WITHOUT a `sh:sparql`/`sh:select` (pure structural shapes — minCount,
 /// datatype, closed) yield nothing here: they are rudof's job, validated by
 /// `validate_desired_structured` and never double-counted.
-pub fn extract_sparql_constraints(
-    shapes_ttl: &str,
-) -> Result<Vec<SparqlConstraint>, String> {
+pub fn extract_sparql_constraints(shapes_ttl: &str) -> Result<Vec<SparqlConstraint>, String> {
     let store = Store::new().map_err(|e| format!("shapes store: {e}"))?;
     store
         .load_from_slice(RdfFormat::Turtle, shapes_ttl)

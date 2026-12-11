@@ -41,10 +41,7 @@ struct McpRpcError {
     data: Option<serde_json::Value>,
 }
 
-pub fn mcp_success(
-    id: Option<serde_json::Value>,
-    result: serde_json::Value,
-) -> McpRpcResponse {
+pub fn mcp_success(id: Option<serde_json::Value>, result: serde_json::Value) -> McpRpcResponse {
     McpRpcResponse {
         jsonrpc: "2.0",
         id,

@@ -885,8 +885,7 @@ pub mod pool_answers {
         r#"{"error":"all parse approaches failed","warnings":["page count unavailable: Failed to open stream","pdf.docling-accurate failed: No module named 'docling'","pdf.pymupdf4llm failed: No module named 'pymupdf4llm'","pdf.fast-text failed: Failed to open stream"],"approachUsed":null,"localFallback":true}"#,
     );
     /// POST under a base URL that is not the pool's (`/nope/parse`).
-    pub const NOT_FOUND: (u16, &str, &str) =
-        (404, "application/json", r#"{"detail":"Not Found"}"#);
+    pub const NOT_FOUND: (u16, &str, &str) = (404, "application/json", r#"{"detail":"Not Found"}"#);
     /// POST /parse whose body lacks `dataBase64`.
     pub const UNPROCESSABLE: (u16, &str, &str) = (
         422,

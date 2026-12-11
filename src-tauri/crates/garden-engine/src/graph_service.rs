@@ -296,19 +296,13 @@ pub fn repair_published_graph_projections_best_effort(app: &AppHandle, graph: &G
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn create_graph(
-    app: AppHandle,
-    input: CreateGraphInput,
-) -> Result<GraphRecord, String> {
+pub async fn create_graph(app: AppHandle, input: CreateGraphInput) -> Result<GraphRecord, String> {
     create_graph_service_async(&app, input)
         .await
         .map_err(AppError::message)
 }
 
-pub fn create_graph_service(
-    app: &AppHandle,
-    input: CreateGraphInput,
-) -> AppResult<GraphRecord> {
+pub fn create_graph_service(app: &AppHandle, input: CreateGraphInput) -> AppResult<GraphRecord> {
     let (_, graph_id) = create_graph_identity(&input)?;
     let _lease = app
         .try_state::<crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator>()

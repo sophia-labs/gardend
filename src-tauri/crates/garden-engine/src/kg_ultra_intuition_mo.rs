@@ -81,11 +81,7 @@ pub fn candidate_subject(graph_id: &str, intuition_id: &str, candidate_id: &str)
     )
 }
 
-pub fn answer_candidate_subject(
-    graph_id: &str,
-    intuition_id: &str,
-    candidate_id: &str,
-) -> String {
+pub fn answer_candidate_subject(graph_id: &str, intuition_id: &str, candidate_id: &str) -> String {
     format!(
         "{}:answer:{}",
         intuition_subject(graph_id, intuition_id),

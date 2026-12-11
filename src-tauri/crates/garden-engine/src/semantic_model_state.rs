@@ -19,9 +19,7 @@ use crate::{
     storage::{create_dir_all, read_json, write_json},
 };
 
-pub fn read_semantic_model_config(
-    app: &AppHandle,
-) -> Result<SemanticModelSelectionConfig, String> {
+pub fn read_semantic_model_config(app: &AppHandle) -> Result<SemanticModelSelectionConfig, String> {
     // Remote embeddings pool (headless cells): source model identity from the
     // pool probe instead of the omphalos constitution, and require no
     // constitution at all. Probed eagerly (fail-fast) so a down pool surfaces

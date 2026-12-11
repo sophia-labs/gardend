@@ -218,11 +218,7 @@ pub fn resolve_home(flag: Option<&str>, os: &str, env: Env) -> Result<ResolvedHo
 }
 
 /// The profile directory every self-host verb uses: [`resolve_home`].
-pub fn resolve_profile_dir(
-    flag: Option<&str>,
-    os: &str,
-    env: Env,
-) -> Result<PathBuf, String> {
+pub fn resolve_profile_dir(flag: Option<&str>, os: &str, env: Env) -> Result<PathBuf, String> {
     resolve_home(flag, os, env).map(|resolved| resolved.dir)
 }
 

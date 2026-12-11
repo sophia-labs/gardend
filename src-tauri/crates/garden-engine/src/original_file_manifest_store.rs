@@ -62,10 +62,7 @@ pub fn original_at_rest_path(original_dir: &Path, file_path: &Path) -> String {
     }
 }
 
-pub fn original_manifest_file_path(
-    original_dir: &Path,
-    filename: &str,
-) -> Result<PathBuf, String> {
+pub fn original_manifest_file_path(original_dir: &Path, filename: &str) -> Result<PathBuf, String> {
     let mut components = Path::new(filename).components();
     let is_single_normal_component =
         matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();

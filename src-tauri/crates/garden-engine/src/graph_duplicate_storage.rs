@@ -275,10 +275,7 @@ impl GraphPublicationReservation {
 
 /// Kernel-backed lifecycle reservation shared by create, duplicate, and hard
 /// delete. Keeping the returned file alive holds the exclusive lock.
-pub fn acquire_graph_publication_lock(
-    profile_dir: &Path,
-    graph_id: &str,
-) -> Result<File, String> {
+pub fn acquire_graph_publication_lock(profile_dir: &Path, graph_id: &str) -> Result<File, String> {
     let locks_dir = profile_dir.join(".graph-staging").join("locks");
     create_dir_all(&locks_dir)?;
     let lock_path = locks_dir.join(format!("{graph_id}.lock"));

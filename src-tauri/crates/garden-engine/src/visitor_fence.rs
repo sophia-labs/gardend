@@ -508,12 +508,7 @@ impl VisitorFolders {
     }
 
     /// Take `bytes` of room traffic for `account` (a minute's worth at most).
-    pub fn take_room_bytes(
-        &self,
-        account: &str,
-        bytes: usize,
-        quotas: &Quotas,
-    ) -> Result<(), u64> {
+    pub fn take_room_bytes(&self, account: &str, bytes: usize, quotas: &Quotas) -> Result<(), u64> {
         take(&self.room_frames, account, 1.0, 20.0, 200.0)?;
         let per_minute = quotas.room_bytes_per_minute as f64;
         take(
@@ -982,11 +977,7 @@ pub fn fence_of(payload: &Value) -> Option<WriteFence> {
 
 /// At enqueue: drop any caller copy of the server-only key, then, in a fenced
 /// request, refuse a kind the fence does not admit and stamp the fence.
-pub fn stamp_at_enqueue(
-    kind: &str,
-    graph_id: &str,
-    payload: &mut Value,
-) -> Result<(), String> {
+pub fn stamp_at_enqueue(kind: &str, graph_id: &str, payload: &mut Value) -> Result<(), String> {
     if let Some(object) = payload.as_object_mut() {
         object.remove(VISITOR_FENCE_PAYLOAD_KEY);
     }
@@ -1066,11 +1057,7 @@ pub fn document_place<T: ReadTxn>(txn: &T, document_id: &str) -> Option<Document
 }
 
 /// True when `parent_id` is the fence's folder or a folder below it.
-pub fn in_subtree<T: ReadTxn>(
-    txn: &T,
-    root_folder_id: &str,
-    parent_id: Option<&str>,
-) -> bool {
+pub fn in_subtree<T: ReadTxn>(txn: &T, root_folder_id: &str, parent_id: Option<&str>) -> bool {
     let Some(folders) = txn.get_map("folders") else {
         return false;
     };
@@ -1406,10 +1393,7 @@ pub fn current_room_policy() -> Option<RoomPolicy> {
     ROOM_POLICY.try_with(Clone::clone).ok()
 }
 
-pub async fn under_room_policy<F: std::future::Future>(
-    policy: RoomPolicy,
-    future: F,
-) -> F::Output {
+pub async fn under_room_policy<F: std::future::Future>(policy: RoomPolicy, future: F) -> F::Output {
     ROOM_POLICY.scope(policy, future).await
 }
 
@@ -1660,11 +1644,7 @@ pub fn check_document_policy<T: ReadTxn>(
 
 /// Check a fenced tool call's arguments and shape them (a new document lands
 /// in the visitors' folder). The executor checks ownership and place again.
-pub fn admit_tool(
-    name: &str,
-    arguments: &mut Value,
-    fence: &WriteFence,
-) -> Result<(), String> {
+pub fn admit_tool(name: &str, arguments: &mut Value, fence: &WriteFence) -> Result<(), String> {
     if !FENCED_TOOLS.contains(&name) {
         return Err(format!("{name} is not open to visitors"));
     }
@@ -2133,10 +2113,7 @@ pub async fn rest_admission(
 }
 
 /// Run a REST handler under an admitted fence context.
-pub async fn within_context<F: std::future::Future>(
-    context: FenceContext,
-    future: F,
-) -> F::Output {
+pub async fn within_context<F: std::future::Future>(context: FenceContext, future: F) -> F::Output {
     CURRENT_FENCE.scope(context, future).await
 }
 

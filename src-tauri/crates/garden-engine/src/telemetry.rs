@@ -190,9 +190,7 @@ impl TraceContext {
     }
 }
 
-pub fn operation_span(
-    operation: &crate::crdt_operation_types::CrdtOperation,
-) -> tracing::Span {
+pub fn operation_span(operation: &crate::crdt_operation_types::CrdtOperation) -> tracing::Span {
     let span = tracing::info_span!(target: "gardend_otel", parent: None, "crdt.op.apply",
         sophia.graph.id = %operation.graph_id,
         sophia.document.id = operation.document_id.as_deref().unwrap_or(""),
@@ -431,9 +429,7 @@ pub mod test_support {
     use super::*;
     use opentelemetry_sdk::trace::InMemorySpanExporter;
 
-    pub fn capture(
-        enabled: bool,
-    ) -> (SdkTracerProvider, InMemorySpanExporter, tracing::Dispatch) {
+    pub fn capture(enabled: bool) -> (SdkTracerProvider, InMemorySpanExporter, tracing::Dispatch) {
         let exporter = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder()
             .with_simple_exporter(exporter.clone())

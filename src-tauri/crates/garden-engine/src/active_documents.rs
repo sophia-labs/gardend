@@ -61,10 +61,7 @@ pub struct SetActiveDocumentsInput {
 /// `try_live_projection` helper to decide whether to route a read through
 /// the in-memory Y.Doc or fall through to disk.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub fn set_active_documents(
-    app: AppHandle,
-    input: SetActiveDocumentsInput,
-) -> Result<(), String> {
+pub fn set_active_documents(app: AppHandle, input: SetActiveDocumentsInput) -> Result<(), String> {
     let registry = app.state::<ActiveDocumentRegistry>();
     let documents = input
         .documents

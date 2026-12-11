@@ -416,10 +416,7 @@ impl GraphPersistenceCoordinator {
         Ok(gate)
     }
 
-    pub async fn acquire_lifecycle_shared(
-        &self,
-        graph_id: &str,
-    ) -> Result<SharedLease, String> {
+    pub async fn acquire_lifecycle_shared(&self, graph_id: &str) -> Result<SharedLease, String> {
         let gate = self.gate(graph_id)?;
         self.acquire_lifecycle_shared_gate(graph_id, gate).await
     }
@@ -473,10 +470,7 @@ impl GraphPersistenceCoordinator {
     /// Admit one client update frame. Unlike [`Self::acquire_hot_write`] this
     /// does not queue behind other writers: it waits only for a lifecycle
     /// exclusive root (deletion and kin) and for an explicit frame fence.
-    pub async fn acquire_client_frame(
-        &self,
-        graph_id: &str,
-    ) -> Result<ClientFrameLease, String> {
+    pub async fn acquire_client_frame(&self, graph_id: &str) -> Result<ClientFrameLease, String> {
         let gate = self.gate(graph_id)?;
         let shared = self
             .acquire_lifecycle_shared_gate_for(graph_id, gate.clone(), "ws.frame")
@@ -506,10 +500,7 @@ impl GraphPersistenceCoordinator {
     /// Hold client frames off a graph: wait for the ones in flight, then admit
     /// none until the returned fence drops. The caller should already hold the
     /// operation's own lease; this never waits for a hot-write holder.
-    pub async fn fence_client_frames(
-        &self,
-        graph_id: &str,
-    ) -> Result<ClientFrameFence, String> {
+    pub async fn fence_client_frames(&self, graph_id: &str) -> Result<ClientFrameFence, String> {
         let gate = self.gate(graph_id)?;
         gate.frames.fences.fetch_add(1, Ordering::SeqCst);
         // Owned before the drain wait, so a cancelled wait still lifts it.
@@ -642,10 +633,7 @@ impl GraphPersistenceCoordinator {
     /// headless library pass reaches them only through test targets, so do not
     /// report the API itself as dead in that feature projection.
     #[cfg_attr(feature = "headless", allow(dead_code))]
-    pub fn acquire_lifecycle_shared_blocking(
-        &self,
-        graph_id: &str,
-    ) -> Result<SharedLease, String> {
+    pub fn acquire_lifecycle_shared_blocking(&self, graph_id: &str) -> Result<SharedLease, String> {
         let gate = self.gate(graph_id)?;
         let mut trace = LeaseTrace::new(graph_id, "shared", "shared");
         let mut wait = gate
@@ -674,10 +662,7 @@ impl GraphPersistenceCoordinator {
 
     #[cfg_attr(feature = "headless", allow(dead_code))]
     #[track_caller]
-    pub fn acquire_hot_write_blocking(
-        &self,
-        graph_id: &str,
-    ) -> Result<HotWriteLease, String> {
+    pub fn acquire_hot_write_blocking(&self, graph_id: &str) -> Result<HotWriteLease, String> {
         let origin = if tracing_enabled() || crate::telemetry::enabled() {
             origin_from_location(std::panic::Location::caller())
         } else {

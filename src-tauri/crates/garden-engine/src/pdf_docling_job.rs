@@ -41,11 +41,7 @@ fn docling_pdf_job_progress(
     );
 }
 
-pub fn spawn_docling_pdf_job(
-    state: Arc<LoopbackState>,
-    job_id: String,
-    input: DoclingPdfJobInput,
-) {
+pub fn spawn_docling_pdf_job(state: Arc<LoopbackState>, job_id: String, input: DoclingPdfJobInput) {
     tokio::spawn(async move {
         if state.jobs.is_cancelled(&job_id).unwrap_or(false) {
             cleanup_pending_upload_file(&input.pending_original_path);

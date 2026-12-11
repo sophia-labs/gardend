@@ -4,8 +4,8 @@ pub(super) use crate::semantic_index_refresh::{
     submit_semantic_index_refresh_job, RefreshSemanticIndexInput,
 };
 pub(super) use crate::semantic_index_status::remove_document_from_semantic_index;
-pub(super) use crate::semantic_reasoner::{semantic_reason, SemanticReasonInput};
-pub(super) use crate::semantic_search_service::{semantic_search, SemanticSearchInput};
+pub use crate::semantic_reasoner::{semantic_reason, SemanticReasonInput};
+pub use crate::semantic_search_service::{semantic_search, SemanticSearchInput};
 use crate::{
     app_error::{AppError, AppResult},
     local_jobs::{
@@ -27,7 +27,7 @@ use crate::{
 use std::sync::Arc;
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn get_semantic_index_status(
+pub fn get_semantic_index_status(
     app: AppHandle,
     graph_id: String,
 ) -> Result<SemanticIndexStatus, String> {
@@ -43,7 +43,7 @@ pub(super) fn get_semantic_index_status_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn get_semantic_model_status(app: AppHandle) -> Result<SemanticModelStatus, String> {
+pub fn get_semantic_model_status(app: AppHandle) -> Result<SemanticModelStatus, String> {
     get_semantic_model_status_service(&app).map_err(AppError::message)
 }
 
@@ -53,7 +53,7 @@ pub(super) fn get_semantic_model_status_service(app: &AppHandle) -> AppResult<Se
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn list_semantic_models(app: AppHandle) -> Result<Vec<SemanticModelDescriptor>, String> {
+pub fn list_semantic_models(app: AppHandle) -> Result<Vec<SemanticModelDescriptor>, String> {
     list_semantic_models_service(&app).map_err(AppError::message)
 }
 
@@ -65,7 +65,7 @@ pub(super) fn list_semantic_models_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn set_semantic_model_config(
+pub fn set_semantic_model_config(
     app: AppHandle,
     input: SemanticModelConfigInput,
 ) -> Result<SemanticModelStatus, String> {
@@ -86,7 +86,7 @@ pub(super) fn set_semantic_model_config_service(
 // model load (potentially minutes). Retained for tests/scripts that don't have
 // a job-poll loop. New UI surfaces should use `prepare_semantic_model_job`.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn prepare_semantic_model(app: AppHandle) -> Result<SemanticModelStatus, String> {
+pub fn prepare_semantic_model(app: AppHandle) -> Result<SemanticModelStatus, String> {
     prepare_semantic_model_service(&app).map_err(AppError::message)
 }
 
@@ -101,7 +101,7 @@ pub(super) fn prepare_semantic_model_service(app: &AppHandle) -> AppResult<Seman
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn prepare_semantic_model_job(app: AppHandle) -> Result<LocalJobSubmitResponse, String> {
+pub fn prepare_semantic_model_job(app: AppHandle) -> Result<LocalJobSubmitResponse, String> {
     prepare_semantic_model_job_service(app).map_err(AppError::message)
 }
 
@@ -116,7 +116,7 @@ pub(super) fn prepare_semantic_model_job_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn get_prepare_semantic_model_job(
+pub fn get_prepare_semantic_model_job(
     app: AppHandle,
     job_id: String,
 ) -> Result<LocalJobStatusResponse, String> {
@@ -136,7 +136,7 @@ pub(super) fn get_prepare_semantic_model_job_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn cancel_prepare_semantic_model_job(
+pub fn cancel_prepare_semantic_model_job(
     app: AppHandle,
     job_id: String,
 ) -> Result<LocalJobCancelResponse, String> {
@@ -154,7 +154,7 @@ pub(super) fn cancel_prepare_semantic_model_job_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn start_semantic_index_refresh(
+pub fn start_semantic_index_refresh(
     app: AppHandle,
     input: RefreshSemanticIndexInput,
 ) -> Result<LocalJobSubmitResponse, String> {
@@ -173,7 +173,7 @@ pub(super) fn start_semantic_index_refresh_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn get_semantic_index_refresh_job(
+pub fn get_semantic_index_refresh_job(
     app: AppHandle,
     job_id: String,
 ) -> Result<LocalJobStatusResponse, String> {
@@ -193,7 +193,7 @@ pub(super) fn get_semantic_index_refresh_job_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn cancel_semantic_index_refresh_job(
+pub fn cancel_semantic_index_refresh_job(
     app: AppHandle,
     job_id: String,
 ) -> Result<LocalJobCancelResponse, String> {
@@ -211,7 +211,7 @@ pub(super) fn cancel_semantic_index_refresh_job_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn refresh_semantic_index(
+pub fn refresh_semantic_index(
     app: AppHandle,
     input: RefreshSemanticIndexInput,
 ) -> Result<SemanticIndexStatus, String> {

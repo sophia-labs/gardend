@@ -222,10 +222,7 @@ impl Manifest {
     /// against the body, `expected_b3` (the pointer's) when given, and every
     /// structural rule of [`Manifest::validate`]. Returns the manifest and its
     /// identity.
-    pub fn decode(
-        stored: &[u8],
-        expected_b3: Option<&str>,
-    ) -> Result<(Self, String), String> {
+    pub fn decode(stored: &[u8], expected_b3: Option<&str>) -> Result<(Self, String), String> {
         let framed = zstd_decode_bounded(stored, MANIFEST_MAX_BYTES)
             .map_err(|error| format!("manifest is not a readable object: {error}"))?;
         let newline = framed

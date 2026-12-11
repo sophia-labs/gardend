@@ -4135,10 +4135,7 @@ fn normalize_legacy_memory_records(
 /// a source checkpoint it first validates through the exact legacy dry-run and
 /// then commits stable current-state/event/memory intents. No post-checkpoint
 /// write can live only in a disposable projection.
-pub async fn mcp_source_emporium_write(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_source_emporium_write(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = source_argument_string(arguments, &["graphId", "graph_id"])
         .ok_or_else(|| AppError::validation("graphId is required"))?;
     let vocab = source_argument_string(arguments, &["vocab"])
@@ -4549,10 +4546,7 @@ pub async fn mcp_authoritative_value(app: AppHandle, arguments: &Value) -> AppRe
     Ok(output)
 }
 
-pub async fn mcp_source_emporium_retract(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_source_emporium_retract(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = source_argument_string(arguments, &["graphId", "graph_id"])
         .ok_or_else(|| AppError::validation("graphId is required"))?;
     let subject = source_argument_string(arguments, &["subject"])
@@ -5807,10 +5801,7 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
     }))
 }
 
-pub async fn mcp_local_source_rebuild(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let input: SourceRebuildInput = serde_json::from_value(arguments.clone())
         .map_err(|error| AppError::validation(format!("source_rebuild input: {error}")))?;
     let _source_gate = acquire_source_gate(&input.graph_id).await;

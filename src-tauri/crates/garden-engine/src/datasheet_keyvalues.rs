@@ -382,12 +382,7 @@ pub struct Pick {
 
 /// Select the key values of `kind` from `rows` (`(spec_rows index, row)`).
 /// `have` lists keys a Tom param already states; those are not repeated.
-pub fn select(
-    kind: Kind,
-    doc: &Value,
-    rows: &[(usize, &Value)],
-    have: &[&str],
-) -> Vec<Pick> {
+pub fn select(kind: Kind, doc: &Value, rows: &[(usize, &Value)], have: &[&str]) -> Vec<Pick> {
     let views: Vec<RowView<'_>> = rows
         .iter()
         .map(|(idx, row)| {

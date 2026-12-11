@@ -84,10 +84,7 @@ pub fn chat_persist_session(app: AppHandle, session: Value) -> Result<(), String
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub fn chat_load_session(
-    app: AppHandle,
-    session_id: String,
-) -> Result<Option<Value>, String> {
+pub fn chat_load_session(app: AppHandle, session_id: String) -> Result<Option<Value>, String> {
     let path = session_path(&app, &session_id)?;
     if !path.exists() {
         return Ok(None);

@@ -8,8 +8,7 @@ pub const SEMANTIC_INDEX_PROVIDER_ID: &str = "fastembed";
 pub const SEMANTIC_MODEL_BGE_SMALL_Q_ID: &str = "fastembed/qdrant/bge-small-en-v1.5-onnx-q";
 const SEMANTIC_MODEL_BGE_SMALL_ID: &str = "fastembed/baai/bge-small-en-v1.5";
 const SEMANTIC_MODEL_MINILM_ID: &str = "fastembed/sentence-transformers/all-MiniLM-L6-v2";
-pub const SEMANTIC_MODEL_NOMIC_V2_MOE_ID: &str =
-    "fastembed/nomic-ai/nomic-embed-text-v2-moe";
+pub const SEMANTIC_MODEL_NOMIC_V2_MOE_ID: &str = "fastembed/nomic-ai/nomic-embed-text-v2-moe";
 const SEMANTIC_MODEL_FASTEMBED_TEXT_BACKEND: &str = "fastembed-text-onnx";
 const SEMANTIC_MODEL_NOMIC_BACKEND: &str = "fastembed-nomic-v2-moe-candle";
 const SEMANTIC_MODEL_REMOTE_BACKEND: &str = "remote-embeddings-pool";
@@ -238,10 +237,7 @@ fn remote_prefixes(model_id: &str) -> (&'static str, &'static str, &'static str)
 pub const LEGACY_PREFIX_SCHEME: &str = "legacy-task";
 
 /// (query, passage) prefixes for an index built with `scheme`.
-pub fn semantic_prefixes_for(
-    spec: &SemanticModelSpec,
-    scheme: Option<&str>,
-) -> (String, String) {
+pub fn semantic_prefixes_for(spec: &SemanticModelSpec, scheme: Option<&str>) -> (String, String) {
     match scheme {
         Some(scheme) if scheme == spec.prefix_scheme => (
             spec.query_prefix.to_string(),

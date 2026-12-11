@@ -2154,10 +2154,7 @@ static FAIL_NEXT_VAULT_STEP: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 #[cfg(test)]
-pub fn fail_next_vault_step_for_test(
-    operation_id: impl Into<String>,
-    point: VaultFailurePoint,
-) {
+pub fn fail_next_vault_step_for_test(operation_id: impl Into<String>, point: VaultFailurePoint) {
     *FAIL_NEXT_VAULT_STEP
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()

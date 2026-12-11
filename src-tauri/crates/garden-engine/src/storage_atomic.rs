@@ -397,10 +397,7 @@ pub fn sync_parent_dir(parent: &Path) -> Result<(), PersistenceError> {
     sync_parent_dir_with(parent, Durability::Full)
 }
 
-pub fn sync_parent_dir_with(
-    parent: &Path,
-    durability: Durability,
-) -> Result<(), PersistenceError> {
+pub fn sync_parent_dir_with(parent: &Path, durability: Durability) -> Result<(), PersistenceError> {
     fs::OpenOptions::new()
         .read(true)
         .open(parent)

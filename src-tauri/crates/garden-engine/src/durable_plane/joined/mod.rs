@@ -265,10 +265,7 @@ impl JoinedPlane {
     }
 
     /// [`JoinedPlane::open`] with a chosen journal cadence.
-    pub fn open_with(
-        config: JoinedConfig,
-        journal_config: JournalConfig,
-    ) -> Result<Self, String> {
+    pub fn open_with(config: JoinedConfig, journal_config: JournalConfig) -> Result<Self, String> {
         let (sink, lock): (Arc<dyn JournalSink>, Option<fs::File>) =
             match (&config.sink, &config.object.pointer) {
                 (Endpoint::Local(dir), Endpoint::Local(pointer)) => {

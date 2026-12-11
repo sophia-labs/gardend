@@ -130,9 +130,7 @@ pub fn local_job_links(job_id: &str) -> LocalJobLinks {
     }
 }
 
-pub fn local_graph_query_submit_response(
-    record: &LocalJobRecord,
-) -> LocalGraphQuerySubmitResponse {
+pub fn local_graph_query_submit_response(record: &LocalJobRecord) -> LocalGraphQuerySubmitResponse {
     LocalGraphQuerySubmitResponse {
         job_id: record.job_id.clone(),
         status: record.status.clone(),

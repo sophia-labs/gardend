@@ -474,11 +474,7 @@ pub fn reconcile_record(
 }
 
 /// Empty a board's span (the board was deleted). Idempotent.
-pub fn remove_document(
-    store: &Store,
-    graph_id: &str,
-    document_id: &str,
-) -> Result<(), String> {
+pub fn remove_document(store: &Store, graph_id: &str, document_id: &str) -> Result<(), String> {
     reconcile_desired(store, graph_id, document_id, &[])?;
     Ok(())
 }

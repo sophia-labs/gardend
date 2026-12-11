@@ -58,10 +58,7 @@ const FILE_PLACEMENT_FIELDS: &[&str] = &[
 /// Validate one flat FolderView or FilePlacement generic object before it is
 /// admitted to source authority. `expected_graph_id` must come from the routed
 /// request, not from the object itself.
-pub fn validate_folder_view_record(
-    value: &Value,
-    expected_graph_id: &str,
-) -> Result<(), String> {
+pub fn validate_folder_view_record(value: &Value, expected_graph_id: &str) -> Result<(), String> {
     let object = value
         .as_object()
         .ok_or("folder-view record must be an object")?;

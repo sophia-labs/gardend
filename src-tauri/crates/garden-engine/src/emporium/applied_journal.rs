@@ -180,10 +180,7 @@ pub fn journal_applied_plan(
 /// Read every applied-plan record for a graph, ordered by `seq` (the replay order).
 /// A missing directory (no applies yet) reads as an empty log, not an error.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn read_applied_records(
-    app: &AppHandle,
-    graph_id: &str,
-) -> Result<Vec<AppliedRecord>, String> {
+pub fn read_applied_records(app: &AppHandle, graph_id: &str) -> Result<Vec<AppliedRecord>, String> {
     let dir = applied_dir(app, graph_id)?;
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,

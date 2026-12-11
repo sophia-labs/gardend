@@ -249,11 +249,7 @@ impl<'a> Record<'a> {
     }
 
     /// [`Record::put`] with a chosen part size.
-    pub fn put_with_part_size(
-        path: Cow<'a, str>,
-        bytes: &'a [u8],
-        part: usize,
-    ) -> Vec<Record<'a>> {
+    pub fn put_with_part_size(path: Cow<'a, str>, bytes: &'a [u8], part: usize) -> Vec<Record<'a>> {
         let part = part.max(1);
         if bytes.len() <= part {
             return vec![Record::File(FileOp::Put {
@@ -300,11 +296,7 @@ impl<'a> Record<'a> {
     }
 
     /// Bytes written at `offset` (an append).
-    pub fn write_at(
-        path: impl Into<Cow<'a, str>>,
-        offset: u64,
-        bytes: &'a [u8],
-    ) -> Record<'a> {
+    pub fn write_at(path: impl Into<Cow<'a, str>>, offset: u64, bytes: &'a [u8]) -> Record<'a> {
         Record::File(FileOp::WriteAt {
             path: path.into(),
             offset,
@@ -573,12 +565,7 @@ impl<'r> Prepared<'r> {
     }
 
     /// The record's frame at `seq`.
-    pub fn frame(
-        &self,
-        origin: &OriginId,
-        seq: u64,
-        hlc: Hlc,
-    ) -> Result<Vec<u8>, FrameError> {
+    pub fn frame(&self, origin: &OriginId, seq: u64, hlc: Hlc) -> Result<Vec<u8>, FrameError> {
         let payload_len = u32::try_from(self.payload.len())
             .map_err(|_| FrameError::TooLarge(self.payload.len()))?;
         let header = Header {

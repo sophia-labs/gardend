@@ -257,11 +257,7 @@ pub fn generation_graph_iri(base: &str, n: u64) -> String {
 }
 
 /// The current generation number of the sink `base` (0 when no pointer was ever written).
-pub fn read_generation(
-    store: &Store,
-    control: &NamedNode,
-    base: &str,
-) -> Result<u64, String> {
+pub fn read_generation(store: &Store, control: &NamedNode, base: &str) -> Result<u64, String> {
     let subject = node(base)?;
     let predicate = node(GENERATION_PRED)?;
     let prefix = format!("{base}:gen-");
@@ -307,11 +303,7 @@ pub fn stage_generation(
 
 /// Remove every `{base}:gen-*` graph the pointer does not name (a crash between loading a
 /// generation and swapping the pointer leaves one). Returns how many were removed.
-pub fn sweep_orphan_generations(
-    store: &Store,
-    base: &str,
-    keep: u64,
-) -> Result<usize, String> {
+pub fn sweep_orphan_generations(store: &Store, base: &str, keep: u64) -> Result<usize, String> {
     let prefix = format!("{base}:gen-");
     let keep_iri = generation_graph_iri(base, keep);
     let mut orphans = Vec::new();

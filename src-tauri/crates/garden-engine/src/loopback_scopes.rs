@@ -4,7 +4,8 @@ use serde::Deserialize;
 use std::sync::OnceLock;
 
 pub const STATIC_SCOPE_SELECTION_MODE: &str = "all";
-const LOCAL_LOOPBACK_SURFACE_JSON: &str = include_str!("../../../../parity/local-loopback-surface.json");
+const LOCAL_LOOPBACK_SURFACE_JSON: &str =
+    include_str!("../../../../parity/local-loopback-surface.json");
 
 static LOCAL_MCP_TOOL_SCOPE_ENTRIES: OnceLock<Vec<LocalMcpToolScopeEntry>> = OnceLock::new();
 

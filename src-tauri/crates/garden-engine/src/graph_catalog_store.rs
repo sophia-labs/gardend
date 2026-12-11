@@ -92,10 +92,7 @@ pub fn upsert_cached_profile_graph_record(
     })
 }
 
-pub fn delete_cached_profile_graph_record(
-    profile_dir: &Path,
-    graph_id: &str,
-) -> AppResult<()> {
+pub fn delete_cached_profile_graph_record(profile_dir: &Path, graph_id: &str) -> AppResult<()> {
     validate_local_id(graph_id, "graph_id").map_err(AppError::validation)?;
     let graph_id = graph_id.to_string();
     let key_dir = profile_dir.to_path_buf();

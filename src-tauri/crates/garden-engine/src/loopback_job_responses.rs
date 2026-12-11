@@ -8,10 +8,7 @@ use axum::{
     Json,
 };
 
-pub fn local_job_result_response(
-    jobs: &LocalJobRegistry,
-    record: &LocalJobRecord,
-) -> Response {
+pub fn local_job_result_response(jobs: &LocalJobRegistry, record: &LocalJobRecord) -> Response {
     if let Some(inline) = record.detail.get("result_inline") {
         return Json(inline.clone()).into_response();
     }

@@ -27,8 +27,7 @@ pub const WORKFLOW_GOLDEN_SHA: &str =
 /// The canonical `sophia-memory-core` contract, embedded verbatim. Same
 /// discipline as the workflow golden: shipped as bytes, never re-serialized, and
 /// the sha is pinned over exactly these bytes.
-pub const MEMORY_CORE_GOLDEN_JSON: &str =
-    include_str!("vocabs/sophia-memory-core.golden.json");
+pub const MEMORY_CORE_GOLDEN_JSON: &str = include_str!("vocabs/sophia-memory-core.golden.json");
 
 /// The pinned sha256 of the memory-core golden's on-disk bytes — the load-bearing
 /// drift gate (asserted by `embedded_memory_sha_is_pinned`). Recompute with
@@ -114,8 +113,7 @@ pub const DOCUMENT_GOLDEN_SHA: &str =
 /// of the 10-class union, flat shapes DERIVED; the once-at-seed rdfs:subClassOf
 /// ontology block is SHACL-inexpressible in the instance-shape model and stays a
 /// hand-authored idempotent-seed complement + oracle-checked).
-pub const WORKSPACE_GOLDEN_JSON: &str =
-    include_str!("vocabs/emporium-workspace.golden.json");
+pub const WORKSPACE_GOLDEN_JSON: &str = include_str!("vocabs/emporium-workspace.golden.json");
 /// Pinned sha256 — recompute with `shasum -a 256 src/emporium/vocabs/emporium-workspace.golden.json`.
 pub const WORKSPACE_GOLDEN_SHA: &str =
     "81fa68afd17146b61651818a3d6127f31e4a428e48fa2405b13e6323ff4818fc";
@@ -135,16 +133,14 @@ pub const BOOKMARK_GOLDEN_SHA: &str =
 
 /// Read-only PDF-source model. Native document projection is its only writer;
 /// the served pack intentionally omits top-level write_target.
-pub const PDF_SOURCE_GOLDEN_JSON: &str =
-    include_str!("vocabs/garden-pdf-source.golden.json");
+pub const PDF_SOURCE_GOLDEN_JSON: &str = include_str!("vocabs/garden-pdf-source.golden.json");
 pub const PDF_SOURCE_GOLDEN_SHA: &str =
     "1c68bf40562e97fa8a944f39e5e3687e5a4e72303d991733b88de01282ec4b9b";
 
 /// The whiteboard lane: a board's shapes, cards, connections and clusters, derived from its Y.Doc into the graph's
 /// `:projection:whiteboard` (G2). Read-only like the PDF pack: `whiteboard::lane` is its only writer, and the served
 /// pack intentionally omits the top-level `write_target`. Subjects are document-rooted, not lane-rooted.
-pub const WHITEBOARD_GOLDEN_JSON: &str =
-    include_str!("vocabs/sophia-whiteboard.golden.json");
+pub const WHITEBOARD_GOLDEN_JSON: &str = include_str!("vocabs/sophia-whiteboard.golden.json");
 /// Pinned sha256 of the exact `sophia-whiteboard` golden bytes
 /// (`shasum -a 256 src/emporium/vocabs/sophia-whiteboard.golden.json` after any edit).
 pub const WHITEBOARD_GOLDEN_SHA: &str =
@@ -203,8 +199,7 @@ pub const SOPHIA_API_GOLDEN_SHA: &str =
 /// oxigraph evaluator was built for). A VOCAB-PUBLICATION pack: no `write_target`, so
 /// `agt:` instances ride the user:rdf applier path while the membrane/leaf testimony
 /// is written by the existing L0 memory/song materializers under `mem:`/`mnemo:`.
-pub const AGENT_CORE_GOLDEN_JSON: &str =
-    include_str!("vocabs/sophia-agent-core.golden.json");
+pub const AGENT_CORE_GOLDEN_JSON: &str = include_str!("vocabs/sophia-agent-core.golden.json");
 
 /// The pinned sha256 of the `sophia-agent-core` golden's on-disk bytes — the drift
 /// gate (asserted by `embedded_agent_core_sha_is_pinned`). Recompute with
@@ -216,8 +211,7 @@ pub const AGENT_CORE_GOLDEN_SHA: &str =
 /// ownership now lives in `workflow` (`wf:boundToAgent`) and `sophia-agent-core`
 /// (`agt:realizedBy` as the derived inverse); this served pack remains a
 /// publication-only compatibility face with no write_target.
-pub const WF_AGENT_BINDING_GOLDEN_JSON: &str =
-    include_str!("vocabs/wf-agent-binding.golden.json");
+pub const WF_AGENT_BINDING_GOLDEN_JSON: &str = include_str!("vocabs/wf-agent-binding.golden.json");
 
 /// Pinned sha256 for the WS-7 binding pack.
 pub const WF_AGENT_BINDING_GOLDEN_SHA: &str =
@@ -311,8 +305,7 @@ pub const NOMOS_GOLDEN_SHA: &str =
 /// DoctrinalTest) over `:projection:lex`; `DoctrineHead` is the one Contested-
 /// reconciliation, lineage-shaped class (Roberts→Crawford supersession, the
 /// Marks-rule contested-sibling fixture for Williams v. Illinois).
-pub const LEX_SCOTUS_CORE_GOLDEN_JSON: &str =
-    include_str!("vocabs/lex-scotus-core.golden.json");
+pub const LEX_SCOTUS_CORE_GOLDEN_JSON: &str = include_str!("vocabs/lex-scotus-core.golden.json");
 
 /// The pinned sha256 of the `lex-scotus-core` golden's on-disk bytes — the
 /// drift gate (asserted by `embedded_lex_scotus_core_sha_is_pinned`). Recompute
@@ -325,8 +318,7 @@ pub const LEX_SCOTUS_CORE_GOLDEN_SHA: &str =
 /// substrate pack, not a fourth public ontology pillar: it gives Observatory,
 /// deployment tooling, and graph testimony a shared distinction between a
 /// versioned definition, stable logical machine, concrete run, port, and binding.
-pub const MACHINE_CORE_GOLDEN_JSON: &str =
-    include_str!("vocabs/sophia-machine-core.golden.json");
+pub const MACHINE_CORE_GOLDEN_JSON: &str = include_str!("vocabs/sophia-machine-core.golden.json");
 
 /// Pinned sha256 of the machine-core golden's exact on-disk bytes.
 pub const MACHINE_CORE_GOLDEN_SHA: &str =
@@ -344,8 +336,7 @@ pub const MACHINE_CORE_GOLDEN_SHA: &str =
 /// `MachineRun`'s `urn:sophia:machine-run:{environmentId}:{runId}` subject
 /// convention VERBATIM from `sophia-machine-core.golden.json` to preserve
 /// the machine-core join.
-pub const OBSERVATORY_GOLDEN_JSON: &str =
-    include_str!("vocabs/emporium-observatory.golden.json");
+pub const OBSERVATORY_GOLDEN_JSON: &str = include_str!("vocabs/emporium-observatory.golden.json");
 
 /// The pinned sha256 of the `emporium-observatory` golden's on-disk bytes —
 /// the drift gate (asserted by `embedded_observatory_sha_is_pinned`).
@@ -379,8 +370,7 @@ pub const DOMAIN_DASHBOARD_GOLDEN_SHA: &str =
 
 /// Registered graph-defined site projection. Planter and host effect workers
 /// submit typed records; Garden alone owns `:projection:site`.
-pub const SHRUBBERY_SITE_GOLDEN_JSON: &str =
-    include_str!("vocabs/shrubbery-site.golden.json");
+pub const SHRUBBERY_SITE_GOLDEN_JSON: &str = include_str!("vocabs/shrubbery-site.golden.json");
 pub const SHRUBBERY_SITE_GOLDEN_SHA: &str =
     "22a1159852508fd6099dbea5a6ea082d3ae32d25a4862a769627b738d96b72c8";
 

@@ -14,12 +14,7 @@ pub struct RdfTriple {
     object: RdfObject,
 }
 
-pub fn push_uri_triple(
-    triples: &mut Vec<RdfTriple>,
-    subject: &str,
-    predicate: &str,
-    object: &str,
-) {
+pub fn push_uri_triple(triples: &mut Vec<RdfTriple>, subject: &str, predicate: &str, object: &str) {
     triples.push(RdfTriple {
         subject: subject.to_string(),
         predicate: predicate.to_string(),
@@ -53,12 +48,7 @@ pub fn push_integer_triple(
     });
 }
 
-pub fn push_float_triple(
-    triples: &mut Vec<RdfTriple>,
-    subject: &str,
-    predicate: &str,
-    value: f64,
-) {
+pub fn push_float_triple(triples: &mut Vec<RdfTriple>, subject: &str, predicate: &str, value: f64) {
     triples.push(RdfTriple {
         subject: subject.to_string(),
         predicate: predicate.to_string(),

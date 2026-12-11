@@ -56,10 +56,13 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-const LIFECYCLE_JSON: &str =
-    include_str!("../crates/garden-engine/src/observatory/fixtures/lifecycle_evaluation.input.json");
-const BILLING_JSON: &str = include_str!("../crates/garden-engine/src/observatory/fixtures/billing_llm_dau_v1.ok.json");
-const RAW_NDJSON: &str = include_str!("../crates/garden-engine/src/observatory/fixtures/valid.ndjson");
+const LIFECYCLE_JSON: &str = include_str!(
+    "../crates/garden-engine/src/observatory/fixtures/lifecycle_evaluation.input.json"
+);
+const BILLING_JSON: &str =
+    include_str!("../crates/garden-engine/src/observatory/fixtures/billing_llm_dau_v1.ok.json");
+const RAW_NDJSON: &str =
+    include_str!("../crates/garden-engine/src/observatory/fixtures/valid.ndjson");
 
 fn temp_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!(

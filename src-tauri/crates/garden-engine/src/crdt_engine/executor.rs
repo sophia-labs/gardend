@@ -393,10 +393,7 @@ fn complete_terminal(app: &AppHandle, operation: &CrdtOperation, outcome: Result
         .job_finished(&operation.operation_id);
 }
 
-pub async fn apply_operation(
-    app: &AppHandle,
-    operation: &CrdtOperation,
-) -> Result<Value, String> {
+pub async fn apply_operation(app: &AppHandle, operation: &CrdtOperation) -> Result<Value, String> {
     apply_operation_classified(app, operation)
         .await
         .map_err(ApplyOperationError::into_message)

@@ -158,10 +158,7 @@ fn workspace_snapshot_document_title(graph_dir: &Path, document_id: &str) -> Opt
     Some(title)
 }
 
-pub fn artifact_original_dir(
-    graph_dir: &Path,
-    artifact_id: &str,
-) -> Result<PathBuf, String> {
+pub fn artifact_original_dir(graph_dir: &Path, artifact_id: &str) -> Result<PathBuf, String> {
     validate_local_id(artifact_id, "artifact_id")?;
     Ok(artifacts_dir(graph_dir).join(artifact_id).join("original"))
 }

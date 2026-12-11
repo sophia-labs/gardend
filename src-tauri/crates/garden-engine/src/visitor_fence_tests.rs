@@ -1569,9 +1569,10 @@ fn every_tool_and_route_leaves_what_is_not_hers_alone() {
                 );
             }
             assert!(walked >= 100, "the whole catalog: {walked}");
-            let surface: Value =
-                serde_json::from_str(include_str!("../../../../parity/local-loopback-surface.json"))
-                    .unwrap();
+            let surface: Value = serde_json::from_str(include_str!(
+                "../../../../parity/local-loopback-surface.json"
+            ))
+            .unwrap();
             for route in surface["routes"].as_array().unwrap() {
                 let method = route["method"].as_str().unwrap();
                 if method == "GET" {

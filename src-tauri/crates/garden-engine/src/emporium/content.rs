@@ -178,11 +178,7 @@ pub fn run_doc_content(parsed: &Json, run: &Json) -> String {
 
 /// `var-{slug(cid)}-c{idx:02d}` variant doc id. Mirrors `content.variant_doc_id`.
 /// Takes a slug closure to mirror the Python `slug_fn` argument.
-pub fn variant_doc_id(
-    slug_fn: impl Fn(&str) -> String,
-    campaign_id: &str,
-    idx: i64,
-) -> String {
+pub fn variant_doc_id(slug_fn: impl Fn(&str) -> String, campaign_id: &str, idx: i64) -> String {
     format!("var-{}-c{:02}", slug_fn(campaign_id), idx)
 }
 

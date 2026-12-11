@@ -46,8 +46,7 @@ pub const EMPORIUM_NS: &str = "http://mnemosyne.dev/emporium#";
 pub const RETRACTED_AT_PRED: &str = "http://mnemosyne.dev/emporium#retractedAt";
 /// The retraction event's rationale (Law 4: who/when/rationale). Multi-valued
 /// in principle (a subject retracted more than once carries one per event).
-pub const RETRACTION_RATIONALE_PRED: &str =
-    "http://mnemosyne.dev/emporium#retractionRationale";
+pub const RETRACTION_RATIONALE_PRED: &str = "http://mnemosyne.dev/emporium#retractionRationale";
 /// The retraction event's kind — `"retract"` or `"archive"` (a plain literal,
 /// not a closed SHACL enum; this predicate lives outside every vocab shape).
 pub const RETRACTION_KIND_PRED: &str = "http://mnemosyne.dev/emporium#retractionKind";

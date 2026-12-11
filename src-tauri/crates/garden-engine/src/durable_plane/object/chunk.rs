@@ -146,10 +146,7 @@ impl<R: Read> Chunker<R> {
 
 /// Encode an object's bytes: zstd when `compress` and it saves at least a
 /// sixteenth, otherwise the bytes as they are.
-pub fn encode_object(
-    raw: &[u8],
-    compress: bool,
-) -> Result<(Cow<'_, [u8]>, Encoding), String> {
+pub fn encode_object(raw: &[u8], compress: bool) -> Result<(Cow<'_, [u8]>, Encoding), String> {
     if compress && raw.len() >= COMPRESS_MIN {
         let packed = zstd::stream::encode_all(raw, ZSTD_LEVEL)
             .map_err(|error| format!("zstd compress {} bytes: {error}", raw.len()))?;

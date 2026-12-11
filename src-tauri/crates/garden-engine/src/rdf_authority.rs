@@ -21,8 +21,7 @@ pub fn document_projection_graph_iri(graph_id: &str, document_id: &str) -> Strin
 /// in the engine reads an agent, a mode, a conduct rule or a grant from them.
 /// The readers that look for agents and modes across a graph's lanes
 /// (`agent_self_image`) skip these graphs.
-pub const RUN_TESTIMONY_PROJECTIONS: [&str; 2] =
-    [":projection:session", ":projection:agent-world"];
+pub const RUN_TESTIMONY_PROJECTIONS: [&str; 2] = [":projection:session", ":projection:agent-world"];
 
 /// Whether a named graph is one of [`RUN_TESTIMONY_PROJECTIONS`].
 pub fn is_run_testimony_graph(graph_iri: &str) -> bool {

@@ -45,10 +45,7 @@ pub fn grapevine_lane_iris(graph_id: &str) -> Vec<String> {
 /// `USING` clause is one of the grapevine lanes of `graph_id`; else why not.
 /// A `WHERE` pattern may still read other graphs (the grant reads the whole
 /// graph through `rdf.query` anyway); it can change only the lanes.
-pub fn validate_update_within_grapevine_lanes(
-    graph_id: &str,
-    update: &str,
-) -> Result<(), String> {
+pub fn validate_update_within_grapevine_lanes(graph_id: &str, update: &str) -> Result<(), String> {
     let lanes = grapevine_lane_iris(graph_id);
     let parsed = SparqlParser::new()
         .parse_update(update)

@@ -52,10 +52,13 @@ use uuid::Uuid;
 // Fixture bytes (REAL — the same files apply.rs's/mapping.rs's own tests use)
 // ---------------------------------------------------------------------------
 
-const LIFECYCLE_JSON: &str =
-    include_str!("../crates/garden-engine/src/observatory/fixtures/lifecycle_evaluation.input.json");
-const BILLING_JSON: &str = include_str!("../crates/garden-engine/src/observatory/fixtures/billing_llm_dau_v1.ok.json");
-const RAW_NDJSON: &str = include_str!("../crates/garden-engine/src/observatory/fixtures/valid.ndjson");
+const LIFECYCLE_JSON: &str = include_str!(
+    "../crates/garden-engine/src/observatory/fixtures/lifecycle_evaluation.input.json"
+);
+const BILLING_JSON: &str =
+    include_str!("../crates/garden-engine/src/observatory/fixtures/billing_llm_dau_v1.ok.json");
+const RAW_NDJSON: &str =
+    include_str!("../crates/garden-engine/src/observatory/fixtures/valid.ndjson");
 
 const OBS_NS: &str = "http://mnemosyne.dev/observatory#";
 

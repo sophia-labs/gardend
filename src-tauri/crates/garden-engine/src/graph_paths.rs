@@ -195,10 +195,7 @@ pub fn graph_json_present(app: &AppHandle, graph_id: &str) -> Result<bool, Strin
 /// image token (or anything else gated on the graph existing) can exist
 /// anyway, so refusing to self-heal here changes no legitimate behavior.
 /// See F4c security review finding 1.
-pub fn existing_graph_dir_no_heal(
-    app: &AppHandle,
-    graph_id: &str,
-) -> Result<PathBuf, String> {
+pub fn existing_graph_dir_no_heal(app: &AppHandle, graph_id: &str) -> Result<PathBuf, String> {
     validate_local_id(graph_id, "graph_id")?;
     let graph_dir = graphs_dir(app)?.join(graph_id);
     let graph_path = graph_dir.join("graph.json");

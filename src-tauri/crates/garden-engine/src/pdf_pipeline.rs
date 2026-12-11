@@ -78,9 +78,7 @@ pub fn set_pdf_ingestion_pipeline_config_impl(
     pdf_ingestion_pipeline_status(app, docling_status)
 }
 
-pub fn pdf_pipeline_job_context(
-    status: &PdfIngestionPipelineStatus,
-) -> PdfPipelineJobContext {
+pub fn pdf_pipeline_job_context(status: &PdfIngestionPipelineStatus) -> PdfPipelineJobContext {
     PdfPipelineJobContext {
         preferred_engine_id: status.preferred_engine_id.clone(),
         effective_engine_id: status.effective_engine_id.clone(),

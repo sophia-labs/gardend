@@ -90,12 +90,7 @@ pub fn variant_artifact_id(agent_id: &str, mode_iri: &str) -> String {
 
 /// The variant cache key: any change to the base bytes, the mode's transform,
 /// or the generator/model yields a different key (and so a stale variant).
-pub fn derivation_key(
-    base_sha256: &str,
-    transform: &str,
-    generator: &str,
-    model: &str,
-) -> String {
+pub fn derivation_key(base_sha256: &str, transform: &str, generator: &str, model: &str) -> String {
     let canonical = serde_json::to_vec(&json!([
         "agent-self-image-derivation-v1",
         base_sha256,
@@ -328,11 +323,7 @@ pub fn record_triples(image: &NewImage<'_>) -> AppResult<(String, Vec<Triple>)> 
 /// Gate a record through the LIVE `sophia-agent-core` contract (structural +
 /// `sh:select`). `context` carries already-stored triples the shapes need to see
 /// (the base record, for a variant's same-agent check).
-pub fn validate_record(
-    triples: &[Triple],
-    context: &[Triple],
-    graph_id: &str,
-) -> AppResult<()> {
+pub fn validate_record(triples: &[Triple], context: &[Triple], graph_id: &str) -> AppResult<()> {
     let contract = crate::emporium::contract::get_vocabulary("sophia-agent-core")
         .ok_or_else(|| AppError::internal("sophia-agent-core vocabulary is not registered"))?;
     let mut all = context.to_vec();

@@ -71,10 +71,7 @@ fn default_memory_store(graph_id: &str) -> LocalMemoryStore {
     }
 }
 
-pub fn read_memory_store(
-    graph_dir: &Path,
-    graph_id: &str,
-) -> Result<LocalMemoryStore, String> {
+pub fn read_memory_store(graph_dir: &Path, graph_id: &str) -> Result<LocalMemoryStore, String> {
     let path = memory_store_path(graph_dir);
     if !path.is_file() {
         return Ok(default_memory_store(graph_id));

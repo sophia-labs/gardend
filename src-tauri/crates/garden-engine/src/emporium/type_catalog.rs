@@ -535,10 +535,7 @@ fn validate_presentation(class_name: &str, class: &ClassSpec) -> Result<(), Stri
 /// `object` → the nested class's object schema. `title` is the class label
 /// (else its name); descriptions come from the field labels. Pure and deterministic; no `format` (providers' structured output
 /// refuses it). An unknown class is `{"type":"object"}`.
-pub fn contract_class_to_json_schema(
-    contract: &VocabularyContract,
-    class_name: &str,
-) -> Value {
+pub fn contract_class_to_json_schema(contract: &VocabularyContract, class_name: &str) -> Value {
     class_object_schema(contract, class_name, 0, None)
 }
 
@@ -1518,11 +1515,7 @@ pub fn types_prefix(graph_id: &str) -> String {
 
 /// The next version of a domain vocabulary: one more than the largest whole
 /// version on record, `"1"` for the first.
-pub fn next_types_version(
-    store: &Store,
-    graph_id: &str,
-    vocab: &str,
-) -> Result<String, String> {
+pub fn next_types_version(store: &Store, graph_id: &str, vocab: &str) -> Result<String, String> {
     let records = list_chamber_ontologies(store, graph_id)?;
     let versions: Vec<&str> = records
         .iter()

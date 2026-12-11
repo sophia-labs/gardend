@@ -5,10 +5,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 
-pub async fn create_document_once(
-    app: AppHandle,
-    arguments: &Value,
-) -> Result<Value, String> {
+pub async fn create_document_once(app: AppHandle, arguments: &Value) -> Result<Value, String> {
     let expected = crate::graph_incarnation_admission::expected_incarnation(arguments)
         .map_err(crate::app_error::AppError::message)?;
     let (graph_id, document_id, payload) = crate::crdt_engine::create_once::mcp_input(arguments)

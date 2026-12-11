@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CreateDocumentInput {
+pub struct CreateDocumentInput {
     pub(super) graph_id: String,
     pub(super) title: String,
     pub(super) document_id: Option<String>,
@@ -12,7 +12,7 @@ pub(super) struct CreateDocumentInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SaveDocumentInput {
+pub struct SaveDocumentInput {
     pub(super) graph_id: String,
     pub(super) document_id: String,
     pub(super) title: String,
@@ -38,7 +38,7 @@ pub(super) struct SaveDocumentInput {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WorkspaceRecord {
+pub struct WorkspaceRecord {
     pub(super) graph_id: String,
     pub(super) ydoc_update_base64: String,
     pub(super) ydoc_state_path: String,
@@ -49,7 +49,7 @@ pub(super) struct WorkspaceRecord {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SaveWorkspaceInput {
+pub struct SaveWorkspaceInput {
     pub(super) graph_id: String,
     pub(super) ydoc_update_base64: String,
     pub(super) snapshot: Option<serde_json::Value>,
@@ -58,7 +58,7 @@ pub(super) struct SaveWorkspaceInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SaveWorkspaceYDocStateInput {
+pub struct SaveWorkspaceYDocStateInput {
     pub(super) graph_id: String,
     pub(super) ydoc_update_base64: String,
     pub(super) trace_operation_id: Option<String>,
@@ -66,7 +66,7 @@ pub(super) struct SaveWorkspaceYDocStateInput {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DocumentRecord {
+pub struct DocumentRecord {
     pub(super) document_id: String,
     pub(super) graph_id: String,
     pub(super) title: String,
@@ -176,7 +176,7 @@ pub(super) struct InlineMarkSnapshot {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SaveDocumentYDocStateInput {
+pub struct SaveDocumentYDocStateInput {
     pub(super) graph_id: String,
     pub(super) document_id: String,
     pub(super) ydoc_update_base64: String,

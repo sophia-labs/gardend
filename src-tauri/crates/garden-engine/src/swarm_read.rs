@@ -31,12 +31,7 @@ impl Mask {
     }
 }
 
-pub fn query(
-    snapshot: &Snapshot,
-    mask: &Mask,
-    query: &str,
-    max_rows: usize,
-) -> Result<Value> {
+pub fn query(snapshot: &Snapshot, mask: &Mask, query: &str, max_rows: usize) -> Result<Value> {
     if query.len() > 100_000 {
         return Err("swarm SPARQL exceeds 100000 bytes".into());
     }

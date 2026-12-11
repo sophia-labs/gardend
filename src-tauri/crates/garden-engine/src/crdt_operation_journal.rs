@@ -132,9 +132,7 @@ pub fn record_crdt_operation_caller_timeout(
     )
 }
 
-pub fn recover_pending_crdt_operations(
-    app: &AppHandle,
-) -> Result<Vec<CrdtOperation>, String> {
+pub fn recover_pending_crdt_operations(app: &AppHandle) -> Result<Vec<CrdtOperation>, String> {
     pending_crdt_operations_from_journal(&crdt_operation_journal_path(app)?)
 }
 
@@ -216,10 +214,7 @@ fn pending_crdt_operations_from_journal(path: &Path) -> Result<Vec<CrdtOperation
         .collect())
 }
 
-pub fn prune_crdt_operation_journal(
-    app: &AppHandle,
-    retention_days: u64,
-) -> Result<usize, String> {
+pub fn prune_crdt_operation_journal(app: &AppHandle, retention_days: u64) -> Result<usize, String> {
     let path = crdt_operation_journal_path(app)?;
     prune_journal_at_path(&path, retention_days)
 }

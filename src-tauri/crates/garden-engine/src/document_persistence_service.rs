@@ -176,7 +176,7 @@ fn workspace_snapshot_content_unchanged(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn save_workspace(
+pub fn save_workspace(
     app: AppHandle,
     input: SaveWorkspaceInput,
 ) -> Result<WorkspaceRecord, String> {
@@ -287,7 +287,7 @@ pub fn save_workspace_with_lease(
 /// for crash recovery. Full workspace snapshot/RDF materialization is handled
 /// by the debounced cold flush.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn save_workspace_ydoc_state(
+pub fn save_workspace_ydoc_state(
     app: AppHandle,
     input: SaveWorkspaceYDocStateInput,
 ) -> Result<(), String> {
@@ -325,7 +325,7 @@ fn save_workspace_ydoc_state_with_lease(
 /// Skips document.json updates, projection files, RDF re-materialization, and
 /// the graph touch between debounced full materializations.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn save_document_ydoc_state(
+pub fn save_document_ydoc_state(
     app: AppHandle,
     input: SaveDocumentYDocStateInput,
 ) -> Result<(), String> {
@@ -365,10 +365,7 @@ fn save_document_ydoc_state_with_lease(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn save_document(
-    app: AppHandle,
-    input: SaveDocumentInput,
-) -> Result<DocumentRecord, String> {
+pub fn save_document(app: AppHandle, input: SaveDocumentInput) -> Result<DocumentRecord, String> {
     let _lease =
         crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(
             &app,

@@ -737,9 +737,10 @@ fn owned_restore_preopened_room_refuses_without_eviction_and_normal_mutation_sur
                     .get_or_create(&key, crate::paths::workspace_ydoc_state_path(&graph_dir))
                     .await
                     .unwrap();
-                let fixture: Value =
-                    serde_json::from_str(include_str!("../../../tests/fixtures/owned-restore-v1.json"))
-                        .unwrap();
+                let fixture: Value = serde_json::from_str(include_str!(
+                    "../../../tests/fixtures/owned-restore-v1.json"
+                ))
+                .unwrap();
                 let owner = lease("owner", None);
                 let (status, body) = request(
                     state.clone(),

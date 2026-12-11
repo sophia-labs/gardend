@@ -86,9 +86,7 @@ pub fn fail_next_document_write_after_hot_for_test(operation_id: impl Into<Strin
 }
 
 #[cfg(test)]
-pub fn fail_next_document_recreation_before_workspace_for_test(
-    operation_id: impl Into<String>,
-) {
+pub fn fail_next_document_recreation_before_workspace_for_test(operation_id: impl Into<String>) {
     *FAIL_NEXT_RECREATION_BEFORE_WORKSPACE
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
@@ -212,10 +210,7 @@ async fn preflight_document_write_revision(
     Ok(DocumentWriteRevisionDisposition::Replay)
 }
 
-pub async fn document_write(
-    app: &AppHandle,
-    operation: &CrdtOperation,
-) -> Result<Value, String> {
+pub async fn document_write(app: &AppHandle, operation: &CrdtOperation) -> Result<Value, String> {
     document_write_classified(app, operation)
         .await
         .map_err(ApplyOperationError::into_message)
@@ -934,9 +929,7 @@ pub fn is_tiptap_shaped_block(value: &Value) -> bool {
 /// normaliser runs next), simplified blocks through blockToTipTapNode. A
 /// simplified type outside the blocks vocabulary keeps the historical
 /// paragraph fallback, now with a receipt.
-pub fn nodes_from_blocks_array(
-    blocks: &[Value],
-) -> Result<(Vec<Value>, Vec<String>), String> {
+pub fn nodes_from_blocks_array(blocks: &[Value]) -> Result<(Vec<Value>, Vec<String>), String> {
     let mut nodes = Vec::with_capacity(blocks.len());
     let mut warnings = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
@@ -3163,10 +3156,7 @@ fn maybe_fail_edit_comment_after_hot_for_test(
     Ok(())
 }
 
-pub async fn edit_comment(
-    app: &AppHandle,
-    operation: &CrdtOperation,
-) -> Result<Value, String> {
+pub async fn edit_comment(app: &AppHandle, operation: &CrdtOperation) -> Result<Value, String> {
     edit_comment_classified(app, operation)
         .await
         .map_err(ApplyOperationError::into_message)
@@ -3400,10 +3390,7 @@ pub async fn edit_comments_classified(
 // native-local-runtime.ts:314; the room registry is the cell's channel pool)
 // ---------------------------------------------------------------------------
 
-pub async fn live_projection(
-    app: &AppHandle,
-    operation: &CrdtOperation,
-) -> Result<Value, String> {
+pub async fn live_projection(app: &AppHandle, operation: &CrdtOperation) -> Result<Value, String> {
     let payload = obj(&operation.payload);
     let document_id = operation
         .document_id
@@ -3496,10 +3483,7 @@ static FAIL_NEXT_INGEST_STEP: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 #[cfg(test)]
-pub fn fail_next_ingest_step_for_test(
-    operation_id: impl Into<String>,
-    point: IngestFailurePoint,
-) {
+pub fn fail_next_ingest_step_for_test(operation_id: impl Into<String>, point: IngestFailurePoint) {
     *FAIL_NEXT_INGEST_STEP
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()

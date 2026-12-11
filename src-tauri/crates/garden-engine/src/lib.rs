@@ -492,6 +492,10 @@ pub mod youtube_transcript_format;
 pub mod youtube_transcript_service;
 pub mod youtube_transcript_sources;
 
+// Names the engine's own modules reach as `crate::<name>`; they were `use` lines of the old crate root, beside `run()`.
+use document_types::BlockSnapshot;
+use profile_service::get_profile;
+
 #[cfg(not(feature = "desktop"))]
 /// Entry points for the headless `gardend` cell binary.
 #[cfg(not(feature = "desktop"))]

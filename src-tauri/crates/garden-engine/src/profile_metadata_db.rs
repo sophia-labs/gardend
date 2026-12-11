@@ -271,10 +271,7 @@ where
         .map_err(|_| AppError::internal("profile metadata Turso cache worker panicked"))?
 }
 
-pub fn with_profile_metadata_connection<R, Fut, F>(
-    profile_dir: &Path,
-    operation: F,
-) -> AppResult<R>
+pub fn with_profile_metadata_connection<R, Fut, F>(profile_dir: &Path, operation: F) -> AppResult<R>
 where
     R: Send + 'static,
     Fut: Future<Output = AppResult<R>> + Send + 'static,

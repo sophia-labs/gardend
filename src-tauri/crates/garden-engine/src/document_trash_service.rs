@@ -225,10 +225,7 @@ pub async fn trash_document(
 }
 
 /// Trashed documents of a graph as Trash listing items.
-pub fn list_trashed_documents(
-    app: &AppHandle,
-    graph_id: &str,
-) -> Result<Vec<Value>, FilesError> {
+pub fn list_trashed_documents(app: &AppHandle, graph_id: &str) -> Result<Vec<Value>, FilesError> {
     let graph_dir = existing_graph_dir(app, graph_id)
         .map_err(|message| FilesError::uncoded(StatusCode::NOT_FOUND, message))?;
     let snapshot = workspace_snapshot(app, graph_id)?;

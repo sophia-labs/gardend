@@ -132,10 +132,7 @@ fn ok_result(
 /// Returns `{status:"ok", ontologySubject, validation:{passed:true,…}}` on accept,
 /// or an `AppError::validation` carrying the structured rejection on a guard/SHACL
 /// failure (NOTHING stored).
-pub async fn propose_domain_ontology(
-    app: &AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn propose_domain_ontology(app: &AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = str_arg(arguments, &["graphId", "graph_id"])
         .ok_or_else(|| AppError::validation("propose_domain_ontology: missing 'graphId'"))?;
 

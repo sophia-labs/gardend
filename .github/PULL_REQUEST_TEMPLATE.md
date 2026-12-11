@@ -10,7 +10,7 @@ Run the checks below locally first: CI runs the same ones.
 
 ## Surface impact
 
-- [ ] Loopback HTTP routes (`src-tauri/src/loopback_*`)
+- [ ] Loopback HTTP routes (`src-tauri/crates/garden-engine/src/loopback_*`)
 - [ ] MCP tools / scopes (`mcp_tool_catalog.json`, `mcp_dispatch_registry.rs`)
 - [ ] Storage layout (`docs/storage-format.md`)
 - [ ] Security boundary (`docs/loopback-security.md`)
@@ -23,7 +23,7 @@ Run the checks below locally first: CI runs the same ones.
 <!-- Paste the outcome, or tick the box. -->
 
 - [ ] `cargo fmt --all --check --manifest-path src-tauri/Cargo.toml`
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib` (or `scripts/garden-build-service.py test`)
+- [ ] `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib` (or `scripts/garden-build-service.py test`)
 - [ ] `pnpm parity:openapi:check && pnpm parity:cell-boundary && pnpm parity:security` (if routes, MCP tools, scopes, storage or security changed)
 - [ ] Added or updated a real test for the change (no mocks)
 

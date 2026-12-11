@@ -36,12 +36,7 @@ impl PackBuilder {
     }
 
     /// Encode `raw` (when `compress` and it pays) and append it.
-    pub fn push_raw(
-        &mut self,
-        index: usize,
-        raw: &[u8],
-        compress: bool,
-    ) -> Result<(), String> {
+    pub fn push_raw(&mut self, index: usize, raw: &[u8], compress: bool) -> Result<(), String> {
         let (stored, encoding) = encode_object(raw, compress)?;
         self.push_stored(index, &stored, encoding);
         Ok(())

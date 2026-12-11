@@ -22,10 +22,7 @@ fn memory_subject(graph_id: &str, number: u64) -> String {
     format!("{}:memory:{number}", graph_subject(graph_id))
 }
 
-pub fn materialize_memory_store(
-    graph_dir: &Path,
-    store: &LocalMemoryStore,
-) -> Result<(), String> {
+pub fn materialize_memory_store(graph_dir: &Path, store: &LocalMemoryStore) -> Result<(), String> {
     let oxi_store = open_graph_store(graph_dir)?;
     let graph_id_literal = sparql_string_literal(&store.graph_id);
     // SAFE against the `memory_subject` separator fix above: this DELETE is

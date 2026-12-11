@@ -168,9 +168,7 @@ impl DirtyOrigin {
 
 /// Convert a compile-time source location into a fixed-cardinality subsystem.
 /// The raw path and line are deliberately never serialized.
-pub fn origin_from_location(
-    location: &'static std::panic::Location<'static>,
-) -> DirtyOrigin {
+pub fn origin_from_location(location: &'static std::panic::Location<'static>) -> DirtyOrigin {
     origin_from_file(location.file())
 }
 
@@ -706,12 +704,7 @@ impl FlushTrace {
         }
     }
 
-    pub fn acknowledge_store(
-        &self,
-        slot_id: u64,
-        incarnation: u64,
-        backed_up_epoch_after: u64,
-    ) {
+    pub fn acknowledge_store(&self, slot_id: u64, incarnation: u64, backed_up_epoch_after: u64) {
         if !self.enabled {
             return;
         }

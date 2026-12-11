@@ -53,10 +53,7 @@ pub fn write_index(graph_dir: &Path, index: &RestorePointIndex) -> AppResult<()>
     write_json(&path, index).map_err(AppError::storage)
 }
 
-pub fn read_manifest(
-    graph_dir: &Path,
-    restore_point_id: &str,
-) -> AppResult<RestorePointManifest> {
+pub fn read_manifest(graph_dir: &Path, restore_point_id: &str) -> AppResult<RestorePointManifest> {
     let path = restore_point_manifest_path(graph_dir, restore_point_id);
     if !path.is_file() {
         return Err(AppError::not_found(format!(
@@ -112,10 +109,7 @@ pub fn read_document_bytes(
 }
 
 /// Create the (empty) bundle directories of a restore point about to be written with the `_deferred` writers.
-pub fn prepare_restore_point_dirs(
-    graph_dir: &Path,
-    restore_point_id: &str,
-) -> AppResult<()> {
+pub fn prepare_restore_point_dirs(graph_dir: &Path, restore_point_id: &str) -> AppResult<()> {
     create_dir_all(&restore_point_documents_dir(graph_dir, restore_point_id))
 }
 

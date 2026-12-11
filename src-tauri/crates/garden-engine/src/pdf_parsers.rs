@@ -34,9 +34,7 @@ print(json.dumps({
     parse_json_command_output(output, "Docling runtime probe")
 }
 
-pub fn prepare_docling_runtime_impl(
-    app: &AppHandle,
-) -> Result<DoclingRuntimeStatus, String> {
+pub fn prepare_docling_runtime_impl(app: &AppHandle) -> Result<DoclingRuntimeStatus, String> {
     let status = docling_runtime_status(app)?;
     if status.available || !status.supported {
         return Ok(status);

@@ -618,10 +618,7 @@ enum TombstoneOpenPolicy<'a> {
 }
 
 impl RoomRegistry {
-    pub fn begin_disk_restore(
-        &self,
-        graph_id: &str,
-    ) -> Result<DiskRestoreRoomGuard<'_>, String> {
+    pub fn begin_disk_restore(&self, graph_id: &str) -> Result<DiskRestoreRoomGuard<'_>, String> {
         let mut restores = self
             .disk_restores
             .lock()
@@ -1436,10 +1433,7 @@ impl RoomRegistry {
 
     /// [`Self::flush_graph_rooms`] for synchronous callers that already hold
     /// the graph's lease (restore-point capture).
-    pub fn flush_graph_rooms_blocking(
-        &self,
-        graph_id: &str,
-    ) -> Result<(), PersistenceError> {
+    pub fn flush_graph_rooms_blocking(&self, graph_id: &str) -> Result<(), PersistenceError> {
         for entry in self.live_rooms_for_graph(graph_id) {
             match entry {
                 RoomEntry::YDoc(room) => room.flush_state_blocking()?,
@@ -4472,10 +4466,7 @@ impl Room {
     /// This holds the room inside the window between a deferred frame and its
     /// group commit (250 ms, or forever if the commit fails), which is where a
     /// checkpoint that skipped the room flush would lose the frame.
-    pub async fn apply_frame_in_memory_for_test(
-        &self,
-        update: &[u8],
-    ) -> Result<bool, String> {
+    pub async fn apply_frame_in_memory_for_test(&self, update: &[u8]) -> Result<bool, String> {
         self.apply_client_update_inner(update, Some(1), true).await
     }
 }

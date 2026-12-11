@@ -1,7 +1,7 @@
 use crate::app_error::PersistenceError;
 use crate::app_runtime::AppHandle;
-pub(super) use crate::document_delete_service::delete_document;
-pub(super) use crate::document_persistence_service::{
+pub use crate::document_delete_service::delete_document;
+pub use crate::document_persistence_service::{
     save_document, save_document_ydoc_state, save_workspace, save_workspace_ydoc_state,
 };
 pub(super) use crate::document_record_store::{
@@ -31,10 +31,7 @@ use crate::{
 use std::{fs, path::PathBuf};
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn list_documents(
-    app: AppHandle,
-    graph_id: String,
-) -> Result<Vec<DocumentRecord>, String> {
+pub fn list_documents(app: AppHandle, graph_id: String) -> Result<Vec<DocumentRecord>, String> {
     list_documents_with(app, graph_id, read_document_record)
 }
 
@@ -85,7 +82,7 @@ fn list_documents_with(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn create_document(
+pub fn create_document(
     app: AppHandle,
     input: CreateDocumentInput,
 ) -> Result<DocumentRecord, String> {
@@ -228,7 +225,7 @@ fn create_document_record_with_lease(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn read_document(
+pub fn read_document(
     app: AppHandle,
     graph_id: String,
     document_id: String,
@@ -329,7 +326,7 @@ fn document_read_paths(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn read_workspace(app: AppHandle, graph_id: String) -> Result<WorkspaceRecord, String> {
+pub fn read_workspace(app: AppHandle, graph_id: String) -> Result<WorkspaceRecord, String> {
     let graph_dir = existing_graph_dir(&app, &graph_id)?;
     read_workspace_record(&graph_dir, &graph_id)
 }

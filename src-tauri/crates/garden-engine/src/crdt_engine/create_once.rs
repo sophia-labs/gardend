@@ -422,10 +422,7 @@ pub fn retain_admission_for_test(graph_dir: &Path, document_id: &str) -> Result<
     )
 }
 
-pub async fn apply(
-    app: &AppHandle,
-    operation: &CrdtOperation,
-) -> ApplyOperationResult<Value> {
+pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperationResult<Value> {
     if app
         .try_state::<super::persistence_coordinator::GraphPersistenceCoordinator>()
         .is_none()

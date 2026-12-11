@@ -509,10 +509,7 @@ fn content_fragment(txn: &mut TransactionMut<'_>) -> XmlFragmentRef {
 }
 
 /// Port of readBlockId: data-block-id ?? blockId, non-empty string only.
-pub fn read_block_id_from_element<T: ReadTxn>(
-    txn: &T,
-    element: &XmlElementRef,
-) -> Option<String> {
+pub fn read_block_id_from_element<T: ReadTxn>(txn: &T, element: &XmlElementRef) -> Option<String> {
     let primary = element.get_attribute(txn, "data-block-id");
     let raw = match &primary {
         None | Some(Out::Any(Any::Null)) | Some(Out::Any(Any::Undefined)) => {
@@ -938,10 +935,7 @@ pub fn block_previews_for_ids<T: ReadTxn>(
     )
 }
 
-pub fn collect_text_segments<T: ReadTxn>(
-    txn: &T,
-    element: &XmlElementRef,
-) -> Vec<TextSegment> {
+pub fn collect_text_segments<T: ReadTxn>(txn: &T, element: &XmlElementRef) -> Vec<TextSegment> {
     let mut segments = Vec::new();
     let mut stack: Vec<XmlOut> = element.children(txn).collect();
     stack.reverse();

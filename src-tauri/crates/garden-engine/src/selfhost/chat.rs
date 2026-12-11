@@ -147,11 +147,7 @@ pub fn set_value(
 
 /// `env unset`'s write, shared by the CLI and the control plane: `name`
 /// removed from the scope's settings file. Answers whether it was there.
-pub fn remove_env_value(
-    profile_dir: &Path,
-    scope: &Scope,
-    name: &str,
-) -> Result<bool, String> {
+pub fn remove_env_value(profile_dir: &Path, scope: &Scope, name: &str) -> Result<bool, String> {
     check_name(name)?;
     require_profile(profile_dir)?;
     let path = scope.path(profile_dir);

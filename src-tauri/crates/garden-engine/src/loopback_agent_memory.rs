@@ -92,10 +92,7 @@ fn named_observer(arguments: &serde_json::Value) -> Result<Option<String>, Strin
 /// why the call names none. For `remember_batch` the batch names it, and
 /// every record names none or the same one (the tool files each record for
 /// the batch's observer).
-pub fn observed_call_agent(
-    tool: &str,
-    arguments: &serde_json::Value,
-) -> Result<String, String> {
+pub fn observed_call_agent(tool: &str, arguments: &serde_json::Value) -> Result<String, String> {
     let named = named_observer(arguments)?
         .ok_or_else(|| "the call names no observer_agent_id".to_string())?;
     if !is_agent_id(&named) {

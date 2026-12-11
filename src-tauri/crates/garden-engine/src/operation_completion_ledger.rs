@@ -184,10 +184,7 @@ fn completion_entry_for_at_path(
 /// Prune entries older than `retention_days`. Mirrors the CRDT journal prune at
 /// `crdt_operation_journal::prune_crdt_operation_journal`. Stream-rewrites the
 /// JSONL to a sibling temp file, then atomically renames over the original.
-pub fn prune_completion_ledger(
-    app: &AppHandle,
-    retention_days: u64,
-) -> Result<usize, String> {
+pub fn prune_completion_ledger(app: &AppHandle, retention_days: u64) -> Result<usize, String> {
     let path = operation_completion_ledger_path(app)?;
     prune_completion_ledger_at_path(&path, retention_days)
 }

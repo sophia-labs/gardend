@@ -83,11 +83,7 @@ fn read_state(txn: &impl ReadTxn, incarnation: &str) -> Result<CssState, String>
 fn snapshot(graph: &str, state: &CssState) -> Value {
     json!({"schemaVersion":1,"scope":"graph","graphId":graph,"graphIncarnation":state.graph_incarnation,"cssText":state.css_text,"contentHashSha256":crate::artifact_text_service::hash(state.css_text.as_bytes()),"revision":state.revision})
 }
-pub fn update(
-    txn: &mut TransactionMut<'_>,
-    graph: &str,
-    payload: &Value,
-) -> Result<Value, String> {
+pub fn update(txn: &mut TransactionMut<'_>, graph: &str, payload: &Value) -> Result<Value, String> {
     let mut value = payload.clone();
     if let Some(object) = value.as_object_mut() {
         object.remove(crate::crdt_queue::RECOVERED_OPERATION_PAYLOAD_KEY);

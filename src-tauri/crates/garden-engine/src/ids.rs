@@ -131,10 +131,7 @@ pub fn local_upload_mime_type_for_filename(filename: &str) -> String {
     .to_string()
 }
 
-pub fn normalize_image_mime_type(
-    declared: Option<&str>,
-    filename: &str,
-) -> Result<String, String> {
+pub fn normalize_image_mime_type(declared: Option<&str>, filename: &str) -> Result<String, String> {
     let declared = declared
         .map(str::trim)
         .filter(|value| !value.is_empty())

@@ -45,21 +45,21 @@ pub(super) use crate::rdf_workspace_terms::{snapshot_array, wire_predicate_uri};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SparqlInput {
+pub struct SparqlInput {
     pub(super) graph_id: String,
     pub(super) query: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SparqlUpdateInput {
+pub struct SparqlUpdateInput {
     pub(super) graph_id: String,
     pub(super) update: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RdfLoadInput {
+pub struct RdfLoadInput {
     pub(super) graph_id: String,
     pub(super) data: String,
     pub(super) format: String,
@@ -69,7 +69,7 @@ pub(super) struct RdfLoadInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RdfDumpInput {
+pub struct RdfDumpInput {
     pub(super) graph_id: String,
     pub(super) format: String,
     pub(super) source_graph_iri: Option<String>,
@@ -135,10 +135,7 @@ pub(super) fn mcp_local_rdf_dump(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn run_sparql_query(
-    app: AppHandle,
-    input: SparqlInput,
-) -> Result<SparqlQueryResult, String> {
+pub fn run_sparql_query(app: AppHandle, input: SparqlInput) -> Result<SparqlQueryResult, String> {
     run_sparql_query_service(app, input).map_err(AppError::message)
 }
 
@@ -235,7 +232,7 @@ fn evaluate_seeded_query(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn run_sparql_update(
+pub fn run_sparql_update(
     app: AppHandle,
     input: SparqlUpdateInput,
 ) -> Result<MutationResult, String> {
@@ -313,7 +310,7 @@ pub fn default_data_into_user_rdf_graph(graph_id: &str, update: &str) -> String 
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn load_rdf(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, String> {
+pub fn load_rdf(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, String> {
     load_rdf_service(app, input).map_err(AppError::message)
 }
 
@@ -337,10 +334,7 @@ pub(super) fn load_rdf_service(app: AppHandle, input: RdfLoadInput) -> AppResult
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn load_rdf_dataset(
-    app: AppHandle,
-    input: RdfLoadInput,
-) -> Result<MutationResult, String> {
+pub fn load_rdf_dataset(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, String> {
     load_rdf_dataset_service(app, input).map_err(AppError::message)
 }
 
@@ -388,7 +382,7 @@ pub(super) fn load_rdf_dataset_service(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn dump_rdf(app: AppHandle, input: RdfDumpInput) -> Result<RdfDumpResult, String> {
+pub fn dump_rdf(app: AppHandle, input: RdfDumpInput) -> Result<RdfDumpResult, String> {
     dump_rdf_service(app, input).map_err(AppError::message)
 }
 

@@ -288,10 +288,7 @@ async fn fetch_tool_list(
 
 /// The lent tools a caller may call, as `tools/list` shows them: nothing in a
 /// hosted cell or when no service lends any.
-pub async fn listed_service_tools(
-    state: &LoopbackState,
-    caller: &ServiceCaller<'_>,
-) -> Vec<Value> {
+pub async fn listed_service_tools(state: &LoopbackState, caller: &ServiceCaller<'_>) -> Vec<Value> {
     lent_tools(state)
         .await
         .into_iter()

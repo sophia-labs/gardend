@@ -63,8 +63,9 @@ RUN rm -f target/release/examples/gardend \
 
 # Self-contained regression suite. Private captured-population fixtures run in the
 # separate exact-image import/read/reopen qualification, not in the public image context.
+# The tests live in garden-engine; without `-p`, cargo would test the root shell's (empty) lib and pass with zero tests.
 RUN cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
-    --lib -- \
+    -p garden-engine --lib -- \
     crdt_engine::import_archive_ops::preservation_v2::tests::historical_identifier_mapping_keeps_raw_metadata_and_rejects_unrelated_drift \
     crdt_engine::import_archive_ops::preservation_v2::tests::original_rdf_index_preserves_scope_multiplicity_and_rejects_malformed_tail \
     crdt_engine::import_archive_ops::preservation_v2::tests::indexed_legacy_history_preserves_large_document_and_rejects_ambiguous_ids \
@@ -112,7 +113,7 @@ RUN cargo test --release -j "$CARGO_JOBS" --no-default-features --features headl
     crdt_engine::import_archive_ops::preservation_v2::tests::unavailable_original_reference_is_inert_and_requires_saved_and_native_absence \
     crdt_engine::import_archive_ops::preservation_v2::tests::unequal_derived_order_requires_actual_field_and_native_projection_not_equivalence \
     && cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
-    --lib document_legacy_history
+    -p garden-engine --lib document_legacy_history
 
 # Assemble an auditable runtime closure instead of carrying a general-purpose
 # distribution. Build against Bookworm's older glibc, then resolve the runtime

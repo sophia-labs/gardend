@@ -155,10 +155,7 @@ pub struct GraphRecord {
     pub content_revision: Option<String>,
 }
 
-pub fn read_graph_record(
-    app: &AppHandle,
-    graph_id: &str,
-) -> AppResult<(PathBuf, GraphRecord)> {
+pub fn read_graph_record(app: &AppHandle, graph_id: &str) -> AppResult<(PathBuf, GraphRecord)> {
     validate_local_id(graph_id, "graph_id").map_err(AppError::validation)?;
     let graph_dir = graphs_dir(app).map_err(AppError::storage)?.join(graph_id);
     let graph_path = graph_dir.join("graph.json");

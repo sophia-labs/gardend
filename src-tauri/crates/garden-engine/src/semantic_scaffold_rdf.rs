@@ -77,10 +77,7 @@ fn reconcile_semantic_desired_for_classes(
     reconcile_classes_validated(store, &scopes, Some(semantic_vocabulary()))
 }
 
-pub fn semantic_scaffold_desired(
-    graph_id: &str,
-    scaffold: &SemanticScaffoldFile,
-) -> Vec<Triple> {
+pub fn semantic_scaffold_desired(graph_id: &str, scaffold: &SemanticScaffoldFile) -> Vec<Triple> {
     let mut raw = Vec::new();
     for entity in &scaffold.entities {
         let subject = semantic_entity_subject(&entity.iri);
@@ -221,10 +218,7 @@ pub fn semantic_scaffold_desired(
     projectable_terms(&raw)
 }
 
-pub fn semantic_relation_desired(
-    graph_id: &str,
-    relations: &SemanticRelationFile,
-) -> Vec<Triple> {
+pub fn semantic_relation_desired(graph_id: &str, relations: &SemanticRelationFile) -> Vec<Triple> {
     let mut raw = Vec::new();
     let profile_subjects = relations
         .profiles

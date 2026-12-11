@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SemanticSearchInput {
+pub struct SemanticSearchInput {
     pub(super) graph_id: String,
     pub(super) query: String,
     pub(super) limit: Option<usize>,
@@ -18,7 +18,7 @@ pub(super) struct SemanticSearchInput {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SemanticSearchResult {
+pub struct SemanticSearchResult {
     pub(super) graph_id: String,
     pub(super) query: String,
     pub(super) provider_id: String,
@@ -41,7 +41,7 @@ pub(super) fn mcp_local_semantic_search(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub(super) fn semantic_search(
+pub fn semantic_search(
     app: AppHandle,
     input: SemanticSearchInput,
 ) -> Result<SemanticSearchResult, String> {
