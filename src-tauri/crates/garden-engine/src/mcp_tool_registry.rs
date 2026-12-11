@@ -803,4 +803,19 @@ mod tests {
             cached_tools_list_result(&second_boundary, CellRole::Owner, false, false, &scopes);
         assert!(!Arc::ptr_eq(&first, &theirs));
     }
+
+    /// `capture_event::ToolName` with this catalog (moved here from `capture_event`'s tests,
+    /// which are below the catalog).
+    #[cfg(feature = "headless")]
+    #[test]
+    fn tool_name_rejects_identifier_shaped_values_not_in_the_mcp_catalog() {
+        use crate::capture_event::ToolName;
+        // Shape-valid (matches the tool_name domain regex exactly) but not a
+        // registered tool: the closed-catalog check must still reject it.
+        // This is the concrete case the shape-only regex used to miss.
+        assert!(ToolName::new("MyPrivateDiagnosis", is_known_mcp_tool_name).is_err());
+        assert!(ToolName::new("sparql_query_but_not_real", is_known_mcp_tool_name).is_err());
+        // A registered tool remains accepted.
+        assert!(ToolName::new("write_document", is_known_mcp_tool_name).is_ok());
+    }
 }

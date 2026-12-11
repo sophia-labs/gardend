@@ -637,17 +637,23 @@ impl GraphInteractionKind {
 /// therefore requires BOTH the shape AND closed-catalog membership: a value
 /// that isn't a real, registered tool name is rejected outright, not merely
 /// discouraged.
+///
+/// The catalog is the engine's (`mcp_tool_registry::is_known_mcp_tool_name`,
+/// over the embedded `mcp_tool_catalog.json`), above this crate, so the caller
+/// passes its membership test as `registered`; there is no default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct ToolName(String);
 
 impl ToolName {
-    pub fn new(value: impl Into<String>) -> Result<Self, String> {
+    /// `registered` is the closed catalog's membership test: in the engine,
+    /// `mcp_tool_registry::is_known_mcp_tool_name`.
+    pub fn new(value: impl Into<String>, registered: fn(&str) -> bool) -> Result<Self, String> {
         let value = value.into();
         if !valid_tool_name(&value) {
             return Err("tool_name is not a valid opaque tool identifier".into());
         }
-        if !crate::mcp_tool_registry::is_known_mcp_tool_name(&value) {
+        if !registered(&value) {
             return Err(format!("tool_name is not a registered MCP tool: {value}"));
         }
         Ok(Self(value))
@@ -2534,7 +2540,7 @@ mod tests {
             Some(42),
             GraphInteractionPayload::Write(GraphWritePayload {
                 op: GraphWriteOp::SparqlUpdate,
-                tool_name: Some(ToolName::new("sparql_query").unwrap()),
+                tool_name: Some(ToolName::new("sparql_query", |name| name == "sparql_query").unwrap()),
                 triples_added: Some(3),
                 triples_removed: Some(1),
                 bytes: Some(256),
@@ -2621,22 +2627,15 @@ mod tests {
 
     #[test]
     fn tool_name_rejects_content_shaped_values() {
+        // The shape check alone: refused even where every name counts as registered.
         const CONTENT_SENTINEL: &str = "private document text must never enter testimony";
-        assert!(ToolName::new(CONTENT_SENTINEL).is_err());
-        assert!(ToolName::new("sparql_query").is_ok());
-        assert!(ToolName::new("read_document").is_ok());
+        assert!(ToolName::new(CONTENT_SENTINEL, |_| true).is_err());
+        assert!(ToolName::new("sparql_query", |_| true).is_ok());
+        assert!(ToolName::new("read_document", |_| true).is_ok());
     }
 
-    #[test]
-    fn tool_name_rejects_identifier_shaped_values_not_in_the_mcp_catalog() {
-        // Shape-valid (matches the tool_name domain regex exactly) but not a
-        // registered tool: the closed-catalog check must still reject it.
-        // This is the concrete case the shape-only regex used to miss.
-        assert!(ToolName::new("MyPrivateDiagnosis").is_err());
-        assert!(ToolName::new("sparql_query_but_not_real").is_err());
-        // A registered tool remains accepted.
-        assert!(ToolName::new("write_document").is_ok());
-    }
+    // `tool_name_rejects_identifier_shaped_values_not_in_the_mcp_catalog`, which needs the real
+    // catalog, is in the engine: `mcp_tool_registry::tests`.
 
     #[test]
     fn emit_interaction_drops_on_kind_payload_mismatch() {
