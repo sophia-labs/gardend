@@ -9,7 +9,7 @@ use crate::{
     rdf_authority::document_projection_graph_iri,
     rdf_service::{open_graph_store, MutationResult},
     runtime_config::MNEMO_NS,
-    semantic_service::remove_document_from_semantic_index,
+    semantic_index_status::remove_document_from_semantic_index,
     storage::remove_dir_all,
 };
 use oxigraph::sparql::SparqlEvaluator;

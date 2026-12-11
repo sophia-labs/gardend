@@ -1,7 +1,7 @@
 use crate::app_runtime::AppHandle;
 use crate::{
     clock::epoch_millis,
-    document_projection_service::document_blocks_for_read,
+    document_block_rendering::document_blocks_for_read,
     document_service::{
         read_graph_documents_cold, read_workspace_record, BlockSnapshot, DocumentRecord,
     },
@@ -15,7 +15,7 @@ use crate::{
         document_created_age_days, newer_value_timestamp, value_timestamp_age_days,
         value_wire_timestamp,
     },
-    wire_projection_service::wire_is_active,
+    wire_state::wire_is_active,
     workspace_entity_projection::workspace_wires,
 };
 use std::collections::{BTreeMap, BTreeSet};

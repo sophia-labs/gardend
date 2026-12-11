@@ -3,7 +3,7 @@ use crate::{
         PdfEngineRuntimeKind, PdfEngineSpec, PDF_DOCLING_ENGINE_ID, PDF_FAST_TEXT_ENGINE_ID,
         PDF_GROBID_ENGINE_ID, PDF_OCRMYPDF_ENGINE_ID, PDF_PYMUPDF_ENGINE_ID,
     },
-    pdf_runtimes::{PYMUPDF4LLM_PACKAGE_REQUIREMENT, PYMUPDF_PACKAGE_REQUIREMENT},
+    pdf_runtime_processes::{PYMUPDF4LLM_PACKAGE_REQUIREMENT, PYMUPDF_PACKAGE_REQUIREMENT},
 };
 
 pub fn pdf_pipeline_engine_specs() -> Vec<PdfEngineSpec> {

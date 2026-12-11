@@ -1,6 +1,7 @@
 use crate::{
     json_utils::json_string,
-    wire_projection_service::{predicate_short_name, wire_is_active, wire_matches_document},
+    wire_predicates::predicate_short_name,
+    wire_state::{wire_is_active, wire_matches_document},
     workspace_entity_projection::workspace_document_title,
 };
 use std::collections::BTreeMap;

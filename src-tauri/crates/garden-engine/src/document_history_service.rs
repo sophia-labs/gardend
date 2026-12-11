@@ -6,6 +6,8 @@ pub(super) use crate::document_history_hosted::{
 };
 use crate::{
     clock::timestamp,
+    document_block_rendering::document_blocks_for_read,
+    document_export_rendering::document_xml,
     document_history_persistence::{
         collapse_document_history, newest_snapshot_payload, read_document_history_store,
         read_document_snapshot_payload, remove_snapshot_payload, write_document_history_store,
@@ -16,7 +18,6 @@ use crate::{
         document_snapshot_payload_path, LocalDocumentHistoryStore, LocalDocumentSnapshotMeta,
         LocalDocumentSnapshotPayload, HISTORY_STORE_SCHEMA_VERSION,
     },
-    document_projection_service::{document_blocks_for_read, document_xml},
     document_service::DocumentRecord,
     ids::validate_local_id,
     paths::{existing_document_dir, existing_graph_dir},

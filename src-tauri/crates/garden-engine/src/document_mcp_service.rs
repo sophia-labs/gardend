@@ -1,8 +1,9 @@
 use crate::app_runtime::AppHandle;
 use crate::app_runtime::Manager;
 use crate::{
+    document_block_rendering::document_blocks_for_read,
+    document_export_rendering::document_markdown,
     document_record_store::DocumentSummary,
-    document_rendering::{document_blocks_for_read, document_markdown},
     document_service::{read_document, read_document_cold, read_graph_document_summaries},
     mcp_utils::{mcp_arg_string, mcp_arg_usize, mcp_required_document_id, mcp_required_graph_id},
     paths::existing_graph_dir,

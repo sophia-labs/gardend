@@ -3,7 +3,7 @@ use crate::{
     crdt_projection_flush::flush_graph_projection,
     crdt_queue::{enqueue_crdt_operation, EnqueueCrdtOperationInput},
     mcp_utils::{mcp_arg_string, mcp_graph_id_or_default, mcp_required_graph_id},
-    mcp_workspace_payloads::{
+    mcp_workspace_raw_payloads::{
         create_document_payload, create_folder_payload, mcp_raw_graph_id_argument,
         move_documents_payload, move_folder_payload,
     },

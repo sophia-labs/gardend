@@ -19,9 +19,7 @@
 
 use std::collections::HashMap;
 
-use crate::{
-    document_projection_service::document_blocks_for_read, document_service::DocumentRecord,
-};
+use crate::{document_block_rendering::document_blocks_for_read, document_service::DocumentRecord};
 
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;

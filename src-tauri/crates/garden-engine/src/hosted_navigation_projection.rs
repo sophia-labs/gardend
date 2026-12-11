@@ -1,6 +1,6 @@
 use crate::app_runtime::AppHandle;
 use crate::{
-    document_projection_service::hosted_document_summaries,
+    document_hosted_projection::hosted_document_summaries,
     document_service::read_workspace_record,
     json_utils::{json_number, json_string},
     paths::existing_graph_dir,

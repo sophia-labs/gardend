@@ -199,6 +199,8 @@ pub use garden_engine::local_job_transitions;
 #[doc(hidden)]
 pub use garden_engine::local_job_types;
 #[doc(hidden)]
+pub use garden_engine::local_jobs;
+#[doc(hidden)]
 pub use garden_engine::local_service_host;
 #[doc(hidden)]
 pub use garden_engine::loopback_agent_memory;
@@ -294,6 +296,8 @@ pub use garden_engine::original_file_storage;
 pub use garden_engine::original_file_types;
 #[doc(hidden)]
 pub use garden_engine::page_fit;
+#[doc(hidden)]
+pub use garden_engine::paths;
 #[doc(hidden)]
 pub use garden_engine::pdf_ocr_text_layer;
 #[doc(hidden)]
@@ -554,7 +558,6 @@ pub mod lme_recall_benchmark;
 pub mod local_crdt_jobs;
 #[cfg(test)]
 mod local_job_registry_tests;
-pub mod local_jobs;
 pub mod local_provider_keys;
 pub mod loopback_ai_routes;
 pub mod loopback_artifact_ingest_routes;
@@ -628,7 +631,6 @@ pub mod observatory;
 #[cfg(feature = "desktop")]
 pub mod onboarding_service;
 pub mod orientation_service;
-pub mod paths;
 pub mod pdf_docling_job;
 pub mod pdf_docling_runtime_manifest;
 pub mod pdf_ingest_job_types;

@@ -1,5 +1,6 @@
 use crate::{
-    ingestion_approach_types::IngestionApproachDescriptor, pdf_pipeline::PDF_FAST_TEXT_ENGINE_ID,
+    ingestion_approach_types::IngestionApproachDescriptor,
+    pdf_pipeline_catalog::PDF_FAST_TEXT_ENGINE_ID,
 };
 
 pub fn static_ingestion_approaches_before_pdf_runtime() -> Vec<IngestionApproachDescriptor> {

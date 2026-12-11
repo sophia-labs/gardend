@@ -1,6 +1,6 @@
 use crate::{
     clock::parse_timestamp, document_service::DocumentRecord, json_utils::json_string,
-    salience_value_store::VALUE_UNKNOWN_AGE_DAYS, wire_projection_service::wire_is_active,
+    salience_value_store::VALUE_UNKNOWN_AGE_DAYS, wire_state::wire_is_active,
 };
 use std::collections::BTreeMap;
 

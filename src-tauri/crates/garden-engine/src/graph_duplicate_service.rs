@@ -4,11 +4,11 @@ use crate::{
     clock::timestamp,
     crdt_queue::CrdtOperation,
     document_service::{read_graph_documents_cold, read_workspace_record},
+    graph_catalog_projection::hosted_graph_entry_from_record,
     graph_catalog_store::delete_cached_profile_graph_record,
     graph_duplicate_storage::{
         copy_duplicate_graph_files, ExistingTargetPolicy, GraphPublicationReservation,
     },
-    graph_projection_service::hosted_graph_entry_from_record,
     graph_service::{
         read_graph_record, repair_published_graph_projections_best_effort,
         write_graph_record_canonical, GraphRecord,

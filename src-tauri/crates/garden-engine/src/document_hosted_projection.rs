@@ -3,7 +3,8 @@ use crate::{
     document_block_projection::{
         hosted_block_context_item, hosted_block_summary_value, hosted_block_value,
     },
-    document_rendering::{document_blocks_for_read, document_export_response},
+    document_block_rendering::document_blocks_for_read,
+    document_export_http::document_export_response,
     document_service::{
         read_document, read_graph_documents_cold, read_workspace_record, DocumentRecord,
     },

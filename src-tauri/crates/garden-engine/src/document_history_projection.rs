@@ -1,4 +1,4 @@
-use crate::{document_projection_service::html_escape, document_service::BlockSnapshot};
+use crate::{document_block_rendering::html_escape, document_service::BlockSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn snapshot_block_text_map(blocks: &[BlockSnapshot]) -> BTreeMap<String, String> {
