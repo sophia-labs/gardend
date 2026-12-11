@@ -64,7 +64,9 @@ RUN rm -f target/release/examples/gardend \
 # Self-contained regression suite. Private captured-population fixtures run in the
 # separate exact-image import/read/reopen qualification, not in the public image context.
 # The tests live in garden-engine and garden-app; without `-p`, cargo would test the root shell's (empty) lib and pass with zero tests.
-RUN cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
+# GARDEN_RELEASE_TESTS=1 lets garden-base accept test-support in these two release test steps (Tripwire 1
+# refuses it otherwise); it is set on the command, not as ENV, so no later step or the image sees it.
+RUN GARDEN_RELEASE_TESTS=1 cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
     -p garden-engine --lib -- \
     crdt_engine::import_archive_ops::preservation_v2::tests::historical_identifier_mapping_keeps_raw_metadata_and_rejects_unrelated_drift \
     crdt_engine::import_archive_ops::preservation_v2::tests::original_rdf_index_preserves_scope_multiplicity_and_rejects_malformed_tail \
@@ -112,7 +114,7 @@ RUN cargo test --release -j "$CARGO_JOBS" --no-default-features --features headl
     crdt_engine::import_archive_ops::preservation_v2::tests::source_timestamp_adapter_preserves_native_milliseconds \
     crdt_engine::import_archive_ops::preservation_v2::tests::unavailable_original_reference_is_inert_and_requires_saved_and_native_absence \
     crdt_engine::import_archive_ops::preservation_v2::tests::unequal_derived_order_requires_actual_field_and_native_projection_not_equivalence \
-    && cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
+    && GARDEN_RELEASE_TESTS=1 cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
     -p garden-app --lib document_legacy_history
 
 # Assemble an auditable runtime closure instead of carrying a general-purpose

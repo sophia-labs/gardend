@@ -74,8 +74,9 @@ known, separate item.)
 
 ### Tripwires
 
-1. The lowest crate that declares `test-support` (`garden-engine` today, `garden-base` once it exists) carries `#[cfg(all(feature = "test-support", not(debug_assertions)))]
-   compile_error!("test-support in a release build");`.
+1. The lowest crate that declares `test-support` (`garden-base`) carries `#[cfg(all(feature = "test-support", not(debug_assertions)))]`
+   over a `const _: () = assert!(option_env!("GARDEN_RELEASE_TESTS").is_some(), ...)`: a release build with `test-support` does not
+   compile, unless the build variable `GARDEN_RELEASE_TESTS` is set. Only the two `cargo test --release` steps of `Dockerfile.gardend` set it.
 2. The root's resolved feature graph, dev edges included, never contains `test-support`:
    `cargo tree -p garden --no-default-features --features headless -e features,normal,dev | grep -F '"test-support"'` prints
    nothing (and the same for `--features desktop`).

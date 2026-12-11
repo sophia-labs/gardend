@@ -971,7 +971,7 @@ fn cold_seam_census_every_source_naming_a_cold_location_was_reviewed() {
     .collect();
     let mut found: BTreeSet<String> = BTreeSet::new();
     // Every crate's source: the engine's and the app's.
-    for crate_dir in ["", "../garden-engine"] {
+    for crate_dir in ["", "../garden-engine", "../garden-store", "../garden-base"] {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(crate_dir)
             .join("src");

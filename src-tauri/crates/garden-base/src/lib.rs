@@ -7,9 +7,13 @@
 #![recursion_limit = "512"]
 
 // Tripwire 1 (docs/workspace-crates.md, scripts/check-test-support.sh): the lowest crate that declares `test-support`
-// refuses to build it in a release build.
+// refuses to build it in a release build, unless the build says it means to: Dockerfile.gardend runs the preservation
+// tests with `cargo test --release`, and sets GARDEN_RELEASE_TESTS=1 in those two RUN steps only.
 #[cfg(all(feature = "test-support", not(debug_assertions)))]
-compile_error!("test-support in a release build");
+const _: () = assert!(
+    option_env!("GARDEN_RELEASE_TESTS").is_some(),
+    "test-support in a release build (only Dockerfile.gardend's release test steps set GARDEN_RELEASE_TESTS=1)"
+);
 
 pub mod app_error;
 pub mod app_error_codes;
