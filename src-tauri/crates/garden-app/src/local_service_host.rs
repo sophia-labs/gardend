@@ -3,11 +3,11 @@
 
 pub use garden_engine::local_service_host::*;
 
+#[cfg(all(test, feature = "headless"))]
 pub mod child {
     pub use garden_engine::local_service_host::child::*;
 
     /// The entry point of the re-run test binary (the engine's runs in the engine's binary; this one in the app's).
-    #[cfg(test)]
     #[test]
     #[ignore = "a child process of the supervision tests, not a test of its own"]
     fn child_main() {
