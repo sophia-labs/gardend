@@ -18,8 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::prelude::*;
 
-/// Own until shutdown so the final partial batch is flushed as well.
-pub struct TelemetryGuard(Option<SdkTracerProvider>);
+/// Own until shutdown so the final partial batch is flushed as well. The provider is `None` when
+/// the pipeline is off (a test above this crate asks).
+pub struct TelemetryGuard(pub Option<SdkTracerProvider>);
 
 impl Drop for TelemetryGuard {
     fn drop(&mut self) {
@@ -45,7 +46,9 @@ pub fn init() -> Result<TelemetryGuard, String> {
     init_options(otlp, file)
 }
 
-fn init_options(otlp: bool, file: Option<std::ffi::OsString>) -> Result<TelemetryGuard, String> {
+/// [`init`] with its two switches given rather than read (the process-wide subscriber is not
+/// touched here, so a test may call it).
+pub fn init_options(otlp: bool, file: Option<std::ffi::OsString>) -> Result<TelemetryGuard, String> {
     if !otlp && file.is_none() {
         return Ok(TelemetryGuard(None));
     }
@@ -448,24 +451,8 @@ mod tests {
     use super::*;
     use opentelemetry_sdk::trace::InMemorySpanExporter;
 
-    #[test]
-    fn disabled_pipeline_has_no_provider_or_recorded_spans() {
-        assert!(init_options(false, None).unwrap().0.is_none());
-        let (provider, exporter, dispatch) = test_support::capture(false);
-        tracing::dispatcher::with_default(&dispatch, || {
-            // What matters is that nothing is recorded (asserted below). `is_disabled()` reads tracing's process-wide
-            // callsite interest, which another test's enabled dispatcher running beside this one can flip.
-            let _span = tracing::info_span!(target: "gardend_otel", "disabled");
-            assert!(TraceContext::capture().span_context().is_none());
-            let lease =
-                crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator::default()
-                    .acquire_hot_write_blocking("disabled")
-                    .unwrap();
-            lease.declare_rdf_read_only();
-        });
-        provider.force_flush().unwrap();
-        assert!(exporter.get_finished_spans().unwrap().is_empty());
-    }
+    // `disabled_pipeline_has_no_provider_or_recorded_spans` takes a graph lease (an engine span
+    // source), so it is in the engine: `crdt_engine::persistence_coordinator::tests`.
 
     #[test]
     fn http_extracts_w3c_context_and_records_only_route_templates() {

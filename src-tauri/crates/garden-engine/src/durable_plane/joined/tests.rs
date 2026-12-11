@@ -41,20 +41,30 @@ use yrs::{
     XmlTextPrelim,
 };
 
+// `use super::*` gives the joined plane's `pub` items. What these tests named through the
+// parent's own imports is imported here: from another crate (the engine declares this module,
+// S4) a glob of the parent brings only its `pub` items, and `DurablePlane` must be in scope for
+// its methods.
 use super::*;
-use crate::cell_durability::{FlushAttemptOutcome, FlushOutcome, HydrateMode};
+use crate::cell_durability::{FlushAttemptOutcome, FlushOutcome, HydrateMode, HydrateOutcome};
 use crate::cell_durability_trace::FlushTrigger;
 use crate::durable_plane::object::layout::Layout;
 use crate::durable_plane::object::manifest::GraphBinding;
-use crate::durable_plane::object::pointer::{CheckpointPointer, PointerRecord};
+use crate::durable_plane::object::pointer::{CheckpointPointer, FilePointer, PointerRecord};
 use crate::durable_plane::object::{
-    kill_at, KillPoint, EPOCH_ENV, HOLDER_ENV, OBJECT_STORE_ENV, OBJECT_TOKEN_ENV,
+    kill_at, Endpoint, KillPoint, ObjectPlane, ObjectPlaneConfig, EPOCH_ENV, HOLDER_ENV,
+    OBJECT_STORE_ENV, OBJECT_TOKEN_ENV, POINTER_ENV,
 };
-use crate::durable_plane::{select_plane_with, DurableAck, NoRooms, PlaneSelection};
+use crate::durable_plane::{
+    select_plane_with, DurableAck, DurablePlane, JournalRecord, JournalSeq, NoRooms, PlaneKind,
+    PlaneSelection,
+};
+use crate::journal::file_sink::FileSink;
 use crate::journal::record::Record;
 use crate::journal::replay::{replay, Appliers};
+use crate::journal::sink::{Fence, JournalSink};
 use crate::journal::tests::FaultySink;
-use crate::journal::Admission;
+use crate::journal::{Admission, JournalConfig};
 
 const ROOM: &str = "graphs/g1/ydocs/documents/d1/update-v1.bin";
 const PAGE: usize = 8 * 1024 * 1024;

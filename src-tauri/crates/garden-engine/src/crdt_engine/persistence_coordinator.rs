@@ -1381,4 +1381,25 @@ mod tests {
                 .expect("frame lease");
         });
     }
+
+    /// Moved here from `telemetry`'s tests (below the engine): with the pipeline off there is no
+    /// provider, and nothing is recorded, a graph lease's spans included.
+    #[test]
+    fn disabled_pipeline_has_no_provider_or_recorded_spans() {
+        use crate::telemetry::{init_options, test_support, TraceContext};
+        assert!(init_options(false, None).unwrap().0.is_none());
+        let (provider, exporter, dispatch) = test_support::capture(false);
+        tracing::dispatcher::with_default(&dispatch, || {
+            // What matters is that nothing is recorded (asserted below). `is_disabled()` reads tracing's process-wide
+            // callsite interest, which another test's enabled dispatcher running beside this one can flip.
+            let _span = tracing::info_span!(target: "gardend_otel", "disabled");
+            assert!(TraceContext::capture().span_context().is_none());
+            let lease = GraphPersistenceCoordinator::default()
+                .acquire_hot_write_blocking("disabled")
+                .unwrap();
+            lease.declare_rdf_read_only();
+        });
+        provider.force_flush().unwrap();
+        assert!(exporter.get_finished_spans().unwrap().is_empty());
+    }
 }

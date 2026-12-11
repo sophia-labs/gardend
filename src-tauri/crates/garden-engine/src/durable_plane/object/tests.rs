@@ -821,7 +821,7 @@ fn capture_then_hydrate_reproduces_the_profile_byte_for_byte() {
     seed_profile(&profile);
     let graph_dir = profile.join("graphs/g1");
     let store = crate::rdf_store_service::open_graph_store(&graph_dir).expect("open a real store");
-    crate::rdf_query_service::execute_sparql_update(&store, INSERT_ONE_QUAD).expect("a real quad");
+    crate::cell_durability::sparql_update_for_test(&store, INSERT_ONE_QUAD).expect("a real quad");
 
     let writer = plane(&root, 7);
     let booted = writer.hydrate(&profile).expect("first boot");
@@ -1061,7 +1061,7 @@ fn capture_a_hydrated_store_is_clean_on_the_first_checkpoint() {
         let graph_dir = profile.join("graphs/g1");
         fs::create_dir_all(&graph_dir).unwrap();
         let store = crate::rdf_store_service::open_graph_store(&graph_dir).expect("open a store");
-        crate::rdf_query_service::execute_sparql_update(&store, INSERT_ONE_QUAD).expect("a quad");
+        crate::cell_durability::sparql_update_for_test(&store, INSERT_ONE_QUAD).expect("a quad");
         checkpoint(&plane(&root, 1), &profile).expect("baseline");
         crate::rdf_store_service::evict_graph_store(&graph_dir).expect("evict");
         drop(store);
@@ -2025,7 +2025,7 @@ fn trait_a_full_cycle_through_the_durable_plane_trait_object() {
     seed_profile(&profile);
     let graph_dir = profile.join("graphs/g1");
     let store = crate::rdf_store_service::open_graph_store(&graph_dir).expect("open a store");
-    crate::rdf_query_service::execute_sparql_update(&store, INSERT_ONE_QUAD).expect("a quad");
+    crate::cell_durability::sparql_update_for_test(&store, INSERT_ONE_QUAD).expect("a quad");
 
     let selection = PlaneSelection::ObjectCheckpointOnly(plane(&root, 1));
     assert_eq!(selection.kind(), PlaneKind::Object);
