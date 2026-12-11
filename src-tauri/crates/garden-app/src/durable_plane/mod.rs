@@ -20,6 +20,8 @@ use std::pin::Pin;
 use std::time::Instant;
 
 #[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
 mod tests;

@@ -28,9 +28,11 @@ headless = [
 # Test helpers (the mock app handle, the process-wide profile mutex, and the `cfg(test)` switches that tests of the crates above
 # depend on: plain fsync instead of F_FULLFSYNC, fixtures). `garden-app`'s dev-dependency turns it on; no shipped build does
 # (scripts/check-test-support.sh).
-test-support = []
+test-support = ["dep:rsa"]
 
 [dependencies]
+# Only for the test-support helper loopback_self_host::test_support (a real RSA key pair); never in a release build.
+rsa = { workspace = true, optional = true }
 # The pure document model (minimal edits, block contract, markdown and HTML), a leaf crate.
 garden-docmodel = { path = "../garden-docmodel" }
 garden-ledger = { path = "../garden-ledger" }

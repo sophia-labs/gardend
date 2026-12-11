@@ -30,7 +30,7 @@ fn default_document_history_store(graph_id: &str, document_id: &str) -> LocalDoc
 static FAIL_NEXT_HISTORY_STORE_WRITE: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn fail_next_history_store_write(path: std::path::PathBuf) {
+pub fn fail_next_history_store_write(path: std::path::PathBuf) {
     *FAIL_NEXT_HISTORY_STORE_WRITE
         .get_or_init(|| Mutex::new(None))
         .lock()

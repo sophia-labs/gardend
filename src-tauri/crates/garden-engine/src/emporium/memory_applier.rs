@@ -49,7 +49,7 @@ use crate::runtime_config::ValidationPolicy;
 /// Open the per-graph oxigraph Store for `graph_id` (resolving the graph dir
 /// first — `open_graph_store` takes a `&Path`, not a graph_id). The store is the
 /// process-cached handle shared with every other reader/writer of this graph.
-pub(super) fn open_memory_store(app: &AppHandle, graph_id: &str) -> Result<Arc<Store>, String> {
+pub fn open_memory_store(app: &AppHandle, graph_id: &str) -> Result<Arc<Store>, String> {
     let graph_dir =
         existing_graph_dir(app, graph_id).map_err(|e| format!("resolve graph dir: {e}"))?;
     open_graph_store(&graph_dir)

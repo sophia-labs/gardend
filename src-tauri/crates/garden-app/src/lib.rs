@@ -86,8 +86,6 @@ pub use garden_engine::document_history_persistence;
 #[doc(hidden)]
 pub use garden_engine::document_history_projection;
 #[doc(hidden)]
-pub use garden_engine::document_history_service;
-#[doc(hidden)]
 pub use garden_engine::document_history_store;
 #[doc(hidden)]
 pub use garden_engine::document_hosted_projection;
@@ -138,8 +136,6 @@ pub use garden_engine::flow_board_reconcile;
 pub use garden_engine::geist_memory_archive;
 #[doc(hidden)]
 pub use garden_engine::geist_memory_rdf;
-#[doc(hidden)]
-pub use garden_engine::geist_memory_service;
 #[doc(hidden)]
 pub use garden_engine::geist_memory_store;
 #[doc(hidden)]
@@ -203,8 +199,6 @@ pub use garden_engine::local_jobs;
 #[doc(hidden)]
 pub use garden_engine::local_service_host;
 #[doc(hidden)]
-pub use garden_engine::loopback_agent_memory;
-#[doc(hidden)]
 pub use garden_engine::loopback_audit_log;
 #[doc(hidden)]
 pub use garden_engine::loopback_client_token_audit;
@@ -239,9 +233,7 @@ pub use garden_engine::loopback_scope_types;
 #[doc(hidden)]
 pub use garden_engine::loopback_scopes;
 #[doc(hidden)]
-pub use garden_engine::loopback_self_host_routes;
-#[doc(hidden)]
-pub use garden_engine::loopback_service_routes;
+pub use garden_engine::loopback_self_host;
 #[doc(hidden)]
 #[cfg(not(feature = "desktop"))]
 pub use garden_engine::loopback_service_settings;
@@ -510,6 +502,7 @@ pub mod datasheet_import;
 pub mod document_create_once_mcp;
 pub mod document_digest_service;
 pub mod document_history_mcp;
+pub mod document_history_service;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod document_kind_store_tests;
 pub mod document_legacy_history;
@@ -530,6 +523,7 @@ pub mod flow_board_mcp;
 mod forward_restore_store_tests;
 pub mod geist_memory_backfill;
 pub mod geist_memory_recall_service;
+pub mod geist_memory_service;
 pub mod geist_projection_document;
 pub mod geist_service;
 pub mod geist_song_blocks;
@@ -560,6 +554,7 @@ pub mod local_crdt_jobs;
 #[cfg(test)]
 mod local_job_registry_tests;
 pub mod local_provider_keys;
+pub mod loopback_agent_memory;
 pub mod loopback_ai_routes;
 pub mod loopback_artifact_ingest_routes;
 pub mod loopback_artifact_routes;
@@ -602,9 +597,10 @@ pub mod loopback_rdf_routes;
 pub mod loopback_restore_routes;
 pub mod loopback_router;
 pub mod loopback_salience_routes;
-pub mod loopback_self_host;
+pub mod loopback_self_host_routes;
 pub mod loopback_semantic_routes;
 pub mod loopback_server;
+pub mod loopback_service_routes;
 pub mod loopback_time_travel_routes;
 pub mod loopback_web_import_routes;
 pub mod loopback_wire_routes;

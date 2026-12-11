@@ -133,7 +133,7 @@ fn evict_history_snapshot_upward(
     deleted
 }
 
-pub(super) fn collapse_document_history(store: &mut LocalDocumentHistoryStore) -> Vec<String> {
+pub fn collapse_document_history(store: &mut LocalDocumentHistoryStore) -> Vec<String> {
     let mut obsolete_payloads = Vec::new();
     for tier_idx in 0..HISTORY_TIERS.len().saturating_sub(1) {
         let tier = HISTORY_TIERS[tier_idx];

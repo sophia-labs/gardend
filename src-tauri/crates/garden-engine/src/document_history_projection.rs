@@ -8,7 +8,7 @@ fn snapshot_block_text_map(blocks: &[BlockSnapshot]) -> BTreeMap<String, String>
         .collect()
 }
 
-pub(super) fn snapshot_diff_counts(
+pub fn snapshot_diff_counts(
     old_blocks: &[BlockSnapshot],
     new_blocks: &[BlockSnapshot],
 ) -> (i64, i64, i64, i64, i64) {

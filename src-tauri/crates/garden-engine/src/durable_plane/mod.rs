@@ -115,8 +115,6 @@
 pub mod cell;
 pub mod classes;
 pub mod cold;
-#[cfg(test)]
-mod cold_tests;
 pub mod hooks;
 pub mod joined;
 pub mod object;
