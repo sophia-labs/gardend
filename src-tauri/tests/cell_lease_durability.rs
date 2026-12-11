@@ -1483,13 +1483,16 @@ async fn terminal_during_bound_but_not_ready_window_refuses_every_api_request() 
     process::prime_graph(&profile, graph);
     let mut env = lease_env(&authority, graph, holder, &claim, "enforce", Some(0));
     env.insert("GARDEN_LEASE_RENEW_MS".into(), "50".into());
+    // The window this test works inside: the cell holds between loopback bind
+    // and readiness until `release` exists, while the test reads the manifest,
+    // retires the lease, sees `lease_terminal` on /health and tries a write.
+    // A fixed window (1500 ms, then 8000 ms) lost that race on a loaded host:
+    // the /health call met a closed port. (`child` makes a directory, so the
+    // release file goes inside one.)
+    let release = root.child("hold").join("release");
     env.insert(
-        // The window this test works inside: it must see the log line, read
-        // the manifest, retire the lease, see `lease_terminal` on /health and
-        // try a write before the window closes and the cell exits. 1500 ms
-        // was too short on a loaded host (the /health call met a closed port).
-        "GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_DELAY_MS".into(),
-        "8000".into(),
+        "GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_HOLD_UNTIL".into(),
+        release.display().to_string(),
     );
     env.insert("SOPHIA_OBSERVATORY_CAPTURE_ENABLED".into(), "true".into());
     env.insert(
@@ -1527,6 +1530,11 @@ async fn terminal_during_bound_but_not_ready_window_refuses_every_api_request() 
     assert_eq!(put_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(put_body["error"], "lease_terminal");
 
+    assert!(
+        child.child.try_wait().expect("poll the cell").is_none(),
+        "the cell left the bound-not-ready window before the test released it"
+    );
+    std::fs::write(&release, b"").expect("release the readiness hold");
     let status = process::wait_with_timeout(&mut child.child, Duration::from_secs(60))
         .expect("post-readiness lease guard should terminate the cell");
     assert_eq!(status.code(), Some(4));

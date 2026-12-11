@@ -220,7 +220,7 @@ fn gardend_command(binary: &Path) -> Command {
         "GARDEN_LEASE_TEST_BYPASS_GATE_A",
         "GARDEN_LEASE_TEST_POST_HYDRATE_DELAY_MS",
         "GARDEN_LEASE_TEST_PRE_LOOPBACK_DELAY_MS",
-        "GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_DELAY_MS",
+        "GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_HOLD_UNTIL",
         "GARDEN_LOOPBACK_TOKEN",
     ] {
         command.env_remove(name);

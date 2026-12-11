@@ -270,16 +270,21 @@ async fn drain_recovered_then_start_cell_services(app_handle: AppHandle) -> Resu
     #[cfg(not(feature = "desktop"))]
     crate::cell_boot::stop_boot_server().await;
     start_local_loopback(app_handle.clone())?;
+    // TEST ONLY: hold the cell between loopback bind and readiness until the test creates the named file, so a test
+    // can act inside that window for as long as it needs. A fixed delay (8 s) lost the race at a load average of 119
+    // (2026-12-10). Bounded so a test that dies without releasing cannot hold a cell forever.
     #[cfg(not(feature = "desktop"))]
-    if let Some(delay_ms) = std::env::var("GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_DELAY_MS")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
+    if let Some(release) = std::env::var_os("GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_HOLD_UNTIL")
     {
+        let release = std::path::PathBuf::from(release);
         log::warn!(
-            "TEST ONLY: delaying {delay_ms}ms after loopback bind before readiness completion"
+            "TEST ONLY: holding after loopback bind before readiness completion until {} exists",
+            release.display()
         );
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        while !release.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     start_interval_scheduler(app_handle);
     Ok(())
