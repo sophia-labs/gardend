@@ -144,7 +144,7 @@ fn record_reseed(store_path: &Path) {
 
 /// Read how many re-materialization passes have run for `store_path`.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn reseed_count(store_path: &Path) -> u64 {
+pub fn reseed_count(store_path: &Path) -> u64 {
     SEED_RESEED_COUNTS
         .get()
         .and_then(|counts| {
@@ -311,7 +311,7 @@ pub fn touch_graph_content_revision_keeping_seed(
 /// (and the store itself) survive. Lets a test prove the hydrated-restore
 /// fast path without constructing a second process.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn forget_process_seed_marker_for_test(store_path: &Path) {
+pub fn forget_process_seed_marker_for_test(store_path: &Path) {
     if let Some(markers) = GRAPH_STORE_SEEDED_AT.get() {
         if let Ok(mut markers) = markers.lock() {
             markers.remove(store_path);

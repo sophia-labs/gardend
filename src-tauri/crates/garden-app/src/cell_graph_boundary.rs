@@ -3,6 +3,35 @@
 
 pub use garden_engine::cell_graph_boundary::*;
 
+// The module's own imports, which its tests reach through `use super::*`.
+#[allow(unused_imports)]
+use crate::{
+    local_job_types::local_job_graph_id,
+    loopback_http::{
+        bearer_token, loopback_error, loopback_master_token_presented, origin_allowed,
+        require_loopback_scopes,
+    },
+    loopback_scopes::crdt_operation_scopes,
+    loopback_state::LoopbackState,
+};
+#[allow(unused_imports)]
+use axum::{
+    extract::{FromRef, FromRequest, MatchedPath, Request, State},
+    http::{Method, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Json,
+};
+#[allow(unused_imports)]
+use serde::de::DeserializeOwned;
+#[allow(unused_imports)]
+use sha2::{Digest, Sha256};
+#[allow(unused_imports)]
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
 #[cfg(all(test, feature = "headless"))]
 #[path = "commit_routes_cell_tests.rs"]
 mod commit_routes_cell_tests;

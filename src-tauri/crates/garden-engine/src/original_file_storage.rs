@@ -32,7 +32,7 @@ pub(super) fn save_original_file_to_dir(
     Ok((manifest, bytes))
 }
 
-pub(super) fn save_original_bytes_to_dir(
+pub fn save_original_bytes_to_dir(
     original_dir: &Path,
     filename: &str,
     mime_type: &str,
@@ -65,7 +65,7 @@ pub(super) fn save_original_file_from_path_to_dir(
     write_original_manifest(original_dir, &file_path, filename, mime_type, size_bytes)
 }
 
-pub(super) fn read_original_file_from_dir(
+pub fn read_original_file_from_dir(
     original_dir: &Path,
 ) -> Result<(OriginalFileManifest, Vec<u8>), String> {
     let manifest = read_original_manifest(original_dir)?;

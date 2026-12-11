@@ -115,7 +115,7 @@ pub mod record;
 pub mod replay;
 pub mod shipper;
 pub mod sink;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
 use std::fmt;

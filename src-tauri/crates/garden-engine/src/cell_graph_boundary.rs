@@ -281,7 +281,7 @@ impl CellGraphBoundary {
         )
     }
 
-    fn new_with_binding(
+    pub fn new_with_binding(
         owner_graph_id: Option<String>,
         owner_principal: Option<String>,
         graph_generation: Option<u64>,
@@ -1774,7 +1774,7 @@ fn minimum_role_for_effect(effect: &EffectEntry) -> Option<CellRole> {
     Some(minimum)
 }
 
-fn bound_cell_id(owner: &str, graph_id: &str, generation: u64) -> String {
+pub fn bound_cell_id(owner: &str, graph_id: &str, generation: u64) -> String {
     let digest = Sha256::digest(format!("{owner}\0{graph_id}\0{generation}").as_bytes());
     let mut hex = String::with_capacity(40);
     for byte in digest.iter().take(20) {

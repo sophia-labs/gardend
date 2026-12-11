@@ -24,12 +24,12 @@ thread_local! {
 
 /// Test-only: how many cold and hydrating record reads this thread has made.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn record_read_counts_for_test() -> (usize, usize) {
+pub fn record_read_counts_for_test() -> (usize, usize) {
     RECORD_READ_COUNTS.with(std::cell::Cell::get)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn reset_record_read_counts_for_test() {
+pub fn reset_record_read_counts_for_test() {
     RECORD_READ_COUNTS.with(|counts| counts.set((0, 0)));
 }
 

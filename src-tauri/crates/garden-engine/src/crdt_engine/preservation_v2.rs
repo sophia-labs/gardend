@@ -12,10 +12,10 @@ use oxigraph::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const V21: &str = "cloud1-immutable-capture-v2.1";
-const V22: &str = "cloud1-maintenance-capture-v2.2";
-const V23: &str = "cloud1-legacy-snapshot-capture-v2.3";
-const ROOT: &str = ".migration/preservation-v2";
+pub const V21: &str = "cloud1-immutable-capture-v2.1";
+pub const V22: &str = "cloud1-maintenance-capture-v2.2";
+pub const V23: &str = "cloud1-legacy-snapshot-capture-v2.3";
+pub const ROOT: &str = ".migration/preservation-v2";
 const CLASSES: [&str; 7] = [
     "workspace",
     "documents",
@@ -32,11 +32,11 @@ const HISTORY_EXPANSION_LIMIT: usize = 8 * 1024 * 1024 * 1024;
 const MEMBER_COUNT: usize = 10_001;
 const ORIGINAL_METADATA_CAPABILITY: &str = "original-source-metadata-evidence-v1";
 const DATASET_CAPABILITY: &str = "retained-source-dataset-partitions-v1";
-const DATASET_MEMBER: &str = "rdf/partitions.json";
+pub const DATASET_MEMBER: &str = "rdf/partitions.json";
 
-type Members = BTreeMap<String, Vec<u8>>;
+pub type Members = BTreeMap<String, Vec<u8>>;
 #[path = "derived_dataset.rs"]
-mod derived_dataset;
+pub mod derived_dataset;
 fn require(ok: bool, reason: &str) -> Result<(), String> {
     if ok {
         Ok(())
@@ -56,7 +56,7 @@ fn number(value: &Value, key: &str) -> Result<u64, String> {
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("preservation v2: missing unsigned integer {key}"))
 }
-fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
+pub fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
     value
         .get(key)
         .and_then(Value::as_array)
@@ -146,16 +146,16 @@ fn null_version_policy(
     )?;
     Ok(Some((selected, enabled_buckets)))
 }
-fn member<'a>(members: &'a Members, path: &str) -> Result<&'a [u8], String> {
+pub fn member<'a>(members: &'a Members, path: &str) -> Result<&'a [u8], String> {
     members
         .get(path)
         .map(Vec::as_slice)
         .ok_or_else(|| format!("preservation v2: missing member {path}"))
 }
-fn json_bytes(value: &impl Serialize) -> Result<Vec<u8>, String> {
+pub fn json_bytes(value: &impl Serialize) -> Result<Vec<u8>, String> {
     serde_json::to_vec(value).map_err(|e| e.to_string())
 }
-fn safe_path(path: &str) -> Result<(), String> {
+pub fn safe_path(path: &str) -> Result<(), String> {
     // ASCII is an explicit supported subset, not a Unicode normalization or
     // a case-insensitive filesystem-dependent overwrite policy.
     require(
@@ -244,7 +244,7 @@ impl<'de> Deserialize<'de> for StrictJson {
         d.deserialize_any(Visitor)
     }
 }
-fn parse_json(bytes: &[u8]) -> Result<Value, String> {
+pub fn parse_json(bytes: &[u8]) -> Result<Value, String> {
     serde_json::from_slice::<StrictJson>(bytes)
         .map(|v| v.0)
         .map_err(|e| format!("preservation JSON: {e}"))
@@ -267,7 +267,7 @@ fn tar_name(bytes: &[u8]) -> Result<&str, String> {
     )?;
     std::str::from_utf8(&bytes[..end]).map_err(|e| e.to_string())
 }
-fn unpack(bytes: &[u8]) -> Result<Members, String> {
+pub fn unpack(bytes: &[u8]) -> Result<Members, String> {
     require(
         bytes.len() <= MAX_EXTRACTED_SIZE,
         "compressed archive exceeds budget",
@@ -413,38 +413,38 @@ fn unpack(bytes: &[u8]) -> Result<Members, String> {
     Ok(members)
 }
 
-struct Original {
-    kind: String,
-    id: String,
-    filename: String,
-    mime: String,
-    member: String,
-    provenance: Value,
+pub struct Original {
+    pub kind: String,
+    pub id: String,
+    pub filename: String,
+    pub mime: String,
+    pub member: String,
+    pub provenance: Value,
 }
-struct History {
-    meta: LocalDocumentSnapshotMeta,
-    payload: LocalDocumentSnapshotPayload,
+pub struct History {
+    pub meta: LocalDocumentSnapshotMeta,
+    pub payload: LocalDocumentSnapshotPayload,
 }
-struct GraphHistory {
-    manifest: crate::time_travel_types::RestorePointManifest,
+pub struct GraphHistory {
+    pub manifest: crate::time_travel_types::RestorePointManifest,
     workspace: Vec<u8>,
     snapshot: Value,
-    documents: Vec<(String, Arc<[u8]>)>,
-    payloads: Vec<GraphHistoryPayload>,
-    workspace_only_document_ids: Vec<String>,
-    storage_only_document_ids: Vec<String>,
-    id_title_fallbacks: Vec<String>,
+    pub documents: Vec<(String, Arc<[u8]>)>,
+    pub payloads: Vec<GraphHistoryPayload>,
+    pub workspace_only_document_ids: Vec<String>,
+    pub storage_only_document_ids: Vec<String>,
+    pub id_title_fallbacks: Vec<String>,
 }
 
-struct GraphHistoryContent {
-    bytes: Arc<[u8]>,
+pub struct GraphHistoryContent {
+    pub bytes: Arc<[u8]>,
     blocks: Vec<crate::document_types::BlockSnapshot>,
     tiptap_xml: String,
-    char_count: u64,
+    pub char_count: u64,
 }
-type HistoryProjectionCache = BTreeMap<(String, String), Arc<GraphHistoryContent>>;
+pub type HistoryProjectionCache = BTreeMap<(String, String), Arc<GraphHistoryContent>>;
 
-fn history_projection(
+pub fn history_projection(
     cache: &mut HistoryProjectionCache,
     bytes: &[u8],
     doc_id: &str,
@@ -469,16 +469,16 @@ fn history_projection(
     Ok(content)
 }
 
-struct GraphHistoryPayload {
-    snapshot_id: String,
-    graph_id: String,
-    document_id: String,
-    title: String,
-    created_at: String,
-    content: Arc<GraphHistoryContent>,
+pub struct GraphHistoryPayload {
+    pub snapshot_id: String,
+    pub graph_id: String,
+    pub document_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub content: Arc<GraphHistoryContent>,
 }
 impl GraphHistoryPayload {
-    fn native(&self) -> LocalDocumentSnapshotPayload {
+    pub fn native(&self) -> LocalDocumentSnapshotPayload {
         LocalDocumentSnapshotPayload {
             snapshot_id: self.snapshot_id.clone(),
             graph_id: self.graph_id.clone(),
@@ -491,7 +491,7 @@ impl GraphHistoryPayload {
     }
 }
 
-fn graph_history_disposition(point: &GraphHistory) -> Value {
+pub fn graph_history_disposition(point: &GraphHistory) -> Value {
     json!({"snapshotId":point.manifest.restore_point_id,
         "nativeSchemaVersion":point.manifest.schema_version,
         "restoreSupported":point.manifest.schema_version>=2,
@@ -506,28 +506,28 @@ fn graph_history_disposition(point: &GraphHistory) -> Value {
             "documentId":id,"displayTitle":id,"sourceTitle":null,
             "reason":"document absent from historical workspace"})).collect::<Vec<_>>()})
 }
-struct Prepared {
-    members: Members,
-    manifest: Value,
-    parsed: ParsedGraphArchive,
+pub struct Prepared {
+    pub members: Members,
+    pub manifest: Value,
+    pub parsed: ParsedGraphArchive,
     workspace: Vec<u8>,
-    snapshot: Value,
-    originals: Vec<Original>,
-    history: Vec<History>,
-    graph_history: Vec<GraphHistory>,
-    deletions: Vec<String>,
-    rdf: String,
-    graph_mapping: Value,
-    dataset_partitions: Value,
-    timestamp_normalization: Value,
-    derived_disposition: Value,
+    pub snapshot: Value,
+    pub originals: Vec<Original>,
+    pub history: Vec<History>,
+    pub graph_history: Vec<GraphHistory>,
+    pub deletions: Vec<String>,
+    pub rdf: String,
+    pub graph_mapping: Value,
+    pub dataset_partitions: Value,
+    pub timestamp_normalization: Value,
+    pub derived_disposition: Value,
     content_parity_disposition: Value,
-    rdf_accounting: Value,
-    metadata: BTreeMap<String, String>,
-    regenerated: usize,
-    unavailable_bodies: Vec<Value>,
-    unavailable_history: Vec<Value>,
-    history_availability: Value,
+    pub rdf_accounting: Value,
+    pub metadata: BTreeMap<String, String>,
+    pub regenerated: usize,
+    pub unavailable_bodies: Vec<Value>,
+    pub unavailable_history: Vec<Value>,
+    pub history_availability: Value,
     history_disposition: Value,
 }
 
@@ -550,11 +550,11 @@ fn exact_class(manifest: &Value, class: &str, expected: BTreeSet<String>) -> Res
 fn set(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|p| p.to_string()).collect()
 }
-fn legacy_completeness() -> Value {
+pub fn legacy_completeness() -> Value {
     json!({"scope":"persisted-storage-only","acknowledgedTail":"unknown","processMemory":"not-captured"})
 }
 
-fn validate_envelope(
+pub fn validate_envelope(
     members: &Members,
     manifest: &Value,
     operation: &CrdtOperation,
@@ -790,7 +790,7 @@ fn validate_envelope(
     require(classified == actual, "unclassified member")
 }
 
-fn roots(doc: &Doc, name: &str) -> Result<BTreeMap<String, MapRef>, String> {
+pub fn roots(doc: &Doc, name: &str) -> Result<BTreeMap<String, MapRef>, String> {
     let txn = doc.transact();
     let Some(map) = txn.get_map(name) else {
         return Ok(BTreeMap::new());
@@ -814,12 +814,12 @@ fn raw_field(doc: &Doc, row: &MapRef, key: &str) -> Value {
         _ => Value::Null,
     }
 }
-fn parsed_doc(bytes: &[u8], label: &str) -> Result<Doc, String> {
+pub fn parsed_doc(bytes: &[u8], label: &str) -> Result<Doc, String> {
     let doc = Doc::new();
     apply_full_update(&doc, bytes, label)?;
     Ok(doc)
 }
-fn checked_timestamp(value: &str) -> Result<i64, String> {
+pub fn checked_timestamp(value: &str) -> Result<i64, String> {
     let millis = chrono::DateTime::parse_from_rfc3339(value)
         .map(|v| v.timestamp_millis())
         .map_err(|e| format!("unsupported source timestamp: {e}"))?;
@@ -830,7 +830,7 @@ fn checked_timestamp(value: &str) -> Result<i64, String> {
     Ok(millis)
 }
 
-fn escape_legacy_bare_xml_ampersands(xml: &str) -> String {
+pub fn escape_legacy_bare_xml_ampersands(xml: &str) -> String {
     let mut output = String::with_capacity(xml.len());
     let mut offset = 0;
     while offset < xml.len() {
@@ -866,16 +866,16 @@ fn escape_legacy_bare_xml_ampersands(xml: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-struct RdfOriginal<'a> {
-    document_id: &'a str,
-    storage_key: &'a str,
-    filename: &'a str,
-    mime: &'a str,
-    file_type: &'a str,
-    byte_length: u64,
+pub struct RdfOriginal<'a> {
+    pub document_id: &'a str,
+    pub storage_key: &'a str,
+    pub filename: &'a str,
+    pub mime: &'a str,
+    pub file_type: &'a str,
+    pub byte_length: u64,
 }
 
-pub(super) fn legacy_nonnegative_integral_lexical(value: &str) -> Option<u64> {
+pub fn legacy_nonnegative_integral_lexical(value: &str) -> Option<u64> {
     let (whole, fraction) = value
         .split_once('.')
         .map(|(whole, fraction)| (whole, Some(fraction)))
@@ -891,7 +891,7 @@ pub(super) fn legacy_nonnegative_integral_lexical(value: &str) -> Option<u64> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn authored_rdf_original_matches(
+pub fn authored_rdf_original_matches(
     rdf: &str,
     user: &str,
     graph: &str,
@@ -902,7 +902,7 @@ fn authored_rdf_original_matches(
 
 // Missing/null descriptive size is not missing content. This finite declaration
 // is checked against the actual source field and never accepts an unequal value.
-fn original_size_evidence(
+pub fn original_size_evidence(
     evidence: Option<&Value>,
     basis: &str,
     field: &str,
@@ -931,7 +931,7 @@ fn original_size_evidence(
     Ok(true)
 }
 
-fn original_storage_filename(filename: &str) -> Result<String, String> {
+pub fn original_storage_filename(filename: &str) -> Result<String, String> {
     require(
         !filename.is_empty() && filename.len() <= 65536,
         "original filename byte budget or empty value",
@@ -953,7 +953,7 @@ fn original_storage_filename(filename: &str) -> Result<String, String> {
     }
 }
 
-fn workspace_original_size_evidence(
+pub fn workspace_original_size_evidence(
     workspace: &yrs::Doc,
     row: &MapRef,
     key: &str,
@@ -975,11 +975,11 @@ fn workspace_original_size_evidence(
 // Vec deliberately retains duplicate statements: multiplicity is part of the
 // ownership check. Parse the entire dataset once, including its tail, so a
 // malformed unrelated statement cannot be hidden by an early match.
-struct OriginalRdfIndex {
-    subjects: BTreeMap<String, Vec<Quad>>,
+pub struct OriginalRdfIndex {
+    pub subjects: BTreeMap<String, Vec<Quad>>,
 }
 impl OriginalRdfIndex {
-    fn parse(rdf: &str, user: &str, graph: &str) -> Result<Self, String> {
+    pub fn parse(rdf: &str, user: &str, graph: &str) -> Result<Self, String> {
         let graph_name = format!("urn:mnemosyne:user:{user}:graph:{graph}");
         let document_prefix = format!("{graph_name}:doc:");
         let artifact_prefix = format!("{graph_name}:artifact:");
@@ -1020,13 +1020,13 @@ impl OriginalRdfIndex {
         }
         Ok(Self { subjects })
     }
-    fn rows(&self, subject: &str) -> &[Quad] {
+    pub fn rows(&self, subject: &str) -> &[Quad] {
         self.subjects.get(subject).map(Vec::as_slice).unwrap_or(&[])
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn authored_rdf_original_matches_with_evidence(
+pub fn authored_rdf_original_matches_with_evidence(
     rdf: &str,
     user: &str,
     graph: &str,
@@ -1037,7 +1037,7 @@ fn authored_rdf_original_matches_with_evidence(
     indexed_rdf_original_matches_with_evidence(&index, user, graph, expected, size_evidence)
 }
 
-fn indexed_rdf_original_matches_with_evidence(
+pub fn indexed_rdf_original_matches_with_evidence(
     index: &OriginalRdfIndex,
     user: &str,
     graph: &str,
@@ -1096,7 +1096,7 @@ fn indexed_rdf_original_matches_with_evidence(
             })))
 }
 
-fn prepare(bytes: &[u8], operation: &CrdtOperation) -> Result<Prepared, String> {
+pub fn prepare(bytes: &[u8], operation: &CrdtOperation) -> Result<Prepared, String> {
     let members = unpack(bytes)?;
     let manifest = parse_json(member(&members, "manifest.json")?)?;
     validate_envelope(&members, &manifest, operation, bytes)?;
@@ -1635,7 +1635,7 @@ fn prepare(bytes: &[u8], operation: &CrdtOperation) -> Result<Prepared, String> 
     })
 }
 
-fn prepare_rdf(
+pub fn prepare_rdf(
     rdf: &str,
     manifest: &Value,
     parsed: &mut ParsedGraphArchive,
@@ -1724,7 +1724,7 @@ fn prepare_rdf_with_content_parity(
     )
 }
 
-fn prepare_rdf_with_content_parity_and_partitions(
+pub fn prepare_rdf_with_content_parity_and_partitions(
     rdf: &str,
     manifest: &Value,
     parsed: &mut ParsedGraphArchive,
@@ -1901,7 +1901,7 @@ fn prepare_rdf_with_content_parity_and_partitions(
 // str(XmlText) does not distinguish literal mark-looking text from real marks.
 // Recognized balanced mark tags are interpreted as marks; other angle syntax
 // and all text ampersands are literal. Original export bytes remain in custody.
-fn encode_legacy_history_text(text: &str, code: bool) -> Result<String, String> {
+pub fn encode_legacy_history_text(text: &str, code: bool) -> Result<String, String> {
     let mut result = String::with_capacity(text.len());
     let mut offset = 0;
     while offset < text.len() {
@@ -2002,7 +2002,7 @@ fn legacy_inline_atom_frame(raw: &str, text: &str) -> Result<Option<String>, Str
     Ok(Some(encoded))
 }
 
-fn legacy_history_export_xml(xml: &str, source: &[Value]) -> Result<String, String> {
+pub fn legacy_history_export_xml(xml: &str, source: &[Value]) -> Result<String, String> {
     // Legacy text is not necessarily valid XML yet. Retain the exact lexical
     // opening-tag scan, but perform it once per supported tag instead of once
     // per block. Keep every candidate so ambiguity/overlap still refuses.
@@ -2131,7 +2131,7 @@ fn legacy_history_export_xml(xml: &str, source: &[Value]) -> Result<String, Stri
     Ok(escape_legacy_bare_xml_ampersands(&output))
 }
 
-fn legacy_history_marked_text_matches(
+pub fn legacy_history_marked_text_matches(
     text: &str,
     block: &crate::document_types::BlockSnapshot,
     native: Option<&Value>,
@@ -2233,7 +2233,7 @@ fn legacy_history_marked_text_matches(
 // Garden's flat projection instead indexes the listItem itself. Validate the
 // source projection against the retained XML AND the nested native tree; do
 // not demand that these two intentionally different flat views have equal IDs.
-fn validate_legacy_history_blocks(
+pub fn validate_legacy_history_blocks(
     xml: &str,
     source: &[Value],
     native: &Value,
@@ -2445,7 +2445,7 @@ fn validate_legacy_history_blocks(
 
 // XML serializes numeric Y.Map attributes as decimal strings. Ignore only
 // trailing fractional zero spelling, never round through floating point.
-pub(super) fn legacy_decimal_attribute(value: &str) -> Option<&str> {
+pub fn legacy_decimal_attribute(value: &str) -> Option<&str> {
     let digits = value.strip_prefix('-').unwrap_or(value);
     let mut split = digits.split('.');
     let whole = split.next()?;
@@ -2465,7 +2465,7 @@ pub(super) fn legacy_decimal_attribute(value: &str) -> Option<&str> {
     }
 }
 
-fn original_effective_mime<'a>(entry: &'a Value, manifest: &Value) -> Result<&'a str, String> {
+pub fn original_effective_mime<'a>(entry: &'a Value, manifest: &Value) -> Result<&'a str, String> {
     if manifest["transformation"] == V23
         && entry["ownerKind"] == "image"
         && entry.get("mimeType") == Some(&Value::Null)
@@ -2508,7 +2508,7 @@ fn validate_history_custody_document_id(
     )
 }
 
-fn prepare_history_availability(
+pub fn prepare_history_availability(
     members: &Members,
     manifest: &Value,
     graph: &str,
@@ -2663,7 +2663,7 @@ fn prepare_history_availability(
     Ok((result, accounting))
 }
 
-fn history_owner_partition(
+pub fn history_owner_partition(
     members: &Members,
     manifest: &Value,
     history: Vec<History>,
@@ -2733,7 +2733,7 @@ fn history_source_entry(
     )
 }
 
-fn history_fidelity(native: usize, legacy: usize, unavailable: usize) -> &'static str {
+pub fn history_fidelity(native: usize, legacy: usize, unavailable: usize) -> &'static str {
     match (native, legacy, unavailable) {
         (0, 0, 0) => "no-source-history",
         (_, 0, 0) => "qualified-native-interpretation",
@@ -2744,7 +2744,7 @@ fn history_fidelity(native: usize, legacy: usize, unavailable: usize) -> &'stati
     }
 }
 
-fn history_disposition(
+pub fn history_disposition(
     members: &Members,
     manifest: &Value,
     native: &[History],
@@ -2892,7 +2892,7 @@ fn interpret_history_body(
     Ok((native_xml, blocks))
 }
 
-fn prepare_history(
+pub fn prepare_history(
     members: &Members,
     manifest: &Value,
     graph: &str,
@@ -2943,7 +2943,7 @@ fn history_attribute_matches(
         == json!({"S": if key == "doc_key" { format!("{graph}#{mapped}") } else { mapped.to_string() }})
 }
 
-fn check_history_record(
+pub fn check_history_record(
     manifest: &Value,
     graph: &str,
     entry: &Value,
@@ -2968,7 +2968,7 @@ fn check_history_record(
     Ok(())
 }
 
-fn prepare_history_partition(
+pub fn prepare_history_partition(
     members: &Members,
     manifest: &Value,
     graph: &str,
@@ -3123,7 +3123,7 @@ fn prepare_history_partition(
     Ok((result, legacy))
 }
 
-fn prepare_graph_history(
+pub fn prepare_graph_history(
     members: &Members,
     manifest: &Value,
     source_manifest: &GraphArchiveManifest,
@@ -3379,7 +3379,7 @@ fn prepare_graph_history(
     Ok(result)
 }
 
-fn dataset_destination(graph: &str, archive: &str, kind: &str, iri: &str) -> String {
+pub fn dataset_destination(graph: &str, archive: &str, kind: &str, iri: &str) -> String {
     let identity = format!("{DATASET_CAPABILITY}\0{kind}\0{iri}");
     format!(
         "{}:user:retained-source:{archive}:{}",
@@ -3388,7 +3388,7 @@ fn dataset_destination(graph: &str, archive: &str, kind: &str, iri: &str) -> Str
     )
 }
 
-fn prepare_dataset_partitions(
+pub fn prepare_dataset_partitions(
     members: &Members,
     manifest: &Value,
     graph: &str,
@@ -3530,7 +3530,7 @@ fn prepare_dataset_partitions(
     Ok(result)
 }
 
-fn prepare_custody(
+pub fn prepare_custody(
     members: &Members,
     manifest: &Value,
     graph: &str,
@@ -3785,7 +3785,7 @@ fn mkdir_checked(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     }
     Ok(current)
 }
-fn write_new(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn write_new(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
     safe_path(relative)?;
     let path = Path::new(relative);
     let parent = mkdir_checked(root, path.parent().ok_or("custody file parent missing")?)?;
@@ -3825,7 +3825,7 @@ fn write_new(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn persist_history(graph_dir: &Path, items: &[History]) -> Result<Vec<Value>, String> {
+pub fn persist_history(graph_dir: &Path, items: &[History]) -> Result<Vec<Value>, String> {
     let mut documents = BTreeMap::<&str, Vec<&History>>::new();
     let mut payloads = Vec::new();
     for item in items {
@@ -3878,7 +3878,7 @@ fn persist_history(graph_dir: &Path, items: &[History]) -> Result<Vec<Value>, St
     Ok(payloads)
 }
 
-fn persist_graph_history(
+pub fn persist_graph_history(
     graph_dir: &Path,
     graph: &str,
     points: &[GraphHistory],
@@ -3942,7 +3942,7 @@ fn persist_graph_history(
     Ok(())
 }
 
-fn persist_original(
+pub fn persist_original(
     graph_dir: &Path,
     original: &Original,
     members: &Members,

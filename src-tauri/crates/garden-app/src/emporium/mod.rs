@@ -3,6 +3,8 @@
 
 pub use garden_engine::emporium::*;
 
+// The module's own imports, which its tests reach through `use super::*`.
+
 #[cfg(test)]
 #[path = "../datasheet_identity_tests.rs"]
 mod datasheet_identity_tests;

@@ -14,7 +14,7 @@ fn quoted_id(value: &str) -> String {
         .collect()
 }
 
-pub(super) fn verify_derived_dataset(
+pub fn verify_derived_dataset(
     raw: &[u8],
     semantic: &[u8],
     members: &Members,

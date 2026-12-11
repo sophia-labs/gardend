@@ -139,7 +139,7 @@ pub fn run_sparql_query(app: AppHandle, input: SparqlInput) -> Result<SparqlQuer
     run_sparql_query_service(app, input).map_err(AppError::message)
 }
 
-pub(super) fn run_sparql_query_service(
+pub fn run_sparql_query_service(
     app: AppHandle,
     input: SparqlInput,
 ) -> AppResult<SparqlQueryResult> {
@@ -239,7 +239,7 @@ pub fn run_sparql_update(
     run_sparql_update_service(app, input).map_err(AppError::message)
 }
 
-pub(super) fn run_sparql_update_service(
+pub fn run_sparql_update_service(
     app: AppHandle,
     input: SparqlUpdateInput,
 ) -> AppResult<MutationResult> {

@@ -3,5 +3,7 @@
 
 pub use garden_engine::whiteboard::*;
 
+// The module's own imports, which its tests reach through `use super::*`.
+
 #[cfg(test)]
 mod tests;

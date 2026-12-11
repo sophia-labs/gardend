@@ -399,7 +399,7 @@ pub async fn apply_operation(app: &AppHandle, operation: &CrdtOperation) -> Resu
         .map_err(ApplyOperationError::into_message)
 }
 
-pub(super) async fn apply_operation_classified(
+pub async fn apply_operation_classified(
     app: &AppHandle,
     operation: &CrdtOperation,
 ) -> ApplyOperationResult<Value> {

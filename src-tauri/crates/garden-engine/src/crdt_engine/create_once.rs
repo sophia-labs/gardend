@@ -472,7 +472,7 @@ pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> ApplyOperation
 }
 
 #[cfg(any(test, feature = "test-support"))]
-enum TestAction {
+pub enum TestAction {
     AdmissionFailure,
     HotFailure,
     DocumentTailFailure,
@@ -484,7 +484,8 @@ enum TestAction {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static TEST_ACTION: std::sync::Mutex<Option<(String, TestAction)>> = std::sync::Mutex::new(None);
+pub static TEST_ACTION: std::sync::Mutex<Option<(String, TestAction)>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]
 async fn after_admission_for_test(

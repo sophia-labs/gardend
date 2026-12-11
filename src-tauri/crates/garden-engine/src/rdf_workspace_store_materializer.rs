@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// reconcile path on twin stores), so it is `dead_code` in a non-test build —
 /// annotated, not deleted: it is the ground truth the reconcile path is proven against.
 #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
-pub(super) fn materialize_workspace_snapshot(
+pub fn materialize_workspace_snapshot(
     store: &Store,
     graph_id: &str,
     snapshot: &serde_json::Value,

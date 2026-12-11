@@ -32,10 +32,7 @@ pub(super) fn workspace_snapshot_triples(
 /// pure churn (perpetual ADDs the wholesale path leaks identically). The wholesale
 /// `workspace_snapshot_triples` keeps the ontology appended (the wholesale path
 /// re-INSERTs it, idempotent set-merge); the reconcile path seeds it separately.
-pub(super) fn workspace_entity_triples(
-    graph_id: &str,
-    snapshot: &serde_json::Value,
-) -> Vec<RdfTriple> {
+pub fn workspace_entity_triples(graph_id: &str, snapshot: &serde_json::Value) -> Vec<RdfTriple> {
     let mut triples = Vec::new();
 
     for kind in WORKSPACE_ENTITY_KINDS {

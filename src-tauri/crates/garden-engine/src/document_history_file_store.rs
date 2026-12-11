@@ -37,7 +37,7 @@ pub(super) fn fail_next_history_store_write(path: std::path::PathBuf) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
 }
 
-pub(super) fn read_document_history_store(
+pub fn read_document_history_store(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
@@ -64,7 +64,7 @@ pub(super) fn read_document_history_store(
     Ok(store)
 }
 
-pub(super) fn write_document_history_store(
+pub fn write_document_history_store(
     graph_dir: &Path,
     store: &LocalDocumentHistoryStore,
 ) -> Result<(), String> {
@@ -118,7 +118,7 @@ pub(super) fn write_document_tail_commit(
 /// that fails is an error `durable_plane::cold::fetch_failed` recognises, never
 /// "snapshot not found": the callers that repair a missing or corrupt payload
 /// away must not repair a network error.
-pub(super) fn read_document_snapshot_payload(
+pub fn read_document_snapshot_payload(
     graph_dir: &Path,
     document_id: &str,
     snapshot_id: &str,
@@ -134,7 +134,7 @@ pub(super) fn read_document_snapshot_payload(
 /// Delete a history payload. `remove_file_if_exists` records the delete of a
 /// payload the object hydrate left remote (storage design section 2.2 row 5),
 /// so the next checkpoint drops it.
-pub(super) fn remove_snapshot_payload(graph_dir: &Path, document_id: &str, snapshot_id: &str) {
+pub fn remove_snapshot_payload(graph_dir: &Path, document_id: &str, snapshot_id: &str) {
     let path = document_snapshot_payload_path(graph_dir, document_id, snapshot_id);
     let _ = remove_file_if_exists(&path);
 }

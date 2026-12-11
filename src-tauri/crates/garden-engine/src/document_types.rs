@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDocumentInput {
-    pub(super) graph_id: String,
-    pub(super) title: String,
-    pub(super) document_id: Option<String>,
+    pub graph_id: String,
+    pub title: String,
+    pub document_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -158,7 +158,7 @@ pub struct BlockSnapshot {
 pub struct InlineMarkSnapshot {
     pub(super) id: String,
     #[serde(rename = "type")]
-    pub(super) mark_type: String,
+    pub mark_type: String,
     pub(super) start: u32,
     pub(super) end: u32,
     pub(super) href: Option<String>,

@@ -3353,7 +3353,7 @@ mod tests {
 /// Supervision tests against real child processes: the test binary itself,
 /// re-run as a tiny HTTP service ([`child::child_main`]), which may start a
 /// grandchild in its own process group that writes a heartbeat file.
-#[cfg(all(test, feature = "headless"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "headless"))]
 pub mod child {
     use super::*;
     use axum::{

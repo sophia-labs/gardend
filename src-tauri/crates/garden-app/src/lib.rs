@@ -239,8 +239,6 @@ pub use garden_engine::loopback_scope_types;
 #[doc(hidden)]
 pub use garden_engine::loopback_scopes;
 #[doc(hidden)]
-pub use garden_engine::loopback_self_host;
-#[doc(hidden)]
 pub use garden_engine::loopback_self_host_routes;
 #[doc(hidden)]
 pub use garden_engine::loopback_service_routes;
@@ -604,6 +602,7 @@ pub mod loopback_rdf_routes;
 pub mod loopback_restore_routes;
 pub mod loopback_router;
 pub mod loopback_salience_routes;
+pub mod loopback_self_host;
 pub mod loopback_semantic_routes;
 pub mod loopback_server;
 pub mod loopback_time_travel_routes;

@@ -19,10 +19,10 @@ pub struct MutationResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SparqlQueryResult {
-    pub(super) result_type: String,
+    pub result_type: String,
     pub(super) variables: Vec<String>,
     pub rows: Vec<BTreeMap<String, String>>,
-    pub(super) boolean: Option<bool>,
+    pub boolean: Option<bool>,
     pub(super) graph: Option<String>,
     /// The store's quad count when it is known without a scan (a cached graph
     /// store whose count is remembered, or a count the answer had to take for
@@ -88,7 +88,7 @@ pub(super) fn set_sparql_max_rows_for_test(value: Option<usize>) {
     SPARQL_MAX_ROWS_OVERRIDE_FOR_TEST.with(|cell| cell.set(value));
 }
 
-pub(super) fn sparql_server_max_rows() -> usize {
+pub fn sparql_server_max_rows() -> usize {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(value) = SPARQL_MAX_ROWS_OVERRIDE_FOR_TEST.with(|cell| cell.get()) {
         return value;
@@ -107,10 +107,7 @@ pub(super) fn sparql_server_max_rows() -> usize {
 /// members silently loses members behind a discarded warning). The row/triple
 /// ceiling belongs ONLY at the external boundary — see
 /// [`execute_sparql_query_capped`].
-pub(super) fn execute_sparql_query(
-    store: &Store,
-    query: &str,
-) -> Result<SparqlQueryResult, String> {
+pub fn execute_sparql_query(store: &Store, query: &str) -> Result<SparqlQueryResult, String> {
     execute_sparql_query_inner(store, query, None, None)
 }
 
@@ -685,7 +682,7 @@ pub fn load_rdf_dataset_into_store(
     mutation_result(store)
 }
 
-pub(super) fn dump_rdf_from_store(
+pub fn dump_rdf_from_store(
     store: &Store,
     format_name: &str,
     source_graph_iri: Option<&str>,

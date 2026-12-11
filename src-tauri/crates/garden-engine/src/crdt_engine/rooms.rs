@@ -2401,7 +2401,7 @@ impl Room {
 
     /// Let the websocket host defer this room's sidecar writes to the group
     /// commit, under `graph_id`'s lifecycle lease.
-    pub(super) fn bind_persist_scope(&self, app: &AppHandle, graph_id: &str) {
+    pub fn bind_persist_scope(&self, app: &AppHandle, graph_id: &str) {
         let _ = self.persist_scope.set(PersistScope {
             app: app.clone(),
             graph_id: graph_id.to_string(),
@@ -2987,7 +2987,7 @@ async fn run_projection_flush_inner(
 }
 
 #[cfg(all(any(test, feature = "test-support"), not(feature = "desktop")))]
-pub(super) async fn run_projection_flush_for_test(
+pub async fn run_projection_flush_for_test(
     room: Arc<Room>,
     app: AppHandle,
     graph_generation: u64,
@@ -3164,7 +3164,7 @@ where
     fields(sophia.graph.id = graph_id, sophia.lease.wait_ms = tracing::field::Empty,
         sophia.delivery.outcome = tracing::field::Empty,
         otel.status_code = tracing::field::Empty))]
-pub(super) async fn initial_sync_delivery<F>(
+pub async fn initial_sync_delivery<F>(
     app: &AppHandle,
     graph_id: &str,
     room: &(impl Evictable + ?Sized),

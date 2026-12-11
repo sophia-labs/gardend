@@ -1479,7 +1479,7 @@ async fn persist_room_document_with_expected_revision(
     .await
 }
 
-pub(super) struct MaterializedRoomDocument {
+pub struct MaterializedRoomDocument {
     pub(super) projection_epoch: u64,
     /// The sidecar this projection was taken from (see `projection_stamp`).
     pub(super) sidecar: Option<super::projection_stamp::SidecarWitness>,
@@ -1550,7 +1550,7 @@ pub async fn resolve_document_kind(
         sophia.ydoc.state_bytes = tracing::field::Empty,
         sophia.lock.wait_ms = tracing::field::Empty,
         sophia.lock.held_ms = tracing::field::Empty))]
-pub(super) async fn materialize_room_document(
+pub async fn materialize_room_document(
     graph_id: &str,
     document_id: &str,
     title: &str,

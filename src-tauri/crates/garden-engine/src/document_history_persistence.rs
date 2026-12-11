@@ -7,7 +7,7 @@ use crate::{
 };
 use std::path::Path;
 
-pub(super) use crate::document_history_file_store::{
+pub use crate::document_history_file_store::{
     read_document_history_store, read_document_snapshot_payload, remove_snapshot_payload,
     write_document_history_store,
 };
@@ -40,7 +40,7 @@ fn history_parent_window_key(snapshot: &LocalDocumentSnapshotMeta, from_tier_idx
     }
 }
 
-pub(super) fn newest_snapshot_payload(
+pub fn newest_snapshot_payload(
     graph_dir: &Path,
     store: &LocalDocumentHistoryStore,
 ) -> Result<Option<LocalDocumentSnapshotPayload>, String> {
