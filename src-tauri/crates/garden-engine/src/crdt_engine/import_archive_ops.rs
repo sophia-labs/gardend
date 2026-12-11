@@ -41,7 +41,7 @@ use yrs::updates::decoder::Decode;
 use yrs::{Any, Doc, Map as YMap, MapRef, Out, ReadTxn, StateVector, Transact, Update, WriteTxn};
 
 #[path = "preservation_v2.rs"]
-mod preservation_v2;
+pub mod preservation_v2;
 
 const TAR_BLOCK_SIZE: usize = 512;
 const MAX_ARCHIVE_FILES: usize = 20_000;

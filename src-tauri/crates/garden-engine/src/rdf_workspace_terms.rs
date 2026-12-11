@@ -1,7 +1,7 @@
 use crate::{rdf::document_subject, runtime_config::WIRE_NS};
 use std::sync::OnceLock;
 
-pub(super) fn snapshot_array<'a>(
+pub fn snapshot_array<'a>(
     snapshot: &'a serde_json::Value,
     key: &str,
 ) -> &'a Vec<serde_json::Value> {
@@ -44,7 +44,7 @@ pub(super) fn document_ref_uri(document_id: &str) -> String {
     }
 }
 
-pub(super) fn block_ref_uri(document_id: &str, block_id: &str) -> String {
+pub fn block_ref_uri(document_id: &str, block_id: &str) -> String {
     if block_id.starts_with("urn:mnemosyne:") && block_id.contains("#block-") {
         block_id.to_string()
     } else {
@@ -77,7 +77,7 @@ pub fn resource_ref_uri(iri: &str) -> String {
     iri.to_string()
 }
 
-pub(super) fn wire_predicate_uri(predicate: &str) -> String {
+pub fn wire_predicate_uri(predicate: &str) -> String {
     if predicate.starts_with("http://")
         || predicate.starts_with("https://")
         || predicate.starts_with("urn:")

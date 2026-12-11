@@ -14,7 +14,7 @@ use axum::{
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct HostedDocumentSnapshotEntry {
+pub struct HostedDocumentSnapshotEntry {
     snapshot_id: String,
     graph_id: String,
     doc_id: String,
@@ -33,12 +33,12 @@ pub(super) struct HostedDocumentSnapshotEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct HostedDocumentSnapshotListBody {
+pub struct HostedDocumentSnapshotListBody {
     snapshots: Vec<HostedDocumentSnapshotEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct HostedDocumentSnapshotCountBody {
+pub struct HostedDocumentSnapshotCountBody {
     count: u64,
 }
 
@@ -64,7 +64,7 @@ pub(super) fn document_snapshot_hosted_entry(
     }
 }
 
-pub(super) fn document_snapshot_hosted_json(
+pub fn document_snapshot_hosted_json(
     snapshot: &LocalDocumentSnapshotMeta,
 ) -> HostedDocumentSnapshotEntry {
     document_snapshot_hosted_entry(snapshot)
@@ -80,7 +80,7 @@ fn text_response(content: String, content_type: &'static str) -> Result<Response
         .map_err(|error| format!("build text response: {error}"))
 }
 
-pub(super) fn hosted_document_snapshot_list_response(
+pub fn hosted_document_snapshot_list_response(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -97,7 +97,7 @@ pub(super) fn hosted_document_snapshot_list_response(
     Ok(HostedDocumentSnapshotListBody { snapshots: rows })
 }
 
-pub(super) fn hosted_document_snapshot_count_response(
+pub fn hosted_document_snapshot_count_response(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -109,7 +109,7 @@ pub(super) fn hosted_document_snapshot_count_response(
     })
 }
 
-pub(super) fn hosted_document_snapshot_text_response(
+pub fn hosted_document_snapshot_text_response(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -123,7 +123,7 @@ pub(super) fn hosted_document_snapshot_text_response(
     )
 }
 
-pub(super) fn hosted_document_snapshot_html_response(
+pub fn hosted_document_snapshot_html_response(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,

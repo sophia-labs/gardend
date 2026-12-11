@@ -484,6 +484,9 @@ pub use garden_engine::youtube_transcript_service;
 #[doc(hidden)]
 pub use garden_engine::youtube_transcript_sources;
 
+// Names the app's own modules reach as `crate::<name>`; they were `use` lines of the old crate root.
+use garden_engine::profile_service::get_profile;
+
 // The app's own modules.
 pub mod agent_self_image;
 pub mod agent_status;

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "camelCase")]
 pub struct MutationResult {
     pub(super) ok: bool,
-    pub(super) quad_count: usize,
+    pub quad_count: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -21,7 +21,7 @@ pub struct MutationResult {
 pub struct SparqlQueryResult {
     pub(super) result_type: String,
     pub(super) variables: Vec<String>,
-    pub(super) rows: Vec<BTreeMap<String, String>>,
+    pub rows: Vec<BTreeMap<String, String>>,
     pub(super) boolean: Option<bool>,
     pub(super) graph: Option<String>,
     /// The store's quad count when it is known without a scan (a cached graph
@@ -29,7 +29,7 @@ pub struct SparqlQueryResult {
     /// its warning); `null` otherwise. `Store::len` is a full scan, so it is no
     /// longer paid before every query. No caller reads this field for a
     /// decision (Shrubbery documents it as unreliable and ignores it).
-    pub(super) quad_count: Option<usize>,
+    pub quad_count: Option<usize>,
     /// ADDITIVE, best-effort nudges about the result shape. Absent (field
     /// omitted from the JSON entirely) when there is nothing to say, so
     /// existing consumers that don't know this key exists are unaffected.
@@ -53,8 +53,8 @@ pub struct SparqlQueryResult {
 pub struct RdfDumpResult {
     pub(super) format: String,
     pub(super) media_type: String,
-    pub(super) data: String,
-    pub(super) quad_count: usize,
+    pub data: String,
+    pub quad_count: usize,
 }
 
 /// Hard ceiling on materialized SPARQL results, overridable via
@@ -491,7 +491,7 @@ fn strip_sparql_literals_and_comments(query: &str) -> String {
     out
 }
 
-pub(super) fn execute_sparql_update(store: &Store, update: &str) -> Result<MutationResult, String> {
+pub fn execute_sparql_update(store: &Store, update: &str) -> Result<MutationResult, String> {
     SparqlEvaluator::new()
         .parse_update(update)
         .map_err(|error| format!("parse SPARQL update: {error}"))?
@@ -502,7 +502,7 @@ pub(super) fn execute_sparql_update(store: &Store, update: &str) -> Result<Mutat
     mutation_result(store)
 }
 
-pub(super) fn load_rdf_into_store(
+pub fn load_rdf_into_store(
     store: &Store,
     data: &str,
     format: &str,
@@ -652,7 +652,7 @@ pub(super) fn classify_rdf_dataset_graph_targets(
 /// (fail-closed defense-in-depth: it protects any caller — including this
 /// crate's own authority-proof test harness — that reaches the store-write
 /// primitive directly without going through the service pre-check first).
-pub(super) fn validate_rdf_dataset_graph_targets(
+pub fn validate_rdf_dataset_graph_targets(
     graph_id: &str,
     data: &str,
     format_name: &str,
@@ -662,7 +662,7 @@ pub(super) fn validate_rdf_dataset_graph_targets(
         .map_err(RdfDatasetTargetRefusal::into_message)
 }
 
-pub(super) fn load_rdf_dataset_into_store(
+pub fn load_rdf_dataset_into_store(
     store: &Store,
     graph_id: &str,
     data: &str,

@@ -13,7 +13,7 @@ use crate::{
 };
 use std::{collections::BTreeSet, path::Path};
 
-pub(super) fn semantic_index_status(
+pub fn semantic_index_status(
     app: &AppHandle,
     graph_dir: &Path,
     graph_id: &str,
@@ -119,7 +119,7 @@ pub(super) fn semantic_index_status(
     })
 }
 
-pub(super) fn remove_document_from_semantic_index(
+pub fn remove_document_from_semantic_index(
     graph_dir: &Path,
     document_id: &str,
 ) -> Result<(), String> {

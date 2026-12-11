@@ -4,7 +4,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 
-pub(super) fn already_ingested_update_payload(
+pub fn already_ingested_update_payload(
     document_id: &str,
     read_only: bool,
     parent_id_override: Option<String>,
@@ -26,7 +26,7 @@ pub(super) fn already_ingested_update_payload(
     Some(payload)
 }
 
-pub(super) fn artifact_upload_ingest_payload(
+pub fn artifact_upload_ingest_payload(
     artifact_id: &str,
     artifact: &serde_json::Value,
     manifest: &OriginalFileManifest,
@@ -61,14 +61,14 @@ pub(super) fn artifact_upload_ingest_payload(
     })
 }
 
-pub(super) fn editable_document_payload(document_id: &str) -> serde_json::Value {
+pub fn editable_document_payload(document_id: &str) -> serde_json::Value {
     serde_json::json!({
         "documentId": document_id,
         "readOnly": false,
     })
 }
 
-pub(super) fn artifact_ingested_payload(
+pub fn artifact_ingested_payload(
     artifact_id: &str,
     artifact: &serde_json::Value,
     manifest: &OriginalFileManifest,

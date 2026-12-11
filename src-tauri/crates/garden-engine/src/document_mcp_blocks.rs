@@ -23,7 +23,7 @@ async fn live_or_stored_blocks(
     Ok(document_blocks_for_read(&document))
 }
 
-pub(super) async fn mcp_local_read_blocks(
+pub async fn mcp_local_read_blocks(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -95,7 +95,7 @@ pub(super) async fn mcp_local_read_blocks(
     }))
 }
 
-pub(super) async fn mcp_local_get_block(
+pub async fn mcp_local_get_block(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -141,7 +141,7 @@ pub(super) async fn mcp_local_get_block(
     }))
 }
 
-pub(super) async fn mcp_local_query_blocks(
+pub async fn mcp_local_query_blocks(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

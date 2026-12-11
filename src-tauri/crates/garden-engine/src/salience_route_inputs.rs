@@ -2,53 +2,53 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SalienceUserValuationRequest {
+pub struct SalienceUserValuationRequest {
     #[serde(alias = "document_id")]
-    pub(super) document_id: String,
+    pub document_id: String,
     #[serde(alias = "block_id")]
-    pub(super) block_id: String,
-    pub(super) importance: Option<i64>,
-    pub(super) valence: Option<i64>,
+    pub block_id: String,
+    pub importance: Option<i64>,
+    pub valence: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SalienceRenewRequest {
+pub struct SalienceRenewRequest {
     #[serde(alias = "document_id")]
-    pub(super) document_id: String,
+    pub document_id: String,
     #[serde(alias = "block_id")]
-    pub(super) block_id: String,
+    pub block_id: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SalienceConfigPatch {
+pub struct SalienceConfigPatch {
     #[serde(default, alias = "importance_prompt")]
-    pub(super) importance_prompt: Option<String>,
+    pub importance_prompt: Option<String>,
     #[serde(default, alias = "valence_prompt")]
-    pub(super) valence_prompt: Option<String>,
+    pub valence_prompt: Option<String>,
     #[serde(default, alias = "importance_weight")]
-    pub(super) importance_weight: Option<f64>,
+    pub importance_weight: Option<f64>,
     #[serde(default, alias = "valence_weight")]
-    pub(super) valence_weight: Option<f64>,
+    pub valence_weight: Option<f64>,
     #[serde(default, alias = "temporal_weight")]
-    pub(super) temporal_weight: Option<f64>,
+    pub temporal_weight: Option<f64>,
     #[serde(default, alias = "block_wires_weight")]
-    pub(super) block_wires_weight: Option<f64>,
+    pub block_wires_weight: Option<f64>,
     #[serde(default, alias = "doc_wires_weight")]
-    pub(super) doc_wires_weight: Option<f64>,
+    pub doc_wires_weight: Option<f64>,
     #[serde(default, alias = "wire_freshness_weight")]
-    pub(super) wire_freshness_weight: Option<f64>,
+    pub wire_freshness_weight: Option<f64>,
     #[serde(default, alias = "importance_ref")]
-    pub(super) importance_ref: Option<f64>,
+    pub importance_ref: Option<f64>,
     #[serde(default, alias = "valence_ref")]
-    pub(super) valence_ref: Option<f64>,
+    pub valence_ref: Option<f64>,
     #[serde(default, alias = "block_wires_ref")]
-    pub(super) block_wires_ref: Option<f64>,
+    pub block_wires_ref: Option<f64>,
     #[serde(default, alias = "doc_wires_ref")]
-    pub(super) doc_wires_ref: Option<f64>,
+    pub doc_wires_ref: Option<f64>,
     #[serde(default, alias = "half_life_days")]
-    pub(super) half_life_days: Option<f64>,
+    pub half_life_days: Option<f64>,
 }
 
 #[cfg(test)]

@@ -281,7 +281,7 @@ fn salience_scope(store: &LocalValueStore) -> ClassScope {
 /// salience_route_service.rs:54, salience_mcp_valuation.rs:130) — the LIVE save
 /// path. The wholesale [`materialize_value_store`] is retained only as the oracle
 /// baseline.
-pub(super) fn reconcile_value_store(
+pub fn reconcile_value_store(
     graph_dir: &Path,
     store: &LocalValueStore,
 ) -> Result<TripleDiff, String> {

@@ -8,10 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) use crate::salience_value_config::{
+pub use crate::salience_value_config::{
     default_value_weights, normalize_value_config, LocalValueConfig, LocalValueConfigArchive,
 };
-pub(super) use crate::salience_value_scoring::{
+pub use crate::salience_value_scoring::{
     block_value_key, cumulative_importance, cumulative_valence, local_value_composite_score,
     normalize_value_tags, record_has_value_score, round4, VALUE_UNKNOWN_AGE_DAYS,
 };
@@ -21,7 +21,7 @@ const VALUE_STORE_FILE: &str = "block-values.json";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LocalValueStore {
+pub struct LocalValueStore {
     pub(super) schema_version: u32,
     pub(super) graph_id: String,
     /// The OBSERVER (witness) these valuations belong to — the per-observer salience
@@ -32,37 +32,37 @@ pub(super) struct LocalValueStore {
     /// byte-for-byte: `values/block-values.json` + the un-segmented graph).
     #[serde(default)]
     pub(super) observer: String,
-    pub(super) config: LocalValueConfig,
+    pub config: LocalValueConfig,
     #[serde(default)]
-    pub(super) config_history: Vec<LocalValueConfigArchive>,
-    pub(super) blocks: BTreeMap<String, LocalBlockValueRecord>,
+    pub config_history: Vec<LocalValueConfigArchive>,
+    pub blocks: BTreeMap<String, LocalBlockValueRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LocalBlockValueRecord {
-    pub(super) document_id: String,
-    pub(super) block_id: String,
+pub struct LocalBlockValueRecord {
+    pub document_id: String,
+    pub block_id: String,
     #[serde(default)]
-    pub(super) raw_importance_sum: f64,
+    pub raw_importance_sum: f64,
     #[serde(default)]
-    pub(super) raw_valence_sum: f64,
-    pub(super) cumulative_importance: f64,
-    pub(super) cumulative_valence: f64,
+    pub raw_valence_sum: f64,
+    pub cumulative_importance: f64,
+    pub cumulative_valence: f64,
     #[serde(default)]
-    pub(super) importance_count: usize,
+    pub importance_count: usize,
     #[serde(default)]
-    pub(super) valence_count: usize,
+    pub valence_count: usize,
     #[serde(default)]
-    pub(super) valuation_count: usize,
+    pub valuation_count: usize,
     #[serde(default)]
-    pub(super) tags: Vec<String>,
+    pub tags: Vec<String>,
     #[serde(default)]
-    pub(super) last_valuated_at: String,
+    pub last_valuated_at: String,
     #[serde(default)]
-    pub(super) user_importance: Option<f64>,
+    pub user_importance: Option<f64>,
     #[serde(default)]
-    pub(super) user_valence: Option<f64>,
+    pub user_valence: Option<f64>,
 }
 
 /// The values dir for a witness — `values/` for the shared commons (empty observer,
@@ -95,10 +95,7 @@ fn default_value_store(graph_id: &str, observer: &str) -> LocalValueStore {
 /// Read the SHARED commons value store (empty observer) — preserved for call sites
 /// with no observer. Thin wrapper over [`read_value_store_for`]; behavior is
 /// byte-identical to the historical singleton.
-pub(super) fn read_value_store(
-    graph_dir: &Path,
-    graph_id: &str,
-) -> Result<LocalValueStore, String> {
+pub fn read_value_store(graph_dir: &Path, graph_id: &str) -> Result<LocalValueStore, String> {
     read_value_store_for(graph_dir, graph_id, "")
 }
 
@@ -106,7 +103,7 @@ pub(super) fn read_value_store(
 /// the shared `values/block-values.json` for an empty observer). The returned store
 /// carries the observer so [`write_value_store`] / the reconcile path fork the file +
 /// the `:projection:salience:agent:{observer}` named graph consistently.
-pub(super) fn read_value_store_for(
+pub fn read_value_store_for(
     graph_dir: &Path,
     graph_id: &str,
     observer: &str,
@@ -142,7 +139,7 @@ pub(super) fn read_value_store_for(
     Ok(store)
 }
 
-pub(super) fn write_value_store(graph_dir: &Path, store: &LocalValueStore) -> Result<(), String> {
+pub fn write_value_store(graph_dir: &Path, store: &LocalValueStore) -> Result<(), String> {
     create_dir_all(&value_store_dir(graph_dir, &store.observer))?;
     write_json(&value_store_path(graph_dir, &store.observer), store).map_err(Into::into)
 }

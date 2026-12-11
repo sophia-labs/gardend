@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 /// Is this walk node an object IRI (not a document id)? A local document id is `[A-Za-z0-9_-]+`
 /// (`ids::validate_local_id`), so anything with a scheme colon is an IRI.
-pub(super) fn is_iri_node(node: &str) -> bool {
+pub fn is_iri_node(node: &str) -> bool {
     node.contains(':')
 }
 
@@ -19,7 +19,7 @@ fn wire_end_node(wire: &serde_json::Value, document_key: &str, iri_key: &str) ->
 }
 
 /// The nodes one hop from `current_document_id` (a document id or an object IRI) along `wire`.
-pub(super) fn wire_traversal_targets(
+pub fn wire_traversal_targets(
     wire: &serde_json::Value,
     current_document_id: &str,
     direction: &str,
@@ -68,7 +68,7 @@ pub(super) fn wire_traversal_targets(
 /// One step of a path. For a document node the keys are the ones they always were; an IRI node has no document
 /// id (`null`) and is reported as `fromIri` / `toIri`, and the wire's own object ends as `sourceIri` /
 /// `targetIri`.
-pub(super) fn wire_traversal_hop(
+pub fn wire_traversal_hop(
     wire: &serde_json::Value,
     from_document_id: &str,
     to_document_id: &str,
@@ -116,7 +116,7 @@ pub(super) fn wire_traversal_hop(
     hop
 }
 
-pub(super) fn document_title_for_traversal(
+pub fn document_title_for_traversal(
     documents_by_id: &BTreeMap<String, serde_json::Value>,
     document_id: &str,
 ) -> Option<String> {
@@ -127,7 +127,7 @@ pub(super) fn document_title_for_traversal(
 
 /// A reachable node: a document as it always was, or an object (`documentId` null, `iri` set), titled by the
 /// label a wire stored for it (`iri_titles`), else by the IRI.
-pub(super) fn traversal_node_entry(
+pub fn traversal_node_entry(
     documents_by_id: &BTreeMap<String, serde_json::Value>,
     iri_titles: &BTreeMap<String, String>,
     node: &str,
@@ -146,7 +146,7 @@ pub(super) fn traversal_node_entry(
 }
 
 /// The labels the wires store for their object ends, by IRI.
-pub(super) fn iri_titles_of(wires: &[serde_json::Value]) -> BTreeMap<String, String> {
+pub fn iri_titles_of(wires: &[serde_json::Value]) -> BTreeMap<String, String> {
     let mut titles = BTreeMap::new();
     for wire in wires {
         for (iri_key, title_key) in [("sourceIri", "sourceTitle"), ("targetIri", "targetTitle")] {

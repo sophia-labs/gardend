@@ -1,5 +1,5 @@
 use crate::app_runtime::AppHandle;
-pub(super) use crate::document_history_hosted::{
+pub use crate::document_history_hosted::{
     document_snapshot_hosted_json, hosted_document_snapshot_count_response,
     hosted_document_snapshot_html_response, hosted_document_snapshot_list_response,
     hosted_document_snapshot_text_response,
@@ -84,7 +84,7 @@ fn retained_deleted_history(
     Ok(Some(store))
 }
 
-pub(super) fn document_history_for_read(
+pub fn document_history_for_read(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
@@ -95,7 +95,7 @@ pub(super) fn document_history_for_read(
     }
 }
 
-pub(super) fn document_snapshot_for_read(
+pub fn document_snapshot_for_read(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
@@ -578,7 +578,7 @@ pub(super) fn committed_snapshot_for_document(
     }
 }
 
-pub(super) fn current_document_snapshot(
+pub fn current_document_snapshot(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -614,7 +614,7 @@ pub fn current_document_snapshot_with_lease(
     capture_document_snapshot(&graph_dir, &document, is_manual, label)
 }
 
-pub(super) fn copy_document_snapshot_as_manual(
+pub fn copy_document_snapshot_as_manual(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -690,7 +690,7 @@ fn copy_document_snapshot_as_manual_with_lease(
     Ok(meta)
 }
 
-pub(super) fn delete_manual_document_snapshot(
+pub fn delete_manual_document_snapshot(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,

@@ -34,7 +34,7 @@ fn image_access_token_path_no_heal(
     Ok(image_original_dir(&graph_dir, image_id)?.join("access-token.json"))
 }
 
-pub(super) fn write_image_access_token(
+pub fn write_image_access_token(
     app: &AppHandle,
     graph_id: &str,
     image_id: &str,
@@ -56,7 +56,7 @@ pub(super) fn write_image_access_token(
     })
 }
 
-pub(super) fn image_access_token_matches(
+pub fn image_access_token_matches(
     app: &AppHandle,
     graph_id: &str,
     image_id: &str,

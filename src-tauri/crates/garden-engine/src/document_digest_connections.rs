@@ -6,15 +6,15 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-pub(super) struct DocumentDigestWireSummary {
-    pub(super) incoming_count: usize,
-    pub(super) outgoing_count: usize,
-    pub(super) total_count: usize,
-    pub(super) predicate_counts: BTreeMap<String, usize>,
-    pub(super) top_connected_documents: Vec<serde_json::Value>,
+pub struct DocumentDigestWireSummary {
+    pub incoming_count: usize,
+    pub outgoing_count: usize,
+    pub total_count: usize,
+    pub predicate_counts: BTreeMap<String, usize>,
+    pub top_connected_documents: Vec<serde_json::Value>,
 }
 
-pub(super) fn document_digest_wire_summary(
+pub fn document_digest_wire_summary(
     wires: &[serde_json::Value],
     documents: &[serde_json::Value],
     document_id: &str,

@@ -7,10 +7,7 @@ use crate::{
 };
 use std::path::Path;
 
-pub(super) fn read_workspace_record(
-    graph_dir: &Path,
-    graph_id: &str,
-) -> Result<WorkspaceRecord, String> {
+pub fn read_workspace_record(graph_dir: &Path, graph_id: &str) -> Result<WorkspaceRecord, String> {
     let state_path = workspace_ydoc_state_path(graph_dir);
     let snapshot_path = workspace_snapshot_path(graph_dir);
     let ydoc_update_base64 = read_ydoc_update_base64(&state_path)?.unwrap_or_default();

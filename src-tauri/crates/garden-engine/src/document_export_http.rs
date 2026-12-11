@@ -9,7 +9,7 @@ use axum::{
     response::Response,
 };
 
-pub(super) fn document_export_response(
+pub fn document_export_response(
     document: &DocumentRecord,
     export_format: &str,
     theme: Option<&str>,

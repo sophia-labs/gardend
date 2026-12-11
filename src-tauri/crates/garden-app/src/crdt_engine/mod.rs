@@ -4,8 +4,8 @@
 pub use garden_engine::crdt_engine::*;
 
 pub mod create_once;
+pub mod import_archive_ops;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod otel_tests;
-pub mod preservation_v2;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 pub mod workspace_ops_poison_tests;

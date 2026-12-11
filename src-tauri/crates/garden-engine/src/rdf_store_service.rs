@@ -185,7 +185,7 @@ pub fn rdf_store_lifecycle_read_guard() -> Result<RwLockReadGuard<'static, ()>, 
         .map_err(|_| "Oxigraph store lifecycle gate poisoned".to_string())
 }
 
-pub(super) fn open_graph_store(graph_dir: &Path) -> Result<Arc<Store>, String> {
+pub fn open_graph_store(graph_dir: &Path) -> Result<Arc<Store>, String> {
     let store_path = graph_dir.join("store.oxigraph");
 
     // Existing handles are already in any registry snapshot a concurrent

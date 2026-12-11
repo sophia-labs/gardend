@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 use std::{path::Path as FsPath, sync::Arc};
 use tracing::{instrument::WithSubscriber, Instrument};
 
-pub(super) fn loopback_hocuspocus_router() -> Router<Arc<LoopbackState>> {
+pub fn loopback_hocuspocus_router() -> Router<Arc<LoopbackState>> {
     Router::new()
         .route("/hocuspocus/docs/{graph_id}/{doc_id}", get(doc_room))
         .route("/hocuspocus/workspace/{graph_id}", get(workspace_room))

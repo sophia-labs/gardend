@@ -17,7 +17,7 @@ const MAX_LIST_BYTES: usize = 256 * 1024;
 const DEFAULT_READ_CHARS: usize = 64 * 1024;
 const MAX_READ_CHARS: usize = 256 * 1024;
 
-pub(super) fn mcp_local_list_documents(
+pub fn mcp_local_list_documents(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -195,7 +195,7 @@ pub(super) fn mcp_local_read_document(
 /// `read_document` as the tool serves it: when the document's room is
 /// resident, its comments are read from the live Y.Doc (no decode of the
 /// persisted history at all); otherwise from the sidecar's bytes.
-pub(super) async fn mcp_local_read_document_live(
+pub async fn mcp_local_read_document_live(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

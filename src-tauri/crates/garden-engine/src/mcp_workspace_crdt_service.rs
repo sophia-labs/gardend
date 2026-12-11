@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-pub(super) async fn mcp_local_move_folder(
+pub async fn mcp_local_move_folder(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -30,7 +30,7 @@ pub(super) async fn mcp_local_move_folder(
     Ok(value)
 }
 
-pub(super) async fn mcp_local_make_document_editable(
+pub async fn mcp_local_make_document_editable(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -62,7 +62,7 @@ pub(super) async fn mcp_local_make_document_editable(
     }))
 }
 
-pub(super) async fn mcp_local_create_document(
+pub async fn mcp_local_create_document(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -81,7 +81,7 @@ pub(super) async fn mcp_local_create_document(
     Ok(value)
 }
 
-pub(super) async fn mcp_local_delete_document(
+pub async fn mcp_local_delete_document(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -110,7 +110,7 @@ pub(super) async fn mcp_local_delete_document(
     Ok(value)
 }
 
-pub(super) async fn mcp_local_create_folder(
+pub async fn mcp_local_create_folder(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -134,7 +134,7 @@ pub(super) async fn mcp_local_create_folder(
     Ok(value)
 }
 
-pub(super) async fn mcp_local_move_documents(
+pub async fn mcp_local_move_documents(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -153,7 +153,7 @@ pub(super) async fn mcp_local_move_documents(
     Ok(value)
 }
 
-pub(super) async fn mcp_local_flush_crdt(
+pub async fn mcp_local_flush_crdt(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -180,7 +180,7 @@ pub(super) async fn mcp_local_flush_crdt(
     Ok(result)
 }
 
-pub(super) async fn mcp_local_crdt_operation(
+pub async fn mcp_local_crdt_operation(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

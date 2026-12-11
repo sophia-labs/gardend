@@ -1,6 +1,6 @@
 use crate::json_utils::json_string;
 
-pub(super) const YOUTUBE_NOTICE: &str = "YouTube transcript imports may have problems depending on caption availability, video restrictions, and network blocking.";
+pub const YOUTUBE_NOTICE: &str = "YouTube transcript imports may have problems depending on caption availability, video restrictions, and network blocking.";
 
 fn normalize_transcript_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

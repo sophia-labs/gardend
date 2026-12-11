@@ -10,17 +10,17 @@ use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SemanticSearchHit {
-    pub(super) document_id: String,
-    pub(super) document_title: String,
-    pub(super) block_id: String,
-    pub(super) block_type: String,
-    pub(super) content: String,
-    pub(super) score: f32,
-    pub(super) order: f64,
+pub struct SemanticSearchHit {
+    pub document_id: String,
+    pub document_title: String,
+    pub block_id: String,
+    pub block_type: String,
+    pub content: String,
+    pub score: f32,
+    pub order: f64,
 }
 
-pub(super) fn ranked_semantic_hits(
+pub fn ranked_semantic_hits(
     blocks: &[SemanticBlockEmbedding],
     query_vector: &[f32],
     limit: usize,
@@ -45,7 +45,7 @@ pub(super) fn ranked_semantic_hits(
         .collect()
 }
 
-pub(super) fn semantic_block_sources(documents: &[DocumentRecord]) -> Vec<SemanticBlockSource> {
+pub fn semantic_block_sources(documents: &[DocumentRecord]) -> Vec<SemanticBlockSource> {
     let mut sources = Vec::new();
     for document in documents {
         // A board also keeps its body passage beside its shape blocks: its indexable shapes are only those of three

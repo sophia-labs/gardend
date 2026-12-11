@@ -12,7 +12,7 @@ pub(super) use crate::document_history_file_store::{
     write_document_history_store,
 };
 
-pub(super) fn history_tier_label(tier: &str) -> &'static str {
+pub fn history_tier_label(tier: &str) -> &'static str {
     match tier {
         "20min" => "20 min",
         "2h" => "2 hr",
@@ -23,7 +23,7 @@ pub(super) fn history_tier_label(tier: &str) -> &'static str {
     }
 }
 
-pub(super) fn history_sort_key(snapshot: &LocalDocumentSnapshotMeta) -> u128 {
+pub fn history_sort_key(snapshot: &LocalDocumentSnapshotMeta) -> u128 {
     parse_timestamp(&snapshot.created_at).unwrap_or(0)
 }
 

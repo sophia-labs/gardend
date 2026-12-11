@@ -215,10 +215,7 @@ fn local_doc_block_ref(graph_id: &str, uri: &str) -> Option<(String, String)> {
     Some((document_id.to_string(), block_id.to_string()))
 }
 
-pub(super) async fn mcp_local_workflow_run_start(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_local_workflow_run_start(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let workflow_name = mcp_arg_string(arguments, &["workflowName", "workflow_name"])
         .ok_or_else(|| AppError::validation("workflowName is required"))?;
@@ -348,10 +345,7 @@ pub(super) async fn mcp_local_workflow_run_start(
     }))
 }
 
-pub(super) async fn mcp_local_workflow_run_monitor(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_local_workflow_run_monitor(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_arg_string(arguments, &["graphId", "graph_id"]);
     let workflow_name = mcp_arg_string(arguments, &["workflowName", "workflow_name"]);
     let run_id = match mcp_arg_string(arguments, &["runId", "run_id"]) {

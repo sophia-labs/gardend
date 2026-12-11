@@ -81,7 +81,7 @@ const _: () = {
     );
 };
 
-pub(super) fn document_tree_triples(document: &DocumentRecord) -> Vec<RdfTriple> {
+pub fn document_tree_triples(document: &DocumentRecord) -> Vec<RdfTriple> {
     let Some(tree) = &document.tree else {
         return Vec::new();
     };

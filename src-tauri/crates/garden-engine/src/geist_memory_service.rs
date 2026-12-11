@@ -43,7 +43,7 @@ const SUPERSEDED_BY_PRED: &str = "http://mnemosyne.dev/memory#supersededBy";
 /// The legacy flat `mnemo:Memory` projection is still materialized from the queue
 /// (commons recall reads the queue in v1); the new `:projection:memory` projection
 /// is shadow-built ADDITIVELY alongside it.
-pub(super) async fn mcp_local_remember(
+pub async fn mcp_local_remember(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -72,7 +72,7 @@ pub async fn ingest_memory_record(
 ///
 /// A batch is one witness's act: an `observer_agent_id` on the call is every
 /// record's, and a record naming another observer rejects the whole batch.
-pub(super) async fn mcp_local_remember_batch(
+pub async fn mcp_local_remember_batch(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -440,7 +440,7 @@ fn refuse_witnessed_queue_edit(tool: &str, arguments: &serde_json::Value) -> Res
     }
 }
 
-pub(super) fn mcp_local_care_memories(
+pub fn mcp_local_care_memories(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -473,7 +473,7 @@ pub(super) fn mcp_local_care_memories(
     }))
 }
 
-pub(super) fn mcp_local_archive_memories(
+pub fn mcp_local_archive_memories(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

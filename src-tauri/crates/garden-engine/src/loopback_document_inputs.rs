@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WorkspaceCreateDocumentInput {
+pub struct WorkspaceCreateDocumentInput {
     pub(super) document_id: Option<String>,
     pub(super) title: String,
     pub(super) parent_id: Option<String>,
@@ -15,7 +15,7 @@ pub(super) struct WorkspaceCreateDocumentInput {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WorkspaceCreateFolderInput {
+pub struct WorkspaceCreateFolderInput {
     pub(super) folder_id: Option<String>,
     pub(super) name: String,
     pub(super) parent_id: Option<String>,
@@ -25,7 +25,7 @@ pub(super) struct WorkspaceCreateFolderInput {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WorkspaceMoveDocumentsInput {
+pub struct WorkspaceMoveDocumentsInput {
     pub(super) document_ids: Vec<String>,
     pub(super) parent_id: Option<String>,
     pub(super) order: Option<f64>,
@@ -33,29 +33,29 @@ pub(super) struct WorkspaceMoveDocumentsInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DocumentDescriptionInput {
-    pub(super) description: String,
+pub struct DocumentDescriptionInput {
+    pub description: String,
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ManualSnapshotRequest {
+pub struct ManualSnapshotRequest {
     #[serde(default)]
-    pub(super) label: Option<String>,
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DocumentFlushQuery {
+pub struct DocumentFlushQuery {
     #[serde(default, alias = "include_materialization")]
-    pub(super) include_materialization: bool,
+    pub include_materialization: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DocumentExportQuery {
-    pub(super) format: Option<String>,
-    pub(super) theme: Option<String>,
+pub struct DocumentExportQuery {
+    pub format: Option<String>,
+    pub theme: Option<String>,
 }
 
 #[cfg(test)]

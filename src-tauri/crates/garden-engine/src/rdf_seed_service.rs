@@ -340,7 +340,7 @@ fn seed_key_for(graph: &GraphRecord) -> String {
     format!("{}|{identity_key}", seed_projection_version())
 }
 
-pub(super) fn ensure_graph_store_seeded(graph_dir: &Path) -> Result<(), String> {
+pub fn ensure_graph_store_seeded(graph_dir: &Path) -> Result<(), String> {
     ensure_graph_store_seeded_inner(graph_dir, None, None)
 }
 
@@ -349,7 +349,7 @@ pub(super) fn ensure_graph_store_seeded(graph_dir: &Path) -> Result<(), String> 
 /// or expired external query no longer launches or continues the whole graph
 /// walk. Partial work deliberately leaves the durable marker stale so the next
 /// admitted operation repairs it.
-pub(super) fn ensure_graph_store_seeded_with_cancellation(
+pub fn ensure_graph_store_seeded_with_cancellation(
     graph_dir: &Path,
     cancellation: &CancellationToken,
 ) -> Result<(), String> {
@@ -360,7 +360,7 @@ pub(super) fn ensure_graph_store_seeded_with_cancellation(
 /// `Ok(false)` means the markers are stale and the caller must come back
 /// holding the hot-write lease (a pure read of an unchanged graph takes only
 /// the shared lifecycle lease).
-pub(super) fn ensure_graph_store_seeded_without_walk(
+pub fn ensure_graph_store_seeded_without_walk(
     graph_dir: &Path,
     cancellation: &CancellationToken,
 ) -> Result<bool, String> {

@@ -25,7 +25,7 @@ pub(super) fn sparql_update_input_from_mcp_args(
     }
 }
 
-pub(super) fn external_sparql_options_from_mcp_args(
+pub fn external_sparql_options_from_mcp_args(
     arguments: &serde_json::Value,
 ) -> ExternalSparqlOptions {
     ExternalSparqlOptions {

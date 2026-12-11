@@ -13,7 +13,7 @@ pub(super) fn hosted_graph_entries(
     hosted_graph_entries_service(&app, include_granted_at).map_err(AppError::message)
 }
 
-pub(super) fn hosted_graph_entries_service(
+pub fn hosted_graph_entries_service(
     app: &AppHandle,
     include_granted_at: bool,
 ) -> AppResult<Vec<serde_json::Value>> {
@@ -23,7 +23,7 @@ pub(super) fn hosted_graph_entries_service(
         .collect())
 }
 
-pub(super) fn mcp_local_list_graphs(app: AppHandle) -> Result<serde_json::Value, String> {
+pub fn mcp_local_list_graphs(app: AppHandle) -> Result<serde_json::Value, String> {
     Ok(mcp_list_graphs_response(hosted_graph_entries(app, true)?))
 }
 
@@ -35,7 +35,7 @@ fn mcp_list_graphs_response(graphs: Vec<serde_json::Value>) -> serde_json::Value
     })
 }
 
-pub(super) fn hosted_graph_entry_from_record(
+pub fn hosted_graph_entry_from_record(
     graph: GraphRecord,
     include_granted_at: bool,
 ) -> serde_json::Value {

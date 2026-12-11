@@ -43,10 +43,7 @@ pub(super) fn hosted_artifact_file_type(entity: &serde_json::Value) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-pub(super) fn hosted_artifact_value(
-    entity: &serde_json::Value,
-    graph_id: &str,
-) -> serde_json::Value {
+pub fn hosted_artifact_value(entity: &serde_json::Value, graph_id: &str) -> serde_json::Value {
     let id = workspace_entity_id(entity).unwrap_or_default();
     let label = workspace_entity_title(entity).unwrap_or_else(|| id.clone());
     let source_file = entity.get("sourceFile");
@@ -78,7 +75,7 @@ pub(super) fn hosted_artifact_value(
     })
 }
 
-pub(super) fn hosted_navigation_parts(
+pub fn hosted_navigation_parts(
     app: &AppHandle,
     graph_id: &str,
 ) -> Result<
@@ -113,7 +110,7 @@ pub(super) fn hosted_navigation_parts(
     Ok((folders, documents, artifacts))
 }
 
-pub(super) fn hosted_navigation_response(
+pub fn hosted_navigation_response(
     app: &AppHandle,
     graph_id: &str,
 ) -> Result<serde_json::Value, String> {

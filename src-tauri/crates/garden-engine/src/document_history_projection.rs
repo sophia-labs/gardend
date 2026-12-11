@@ -80,7 +80,7 @@ pub(super) fn snapshot_diff_counts(
     )
 }
 
-pub(super) fn snapshot_blocks_markdown(blocks: &[BlockSnapshot]) -> String {
+pub fn snapshot_blocks_markdown(blocks: &[BlockSnapshot]) -> String {
     blocks
         .iter()
         .map(|block| match block.block_type.as_str() {

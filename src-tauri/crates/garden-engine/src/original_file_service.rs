@@ -15,10 +15,10 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use std::path::Path;
 
-pub(super) use crate::original_file_access_tokens::{
+pub use crate::original_file_access_tokens::{
     image_access_token_matches, write_image_access_token,
 };
-pub(super) use crate::original_file_http::{
+pub use crate::original_file_http::{
     image_file_response, original_file_download_response, original_file_stream_response, query_bool,
 };
 pub(super) use crate::original_file_storage::{
@@ -222,7 +222,7 @@ fn read_original_file_command(
     })
 }
 
-pub(super) fn read_document_original_file(
+pub fn read_document_original_file(
     app: &AppHandle,
     graph_id: &str,
     document_id: &str,
@@ -232,7 +232,7 @@ pub(super) fn read_document_original_file(
     read_original_file_from_dir(&document_dir.join("original")).map_err(AppError::storage)
 }
 
-pub(super) fn save_artifact_original_file(
+pub fn save_artifact_original_file(
     app: &AppHandle,
     graph_id: &str,
     artifact_id: &str,
@@ -273,7 +273,7 @@ pub fn save_artifact_original_file_with_lease(
     Ok(manifest)
 }
 
-pub(super) fn read_artifact_original_file(
+pub fn read_artifact_original_file(
     app: &AppHandle,
     graph_id: &str,
     artifact_id: &str,
@@ -285,7 +285,7 @@ pub(super) fn read_artifact_original_file(
 
 /// The stored original's manifest and the path of its bytes, without reading
 /// them (the download route streams them).
-pub(super) fn open_artifact_original_file(
+pub fn open_artifact_original_file(
     app: &AppHandle,
     graph_id: &str,
     artifact_id: &str,
@@ -307,7 +307,7 @@ pub(super) fn open_artifact_original_file(
     Ok((manifest, path))
 }
 
-pub(super) fn delete_artifact_original_files(
+pub fn delete_artifact_original_files(
     app: &AppHandle,
     graph_id: &str,
     artifact_id: &str,
@@ -337,7 +337,7 @@ fn delete_artifact_original_files_with_lease(
     Ok(())
 }
 
-pub(super) fn adopt_pending_image_file(
+pub fn adopt_pending_image_file(
     app: &AppHandle,
     graph_id: &str,
     image_id: &str,
@@ -379,7 +379,7 @@ fn adopt_pending_image_file_with_lease(
 /// lookup: a missing graph must 404, never self-heal. A self-healed (freshly
 /// created, empty) graph could never contain the requested image anyway, so
 /// this changes no legitimate behavior (F4c security review finding 1).
-pub(super) fn read_image_file(
+pub fn read_image_file(
     app: &AppHandle,
     graph_id: &str,
     image_id: &str,

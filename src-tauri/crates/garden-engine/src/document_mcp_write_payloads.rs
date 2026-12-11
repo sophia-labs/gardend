@@ -112,7 +112,7 @@ pub fn write_durability_verdict(
     }
 }
 
-pub(super) fn mcp_write_document_payload(
+pub fn mcp_write_document_payload(
     arguments: &serde_json::Value,
     document_id: &str,
 ) -> Result<serde_json::Value, String> {
@@ -236,7 +236,7 @@ pub fn block_previews(blocks: &[serde_json::Value]) -> serde_json::Value {
     serde_json::Value::Array(lines)
 }
 
-pub(super) fn mcp_write_document_response(
+pub fn mcp_write_document_response(
     arguments: &serde_json::Value,
     graph_id: &str,
     document_id: &str,

@@ -229,7 +229,7 @@ fn workspace_page_value(
     })
 }
 
-fn snapshot_array<'a>(
+pub fn snapshot_array<'a>(
     snapshot: Option<&'a serde_json::Value>,
     key: &str,
 ) -> &'a [serde_json::Value] {

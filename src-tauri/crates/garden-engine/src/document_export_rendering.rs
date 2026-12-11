@@ -23,7 +23,7 @@ pub(super) fn document_json(document: &DocumentRecord) -> Result<String, String>
 /// (the same source `document_json` exports) so marks, links, list nesting,
 /// ordered numbering, quotes, tables and images survive. Legacy records with
 /// no TipTap JSON are rebuilt from their block projection first.
-pub(super) fn document_markdown(document: &DocumentRecord) -> String {
+pub fn document_markdown(document: &DocumentRecord) -> String {
     match document.tiptap_json.as_ref() {
         Some(tiptap_json) => tiptap_json_to_markdown(tiptap_json),
         None => legacy_blocks_markdown(document),
@@ -64,7 +64,7 @@ fn legacy_blocks_markdown(document: &DocumentRecord) -> String {
         .join("\n\n")
 }
 
-pub(super) fn document_xml(document: &DocumentRecord) -> String {
+pub fn document_xml(document: &DocumentRecord) -> String {
     if !document.tiptap_xml.trim().is_empty() {
         return document.tiptap_xml.clone();
     }

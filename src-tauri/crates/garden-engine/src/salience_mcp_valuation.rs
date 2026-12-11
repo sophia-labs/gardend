@@ -114,7 +114,7 @@ pub fn rebuild_value_store_from_source_events(
     }))
 }
 
-pub(super) async fn mcp_local_value(
+pub async fn mcp_local_value(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

@@ -14,7 +14,7 @@ use crate::{
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
 
-pub(super) fn materialize_graph_record(store: &Store, graph: &GraphRecord) -> Result<(), String> {
+pub fn materialize_graph_record(store: &Store, graph: &GraphRecord) -> Result<(), String> {
     let subject = graph_subject(&graph.graph_id);
     let authority_graph = graph_projection_graph_iri(&graph.graph_id);
     let update = format!(
@@ -317,10 +317,7 @@ fn split_angle_iri(s: &str) -> Option<(String, &str)> {
 /// EXACTLY the span the old path DELETEs (`?p` free over the single owned
 /// subject). So the converged net projection is byte-identical to
 /// `materialize_graph_record`'s — the only difference is the MINIMAL delta.
-pub(super) fn reconcile_graph_record(
-    store: &Store,
-    graph: &GraphRecord,
-) -> Result<TripleDiff, String> {
+pub fn reconcile_graph_record(store: &Store, graph: &GraphRecord) -> Result<TripleDiff, String> {
     let current = survey_graph_metadata(store, &graph.graph_id)?;
     let desired = graph_desired_triples(graph);
 
@@ -355,15 +352,12 @@ pub(super) fn reconcile_graph_record(
     Ok(diff)
 }
 
-pub(super) fn materialize_document_record(
-    store: &Store,
-    document: &DocumentRecord,
-) -> Result<(), String> {
+pub fn materialize_document_record(store: &Store, document: &DocumentRecord) -> Result<(), String> {
     let tree_triples = document_tree_triples(document);
     materialize_document_record_with_triples(store, document, &tree_triples)
 }
 
-pub(super) fn materialize_document_record_with_triples(
+pub fn materialize_document_record_with_triples(
     store: &Store,
     document: &DocumentRecord,
     tree_triples: &[RdfTriple],

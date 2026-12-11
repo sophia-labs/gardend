@@ -1,7 +1,4 @@
-pub(super) fn move_folder_payload(
-    arguments: &serde_json::Value,
-    folder_id: String,
-) -> serde_json::Value {
+pub fn move_folder_payload(arguments: &serde_json::Value, folder_id: String) -> serde_json::Value {
     serde_json::json!({
         "folderId": folder_id,
         "newParentId": arguments
@@ -20,7 +17,7 @@ pub(super) fn move_folder_payload(
     })
 }
 
-pub(super) fn mcp_raw_graph_id_argument(arguments: &serde_json::Value) -> String {
+pub fn mcp_raw_graph_id_argument(arguments: &serde_json::Value) -> String {
     arguments
         .get("graphId")
         .and_then(serde_json::Value::as_str)
@@ -28,7 +25,7 @@ pub(super) fn mcp_raw_graph_id_argument(arguments: &serde_json::Value) -> String
         .to_string()
 }
 
-pub(super) fn create_document_payload(arguments: &serde_json::Value) -> serde_json::Value {
+pub fn create_document_payload(arguments: &serde_json::Value) -> serde_json::Value {
     let mut payload = serde_json::json!({
         "documentId": arguments.get("documentId").cloned().unwrap_or(serde_json::Value::Null),
         "title": arguments.get("title").cloned().unwrap_or_else(|| serde_json::json!("Untitled")),
@@ -59,7 +56,7 @@ pub(super) fn create_document_payload(arguments: &serde_json::Value) -> serde_js
     payload
 }
 
-pub(super) fn create_folder_payload(arguments: &serde_json::Value) -> serde_json::Value {
+pub fn create_folder_payload(arguments: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "folderId": arguments.get("folderId").cloned().unwrap_or(serde_json::Value::Null),
         "name": crate::mcp_utils::mcp_arg_string(arguments, &["name", "title"])
@@ -70,7 +67,7 @@ pub(super) fn create_folder_payload(arguments: &serde_json::Value) -> serde_json
     })
 }
 
-pub(super) fn move_documents_payload(arguments: &serde_json::Value) -> serde_json::Value {
+pub fn move_documents_payload(arguments: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "documentIds": arguments.get("documentIds").cloned().unwrap_or_else(|| serde_json::json!([])),
         "parentId": arguments.get("parentId").cloned().unwrap_or(serde_json::Value::Null),

@@ -29,7 +29,7 @@ fn disposition_value(manifest: &OriginalFileManifest, disposition: &str) -> Stri
     )
 }
 
-pub(super) fn original_file_download_response(
+pub fn original_file_download_response(
     manifest: &OriginalFileManifest,
     bytes: Vec<u8>,
     inline: bool,
@@ -63,7 +63,7 @@ pub(super) fn inline_allowed(mime_type: &str) -> bool {
 /// Stream a stored original from disk in 64 KiB chunks (Files rudiments): a
 /// download never holds the whole file in cell memory. A blocking reader feeds
 /// a bounded channel, so at most a few chunks are buffered per response.
-pub(super) fn original_file_stream_response(
+pub fn original_file_stream_response(
     manifest: &OriginalFileManifest,
     path: &Path,
     inline: bool,
@@ -120,7 +120,7 @@ pub(super) fn original_file_stream_response(
         .map_err(|error| format!("build original file response: {error}"))
 }
 
-pub(super) fn image_file_response(
+pub fn image_file_response(
     manifest: &OriginalFileManifest,
     bytes: Vec<u8>,
 ) -> Result<Response, String> {
@@ -138,7 +138,7 @@ pub(super) fn image_file_response(
         .map_err(|error| format!("build image file response: {error}"))
 }
 
-pub(super) fn query_bool(params: &BTreeMap<String, String>, key: &str) -> bool {
+pub fn query_bool(params: &BTreeMap<String, String>, key: &str) -> bool {
     params
         .get(key)
         .map(|value| {

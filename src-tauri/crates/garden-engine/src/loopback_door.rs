@@ -51,7 +51,7 @@ pub fn door_enabled(state: &LoopbackState) -> bool {
 #[derive(Clone, Debug)]
 pub struct DoorGraph(pub String);
 
-pub(super) fn door_router() -> Router<Arc<LoopbackState>> {
+pub fn door_router() -> Router<Arc<LoopbackState>> {
     Router::new()
         .route("/activate", post(activate))
         .route("/control/mcp", post(control_mcp))
