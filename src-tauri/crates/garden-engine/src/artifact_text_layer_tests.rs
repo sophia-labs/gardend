@@ -18,7 +18,7 @@ const GRAPH: &str = "drama-e2a";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/garden-text/tests/fixtures")
+        .join("../garden-text/tests/fixtures")
         .join(name)
 }
 
