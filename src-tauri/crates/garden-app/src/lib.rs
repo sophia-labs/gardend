@@ -547,6 +547,8 @@ mod idless_blocks_tests;
 pub mod ingestion_approaches;
 #[cfg(test)]
 mod integrity_mcp_tests;
+#[cfg(test)]
+mod test_support_reach_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod json_text_face_store_tests;
 pub mod lme_recall_benchmark;
