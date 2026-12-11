@@ -586,7 +586,7 @@ impl ProfileFiles {
     }
 
     fn record_replayed(&self, path: &str) {
-        if super::derive::is_document_record(path) {
+        if super::document_record::is_document_record(path) {
             self.records
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

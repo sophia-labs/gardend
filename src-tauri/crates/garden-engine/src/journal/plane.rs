@@ -495,12 +495,12 @@ fn convert<'r>(profile_dir: &Path, record: &JournalRecord<'r>) -> Converted<'r> 
             }])
         }
         // A room projection's document record travels without its derived fields
-        // (`journal::derive`); replay makes them again from its own Y.Doc state.
+        // (`journal::document_record`); replay makes them again from its own Y.Doc state.
         JournalRecord::FilePut { path, bytes }
-            if super::derive::is_document_record(&rel)
+            if super::document_record::is_document_record(&rel)
                 && crate::durable_plane::hooks::record_is_derived(path) =>
         {
-            match super::derive::strip_document_record(bytes) {
+            match super::document_record::strip_document_record(bytes) {
                 Some(stripped) => Converted::Records(Record::put_owned(rel, stripped)),
                 None => Converted::Records(Record::put(rel, bytes)),
             }

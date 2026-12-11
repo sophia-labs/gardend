@@ -108,6 +108,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod derive;
+pub mod document_record;
 pub mod file_sink;
 pub mod http_sink;
 pub mod plane;
