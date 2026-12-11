@@ -9,7 +9,10 @@ CARGO_BIN="${CARGO:-cargo}"
 # 2026-12-09: dead_code 189, unused_imports 33, noop_method_call 2, and one each of dropping_copy_types, private_interfaces, unused_must_use,
 # unused_mut; dead_code is now 184). Reductions pass and should ratchet this number down in the same commit; increases fail.
 # Note: moving modules into workspace crates widens pub(crate) to pub, which hides dead code (docs/workspace-crates.md).
-DEFAULT_WARNING_BUDGET=223
+# 2026-12-10, crate split S2 (garden-engine): 45 (dead_code 184 -> 21, unused_imports 33 -> 13, private_interfaces 1 -> 6;
+# the rest unchanged). The drop is that widening, not cleanup: a pub item in a library is never dead. The dead code is
+# still there; narrowing the engine's pub back to what other crates use brings those warnings back (crate-split plan 3.7).
+DEFAULT_WARNING_BUDGET=45
 WARNING_BUDGET="${GARDEN_RUST_WARNING_BUDGET:-$DEFAULT_WARNING_BUDGET}"
 
 if ! [[ "$WARNING_BUDGET" =~ ^[0-9]+$ ]]; then
