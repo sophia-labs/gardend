@@ -75,11 +75,6 @@ use std::{
 
 pub mod local_snapshot;
 
-// The tests that reach the engine above the store (S4): this declaration goes up with the move,
-// into the engine's `cell_durability` module.
-#[cfg(test)]
-mod engine_tests;
-
 const CURRENT_FILE: &str = "CURRENT";
 const CURRENT_TMP_FILE: &str = "CURRENT.tmp";
 const SNAP_PREFIX: &str = "snap-";

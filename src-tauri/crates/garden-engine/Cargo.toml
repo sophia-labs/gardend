@@ -16,16 +16,34 @@ path = "src/lib.rs"
 # (`desktop = ["garden-engine/desktop", ...]`), so a build of the root and a build of this crate alone resolve this crate
 # with identical features and compile it once.
 [features]
-desktop = ["dep:tauri", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
+desktop = [
+  "garden-base/desktop",
+  "garden-store/desktop",
+  "dep:tauri",
+  "tauri/wry",
+  "tauri/common-controls-v6",
+  "dep:tauri-plugin-log",
+  "dep:tauri-plugin-opener",
+]
 headless = [
+  "garden-base/headless",
+  "garden-store/headless",
   "dep:env_logger",
   "dep:ulid",
   "dep:aws-config",
   "dep:aws-sdk-dynamodb",
   "dep:aws-smithy-http-client",
 ]
+# The test switches of the crates below, for the tests of the crates above (S3 declares this feature for the engine's
+# own; merge both lists). No shipped build turns it on (scripts/check-test-support.sh).
+test-support = ["garden-base/test-support", "garden-store/test-support"]
 
 [dependencies]
+# The bottom of the workspace (errors, ids, paths, runtime configuration, telemetry, the app-runtime seam) and the
+# durable layer (stores, storage, durability, the journal, the durable plane). Their modules are re-exported from
+# lib.rs under their old names.
+garden-base = { path = "../garden-base", default-features = false }
+garden-store = { path = "../garden-store", default-features = false }
 # The pure document model (minimal edits, block contract, markdown and HTML), a leaf crate.
 garden-docmodel = { path = "../garden-docmodel" }
 garden-ledger = { path = "../garden-ledger" }
@@ -90,6 +108,10 @@ scraper.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# The engine's tests need the test switches of the crates below (`cfg(test)` does not cross crates). Never the root:
+# scripts/check-test-support.sh.
+garden-base = { path = "../garden-base", default-features = false, features = ["test-support"] }
+garden-store = { path = "../garden-store", default-features = false, features = ["test-support"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 # Deterministic current-thread retry scheduler tests use Tokio's paused clock.
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }

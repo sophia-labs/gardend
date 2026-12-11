@@ -1,4 +1,4 @@
-pub(super) fn mcp_arg_string(arguments: &serde_json::Value, keys: &[&str]) -> Option<String> {
+pub fn mcp_arg_string(arguments: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         arguments
             .get(*key)
@@ -9,7 +9,7 @@ pub(super) fn mcp_arg_string(arguments: &serde_json::Value, keys: &[&str]) -> Op
     })
 }
 
-pub(super) fn mcp_arg_string_vec(arguments: &serde_json::Value, keys: &[&str]) -> Vec<String> {
+pub fn mcp_arg_string_vec(arguments: &serde_json::Value, keys: &[&str]) -> Vec<String> {
     keys.iter()
         .find_map(|key| arguments.get(*key))
         .map(|value| match value {
@@ -28,19 +28,19 @@ pub(super) fn mcp_arg_string_vec(arguments: &serde_json::Value, keys: &[&str]) -
         .unwrap_or_default()
 }
 
-pub(super) fn mcp_arg_usize(arguments: &serde_json::Value, keys: &[&str], default: usize) -> usize {
+pub fn mcp_arg_usize(arguments: &serde_json::Value, keys: &[&str], default: usize) -> usize {
     keys.iter()
         .find_map(|key| arguments.get(*key).and_then(serde_json::Value::as_u64))
         .map(|value| value as usize)
         .unwrap_or(default)
 }
 
-pub(super) fn mcp_arg_u64(arguments: &serde_json::Value, keys: &[&str]) -> Option<u64> {
+pub fn mcp_arg_u64(arguments: &serde_json::Value, keys: &[&str]) -> Option<u64> {
     keys.iter()
         .find_map(|key| arguments.get(*key).and_then(serde_json::Value::as_u64))
 }
 
-pub(super) fn mcp_arg_u64_vec(arguments: &serde_json::Value, keys: &[&str]) -> Vec<u64> {
+pub fn mcp_arg_u64_vec(arguments: &serde_json::Value, keys: &[&str]) -> Vec<u64> {
     keys.iter()
         .find_map(|key| arguments.get(*key))
         .map(|value| match value {
@@ -54,20 +54,20 @@ pub(super) fn mcp_arg_u64_vec(arguments: &serde_json::Value, keys: &[&str]) -> V
         .unwrap_or_default()
 }
 
-pub(super) fn mcp_arg_isize(arguments: &serde_json::Value, keys: &[&str], default: isize) -> isize {
+pub fn mcp_arg_isize(arguments: &serde_json::Value, keys: &[&str], default: isize) -> isize {
     keys.iter()
         .find_map(|key| arguments.get(*key).and_then(serde_json::Value::as_i64))
         .map(|value| value as isize)
         .unwrap_or(default)
 }
 
-pub(super) fn mcp_arg_bool(arguments: &serde_json::Value, keys: &[&str], default: bool) -> bool {
+pub fn mcp_arg_bool(arguments: &serde_json::Value, keys: &[&str], default: bool) -> bool {
     keys.iter()
         .find_map(|key| arguments.get(*key).and_then(serde_json::Value::as_bool))
         .unwrap_or(default)
 }
 
-pub(super) fn mcp_query_terms(arguments: &serde_json::Value) -> Result<Vec<String>, String> {
+pub fn mcp_query_terms(arguments: &serde_json::Value) -> Result<Vec<String>, String> {
     if let Some(values) = arguments
         .get("queries")
         .and_then(serde_json::Value::as_array)
@@ -88,28 +88,28 @@ pub(super) fn mcp_query_terms(arguments: &serde_json::Value) -> Result<Vec<Strin
         .ok_or_else(|| "query or queries is required".to_string())
 }
 
-pub(super) fn mcp_required_graph_id(arguments: &serde_json::Value) -> Result<String, String> {
+pub fn mcp_required_graph_id(arguments: &serde_json::Value) -> Result<String, String> {
     mcp_arg_string(arguments, &["graphId", "graph_id"])
         .ok_or_else(|| "graphId is required".to_string())
 }
 
-pub(super) fn mcp_required_document_id(arguments: &serde_json::Value) -> Result<String, String> {
+pub fn mcp_required_document_id(arguments: &serde_json::Value) -> Result<String, String> {
     mcp_arg_string(arguments, &["documentId", "document_id"])
         .ok_or_else(|| "documentId is required".to_string())
 }
 
-pub(super) fn mcp_required_job_id(arguments: &serde_json::Value) -> Result<String, String> {
+pub fn mcp_required_job_id(arguments: &serde_json::Value) -> Result<String, String> {
     mcp_arg_string(arguments, &["job_id", "jobId"]).ok_or_else(|| "job_id is required".to_string())
 }
 
-pub(super) fn mcp_block_target(arguments: &serde_json::Value) -> Result<(String, String), String> {
+pub fn mcp_block_target(arguments: &serde_json::Value) -> Result<(String, String), String> {
     Ok((
         mcp_required_graph_id(arguments)?,
         mcp_required_document_id(arguments)?,
     ))
 }
 
-pub(super) fn mcp_arg_string_with_fallback(
+pub fn mcp_arg_string_with_fallback(
     primary: &serde_json::Value,
     fallback: &serde_json::Value,
     keys: &[&str],
@@ -117,7 +117,7 @@ pub(super) fn mcp_arg_string_with_fallback(
     mcp_arg_string(primary, keys).or_else(|| mcp_arg_string(fallback, keys))
 }
 
-pub(super) fn mcp_arg_bool_with_fallback(
+pub fn mcp_arg_bool_with_fallback(
     primary: &serde_json::Value,
     fallback: &serde_json::Value,
     keys: &[&str],

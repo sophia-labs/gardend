@@ -29,11 +29,11 @@ pub struct EnqueueCrdtOperationInput {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CrdtOperationResult {
-    pub(super) ok: bool,
-    pub(super) value: Option<serde_json::Value>,
-    pub(super) error: Option<String>,
-    pub(super) timing: Option<serde_json::Value>,
+pub struct CrdtOperationResult {
+    pub ok: bool,
+    pub value: Option<serde_json::Value>,
+    pub error: Option<String>,
+    pub timing: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

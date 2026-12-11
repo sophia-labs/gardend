@@ -112,22 +112,15 @@
 // The desktop build compiles the seam but never selects a plane at boot.
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
-pub mod cell;
 pub mod checkpoint;
 pub mod classes;
 pub mod cold;
-#[cfg(test)]
-mod cold_tests;
-#[cfg(test)]
-mod engine_tests;
 pub mod hooks;
 pub mod joined;
 pub mod object;
 pub mod store_tap;
 #[cfg(test)]
 mod store_tap_tests;
-#[cfg(test)]
-mod tests;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -665,7 +658,10 @@ impl PlaneSelection {
     /// it here, before boot: the engine's `headless::durability::select_plane*` do. Without it,
     /// replay refuses a stripped record (`journal::replay::ProfileFiles`). The other planes
     /// replay no journal and ignore it.
-    pub fn with_document_finisher(self, finisher: crate::journal::replay::DocumentFinisher) -> Self {
+    pub fn with_document_finisher(
+        self,
+        finisher: crate::journal::replay::DocumentFinisher,
+    ) -> Self {
         if let Self::Object(plane) = &self {
             plane.set_document_finisher(finisher);
         }

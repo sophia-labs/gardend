@@ -48,7 +48,10 @@ pub fn init() -> Result<TelemetryGuard, String> {
 
 /// [`init`] with its two switches given rather than read (the process-wide subscriber is not
 /// touched here, so a test may call it).
-pub fn init_options(otlp: bool, file: Option<std::ffi::OsString>) -> Result<TelemetryGuard, String> {
+pub fn init_options(
+    otlp: bool,
+    file: Option<std::ffi::OsString>,
+) -> Result<TelemetryGuard, String> {
     if !otlp && file.is_none() {
         return Ok(TelemetryGuard(None));
     }

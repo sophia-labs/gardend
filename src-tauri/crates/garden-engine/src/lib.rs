@@ -4,9 +4,12 @@
 pub mod active_documents;
 pub mod agent_self_image;
 pub mod agent_status;
-pub mod app_error;
-pub mod app_error_codes;
-pub mod app_runtime;
+#[doc(hidden)]
+pub use garden_base::app_error;
+#[doc(hidden)]
+pub use garden_base::app_error_codes;
+#[doc(hidden)]
+pub use garden_base::app_runtime;
 pub mod artifact_ingest_payloads;
 pub mod artifact_ingest_service;
 pub mod artifact_ingest_title;
@@ -18,17 +21,29 @@ pub mod artifact_text_layer;
 mod artifact_text_layer_tests;
 pub mod artifact_text_service;
 pub mod artifact_upload_service;
+#[doc(hidden)]
 #[cfg(feature = "headless")]
-pub mod capture_event;
-pub mod cell_boot;
-pub mod cell_durability;
-pub mod cell_durability_trace;
+pub use garden_store::capture_event;
+#[doc(hidden)]
+pub use garden_store::cell_boot;
+/// `garden_store::cell_durability`, and its tests that reach the engine.
+pub mod cell_durability {
+    pub use garden_store::cell_durability::*;
+
+    #[cfg(test)]
+    mod engine_tests;
+}
+#[doc(hidden)]
+pub use garden_base::cell_durability_trace;
 pub mod cell_graph_boundary;
-pub mod cell_lease;
-pub mod cell_lifecycle;
+#[doc(hidden)]
+pub use garden_base::cell_lifecycle;
+#[doc(hidden)]
+pub use garden_store::cell_lease;
 pub mod cell_registry_authority;
 pub mod chat_persistence;
-pub mod clock;
+#[doc(hidden)]
+pub use garden_base::clock;
 pub mod comment_authorship;
 pub mod comment_reader_keys;
 pub mod conversation_archive;
@@ -36,7 +51,8 @@ pub mod crdt_engine;
 pub mod crdt_operation_audit;
 pub mod crdt_operation_journal;
 pub mod crdt_operation_queue;
-pub mod crdt_operation_types;
+#[doc(hidden)]
+pub use garden_base::crdt_operation_types;
 pub mod crdt_projection_flush;
 pub mod crdt_queue;
 pub mod crdt_timing;
@@ -67,8 +83,10 @@ pub mod document_incarnation_store;
 pub mod document_legacy_history;
 pub mod document_mcp_blocks;
 pub mod document_mcp_service;
-pub mod document_mcp_write_payloads;
-pub mod duration_text;
+#[doc(hidden)]
+pub use garden_base::duration_text;
+#[doc(hidden)]
+pub use garden_store::document_mcp_write_payloads;
 #[cfg(test)]
 mod integrity_mcp_tests;
 pub mod loopback_commit_routes;
@@ -78,8 +96,10 @@ pub mod self_update;
 /// `gardend serve|url|token|service`: running your own Sophia.
 #[cfg(not(feature = "desktop"))]
 pub mod selfhost;
-pub mod storage_format;
-pub mod telemetry;
+#[doc(hidden)]
+pub use garden_base::storage_format;
+#[doc(hidden)]
+pub use garden_base::telemetry;
 // ADDITIVE Meaningful-Object projection path — a parallel, tested alternative to
 // the production materializer. `save_document` does NOT call it (it is exercised
 // by the parity tests + is the drop-in a future switch would use), so its public
@@ -99,8 +119,24 @@ pub mod document_tombstone_store;
 pub mod document_trash_service;
 pub mod document_types;
 pub mod document_ydoc_projection;
-/// The `DurablePlane` seam: where a cell's state survives (cloud-4 storage design).
-pub mod durable_plane;
+/// The `DurablePlane` seam: where a cell's state survives (cloud-4 storage design). It is `garden_store::durable_plane`,
+/// and what of it stays in the engine: the cell's own tasks (`cell`: the checkpointer and the stop sequence flush the
+/// app's rooms) and the tests that reach the engine (`cold_tests`, `joined::tests`).
+pub mod durable_plane {
+    pub use garden_store::durable_plane::*;
+
+    pub mod cell;
+    #[cfg(test)]
+    mod cold_tests;
+
+    /// `garden_store::durable_plane::joined`, and its tests (one drives the engine's rooms).
+    pub mod joined {
+        pub use garden_store::durable_plane::joined::*;
+
+        #[cfg(test)]
+        mod tests;
+    }
+}
 /// The board layout engine (ELK on QuickJS), used by the whiteboard's `layout` move.
 pub mod elk;
 pub mod emporium;
@@ -151,14 +187,22 @@ pub mod hosted_navigation_projection;
 pub mod hosted_oauth;
 pub mod hosted_search_projection;
 pub mod hosted_wire_projection;
-pub mod ids;
+#[doc(hidden)]
+pub use garden_base::ids;
 pub mod ingestion_approach_static;
 pub mod ingestion_approach_types;
 pub mod ingestion_approaches;
-/// The write journal behind the durable plane (cloud-4 storage design, section 5 row 4).
-pub mod journal;
-pub mod json_utils;
-pub mod jsonl_mutation_lock;
+/// The write journal behind the durable plane (cloud-4 storage design, section 5 row 4). It is `garden_store::journal`,
+/// and `derive`: replay's document finisher, which needs the engine's projection.
+pub mod journal {
+    pub use garden_store::journal::*;
+
+    pub mod derive;
+}
+#[doc(hidden)]
+pub use garden_base::json_utils;
+#[doc(hidden)]
+pub use garden_store::jsonl_mutation_lock;
 pub mod kg_ultra_intuition_mo;
 pub mod lme_recall_benchmark;
 pub mod local_crdt_jobs;
@@ -262,7 +306,8 @@ pub mod loopback_web_import_routes;
 pub mod loopback_wire_routes;
 pub mod loopback_workspace_document_routes;
 pub mod loopback_workspace_scopes;
-pub mod mcp_arg_utils;
+#[doc(hidden)]
+pub use garden_base::mcp_arg_utils;
 pub mod mcp_block_mutation_service;
 pub mod mcp_block_payloads;
 pub mod mcp_delete_service;
@@ -355,12 +400,16 @@ pub mod pending_upload_service;
 pub mod process_utils;
 pub mod profile_lock;
 pub mod profile_metadata_db;
-pub mod profile_paths;
-pub mod profile_rdf_store_service;
+#[doc(hidden)]
+pub use garden_base::profile_paths;
+#[doc(hidden)]
+pub use garden_store::profile_rdf_store_service;
 pub mod profile_service;
 pub mod public_mode;
-pub mod rdf;
-pub mod rdf_authority;
+#[doc(hidden)]
+pub use garden_base::rdf;
+#[doc(hidden)]
+pub use garden_base::rdf_authority;
 pub mod rdf_document_tree;
 pub mod rdf_document_tree_terms;
 pub mod rdf_document_tree_text;
@@ -371,7 +420,8 @@ pub mod rdf_query_service;
 pub mod rdf_record_materializer;
 pub mod rdf_seed_service;
 pub mod rdf_service;
-pub mod rdf_store_service;
+#[doc(hidden)]
+pub use garden_store::rdf_store_service;
 pub mod rdf_wire_materializer;
 pub mod rdf_workspace_entity_triples;
 pub mod rdf_workspace_materializer;
@@ -385,7 +435,8 @@ pub mod restore_guard;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod restore_point_dedupe_store_tests;
 pub mod runtime_capabilities;
-pub mod runtime_config;
+#[doc(hidden)]
+pub use garden_base::runtime_config;
 pub mod salience_config_projection;
 pub mod salience_important_blocks;
 pub mod salience_mcp_inputs;
@@ -441,11 +492,15 @@ pub mod sparql_admission;
 pub mod sparql_cursor;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod sparql_lease_tests;
-pub mod storage;
-pub mod storage_atomic;
-pub mod storage_file_ops;
+#[doc(hidden)]
+pub use garden_base::storage_atomic;
+#[doc(hidden)]
+pub use garden_store::storage;
+#[doc(hidden)]
+pub use garden_store::storage_file_ops;
 pub mod tauri_runtime;
-pub mod text_utils;
+#[doc(hidden)]
+pub use garden_base::text_utils;
 pub mod time_travel_interval_scheduler;
 pub mod time_travel_mcp;
 pub mod time_travel_paths;
@@ -487,7 +542,8 @@ pub mod workspace_document_projection;
 pub mod workspace_entity_projection;
 pub mod workspace_projection_service;
 pub mod workspace_record_store;
-pub mod ydoc_paths;
+#[doc(hidden)]
+pub use garden_base::ydoc_paths;
 pub mod youtube_transcript_format;
 pub mod youtube_transcript_service;
 pub mod youtube_transcript_sources;

@@ -2540,7 +2540,9 @@ mod tests {
             Some(42),
             GraphInteractionPayload::Write(GraphWritePayload {
                 op: GraphWriteOp::SparqlUpdate,
-                tool_name: Some(ToolName::new("sparql_query", |name| name == "sparql_query").unwrap()),
+                tool_name: Some(
+                    ToolName::new("sparql_query", |name| name == "sparql_query").unwrap(),
+                ),
                 triples_added: Some(3),
                 triples_removed: Some(1),
                 bytes: Some(256),

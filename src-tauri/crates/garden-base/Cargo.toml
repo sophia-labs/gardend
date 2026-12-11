@@ -1,0 +1,47 @@
+[package]
+name = "garden-base"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The bottom of the garden workspace: errors, ids, clocks, paths, runtime configuration, RDF names, the atomic storage primitives, telemetry and the app-runtime seam (Tauri on desktop, a small native facade in gardend)."
+
+[lib]
+name = "garden_base"
+path = "src/lib.rs"
+
+# The same two features every member declares (docs/workspace-crates.md). Only `app_runtime` tells them apart here: the
+# desktop build's runtime is Tauri's (wry), the headless build's the native facade.
+[features]
+desktop = ["dep:tauri", "tauri/wry", "tauri/common-controls-v6"]
+headless = []
+# The `cfg(test)` switches that tests of the crates above depend on (telemetry's in-memory span capture, plain fsync
+# instead of F_FULLFSYNC, the sync counters). Dev-dependencies above turn it on; no shipped build does
+# (scripts/check-test-support.sh). This crate's lib.rs refuses it in a release build.
+test-support = ["opentelemetry_sdk/testing"]
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+log.workspace = true
+opentelemetry.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+oxigraph.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { workspace = true, optional = true }
+tokio.workspace = true
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+# cell_lifecycle's tests use Tokio's paused clock.
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }
+# telemetry's tests drive a real axum Router with `ServiceExt::oneshot`.
+tower.workspace = true
+uuid.workspace = true

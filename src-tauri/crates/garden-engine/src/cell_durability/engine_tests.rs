@@ -89,11 +89,10 @@ fn create_once_admission_roundtrips_through_actual_flush_and_hydration() {
     let restored_path =
         crate::crdt_engine::create_once::admission_path(&restored_graph, "page").unwrap();
     assert_eq!(fs::read(restored_path).unwrap(), expected);
-    assert!(crate::crdt_engine::create_once::retain_admission_for_test(
-        &restored_graph,
-        "page"
-    )
-    .is_err());
+    assert!(
+        crate::crdt_engine::create_once::retain_admission_for_test(&restored_graph, "page")
+            .is_err()
+    );
     let _ = fs::remove_dir_all(root);
 }
 

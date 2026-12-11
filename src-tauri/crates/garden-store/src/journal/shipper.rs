@@ -17,7 +17,7 @@ use crate::durable_plane::JournalSeq;
 
 /// `batch` as two batches, cut at the frame boundary nearest its middle byte: `None` for a
 /// batch of one record. Frames are `[u32 LE body length][body]`.
-pub(super) fn split_batch(batch: &Batch) -> Option<(Batch, Batch)> {
+pub fn split_batch(batch: &Batch) -> Option<(Batch, Batch)> {
     let count = batch.last_seq.0.checked_sub(batch.first_seq.0)? + 1;
     if count < 2 {
         return None;
@@ -62,12 +62,12 @@ pub(super) fn split_batch(batch: &Batch) -> Option<(Batch, Batch)> {
 
 /// How much of a too-large frame one `journal.part` record carries: the spill size less room
 /// for the part's own header (a few hundred bytes), so a part's frame never passes it.
-pub(super) fn part_payload_bytes(config: &JournalConfig) -> usize {
+pub fn part_payload_bytes(config: &JournalConfig) -> usize {
     let spill = config.spill_bytes.max(2);
     spill.saturating_sub((spill / 2).min(4096)).max(1)
 }
 
-pub(super) fn wall_ms() -> u64 {
+pub fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
@@ -75,116 +75,116 @@ pub(super) fn wall_ms() -> u64 {
 }
 
 /// What the journal's handle and its shipper thread share.
-pub(super) struct Shared {
-    pub(super) config: JournalConfig,
-    pub(super) origin: OriginId,
-    pub(super) sink: Arc<dyn JournalSink>,
-    pub(super) fence: Fence,
-    pub(super) state: Mutex<State>,
+pub struct Shared {
+    pub config: JournalConfig,
+    pub origin: OriginId,
+    pub sink: Arc<dyn JournalSink>,
+    pub fence: Fence,
+    pub state: Mutex<State>,
     /// Wakes the shipper: a record, a waiter, a cut, a checkpoint, a stop.
-    pub(super) wake: Condvar,
+    pub wake: Condvar,
     /// Wakes blocking waiters: progress or failure.
-    pub(super) progress: Condvar,
+    pub progress: Condvar,
     /// Wakes the lag watch ([`watch_lag`]): a record, a publication, a stop.
-    pub(super) lag_wake: Condvar,
+    pub lag_wake: Condvar,
     /// What async waiters and the write path watch.
-    pub(super) status: watch::Sender<JournalStatus>,
+    pub status: watch::Sender<JournalStatus>,
     /// The highest durable sequence, readable without the lock.
-    pub(super) durable_hint: AtomicU64,
+    pub durable_hint: AtomicU64,
     /// Whether the last published status said `lagging` (for the lag watch and the log
     /// line at each transition; lag itself is computed from the clock).
-    pub(super) lag_published: AtomicBool,
+    pub lag_published: AtomicBool,
 }
 
 /// A sealed batch that has not been committed yet.
-pub(super) struct Pending {
-    pub(super) batch: Arc<Batch>,
+pub struct Pending {
+    pub batch: Arc<Batch>,
     /// When its first record was sequenced.
-    pub(super) oldest: Instant,
+    pub oldest: Instant,
 }
 
 /// The batch records are being added to.
 #[derive(Default)]
-pub(super) struct Open {
-    pub(super) bytes: Vec<u8>,
+pub struct Open {
+    pub bytes: Vec<u8>,
     /// 0 when empty (sequence numbers start at 1).
-    pub(super) first_seq: u64,
-    pub(super) last_seq: u64,
-    pub(super) oldest: Option<Instant>,
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub oldest: Option<Instant>,
     /// When the first `durable()` waiter for a record in this batch arrived.
-    pub(super) waiter_since: Option<Instant>,
+    pub waiter_since: Option<Instant>,
 }
 
 impl Open {
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.first_seq == 0
     }
 
-    pub(super) fn holds(&self, seq: u64) -> bool {
+    pub fn holds(&self, seq: u64) -> bool {
         !self.is_empty() && seq >= self.first_seq && seq <= self.last_seq
     }
 }
 
-pub(super) struct State {
+pub struct State {
     /// The epoch batches are sealed under.
-    pub(super) epoch: u64,
+    pub epoch: u64,
     /// The next sequence number to issue.
-    pub(super) next_seq: u64,
+    pub next_seq: u64,
     /// A record has been sequenced (so the start point can no longer move).
-    pub(super) started: bool,
-    pub(super) clock: HlcClock,
-    pub(super) open: Open,
+    pub started: bool,
+    pub clock: HlcClock,
+    pub open: Open,
     /// Sealed, uncommitted batches in sequence order; the front may be in flight.
-    pub(super) sealed: VecDeque<Pending>,
+    pub sealed: VecDeque<Pending>,
     /// The last sequence of the batch being appended right now.
-    pub(super) in_flight: Option<u64>,
+    pub in_flight: Option<u64>,
     /// Every record at or below is committed in the sink or covered by a checkpoint.
-    pub(super) durable: u64,
+    pub durable: u64,
     /// The last sequence whose record changed the disk: anything but a checkpoint marker
     /// (an ingest barrier counts, it stands for a bulk load). What `JournalCut::effects`
     /// reports.
-    pub(super) last_effect: u64,
+    pub last_effect: u64,
     /// The highest committed checkpoint watermark.
-    pub(super) checkpointed: u64,
+    pub checkpointed: u64,
     /// A sink truncation owed before the next append.
-    pub(super) truncate_to: Option<u64>,
+    pub truncate_to: Option<u64>,
     /// Ingest barriers not yet covered by a checkpoint, in order. Batches after the first
     /// one are held.
-    pub(super) barriers: VecDeque<u64>,
+    pub barriers: VecDeque<u64>,
     /// Terminal: nothing more ships and every waiter is answered with it.
-    pub(super) failure: Option<String>,
+    pub failure: Option<String>,
     /// The failure was the sink refusing this process's fence: a successor holds the graph.
-    pub(super) fenced: bool,
+    pub fenced: bool,
     /// The most recent retryable sink error, cleared by the next success.
-    pub(super) last_error: Option<String>,
-    pub(super) closing: bool,
-    pub(super) abandon: bool,
-    pub(super) running: bool,
-    pub(super) retry_at: Option<Instant>,
-    pub(super) backoff: Duration,
+    pub last_error: Option<String>,
+    pub closing: bool,
+    pub abandon: bool,
+    pub running: bool,
+    pub retry_at: Option<Instant>,
+    pub backoff: Duration,
     /// Bytes sequenced and not yet committed (open and sealed).
-    pub(super) unshipped_bytes: usize,
+    pub unshipped_bytes: usize,
     /// The first record whose effect reached no file and never will in this process (a room
     /// evicted with journaled edits its sidecar lacks): no checkpoint may claim it, so the
     /// journal keeps it for replay. Cleared only by a restart.
-    pub(super) lost_floor: Option<u64>,
+    pub lost_floor: Option<u64>,
     /// The journal no committed checkpoint covers yet, oldest first, in spans of records
     /// sequenced within a second of each other: what the periodic checkpoint's triggers read
     /// (bytes above the watermark, age of the oldest record above it). Checkpoint markers are
     /// left out (they change nothing), so a quiet cell never owes a checkpoint for its own
     /// last commit.
-    pub(super) uncovered: VecDeque<UncoveredSpan>,
+    pub uncovered: VecDeque<UncoveredSpan>,
     /// A checkpoint cut was taken since the newest span began: the next record starts a new
     /// span, so the cut's watermark always falls on a span boundary.
-    pub(super) uncovered_break: bool,
+    pub uncovered_break: bool,
 }
 
 /// Records sequenced together that no checkpoint covers yet (see [`State::uncovered`]).
 #[derive(Debug, Clone, Copy)]
-pub(super) struct UncoveredSpan {
-    pub(super) last_seq: u64,
-    pub(super) bytes: u64,
-    pub(super) since: Instant,
+pub struct UncoveredSpan {
+    pub last_seq: u64,
+    pub bytes: u64,
+    pub since: Instant,
 }
 
 /// How long a span of uncovered records may grow before a new one starts.
@@ -198,7 +198,7 @@ fn earliest(current: Option<Instant>, candidate: Instant) -> Option<Instant> {
 }
 
 impl State {
-    pub(super) fn new(config: &JournalConfig, epoch: u64) -> State {
+    pub fn new(config: &JournalConfig, epoch: u64) -> State {
         State {
             epoch,
             next_seq: 1,
@@ -228,7 +228,7 @@ impl State {
     }
 
     /// Count `bytes` of effect records ending at `last` toward the uncovered journal.
-    pub(super) fn note_uncovered(&mut self, last: u64, bytes: u64, now: Instant) {
+    pub fn note_uncovered(&mut self, last: u64, bytes: u64, now: Instant) {
         if !self.uncovered_break {
             if let Some(span) = self.uncovered.back_mut() {
                 if now.saturating_duration_since(span.since) < UNCOVERED_SPAN {
@@ -248,7 +248,7 @@ impl State {
 
     /// Bytes of effect records no committed checkpoint covers, and when the oldest of them
     /// was sequenced.
-    pub(super) fn uncovered_totals(&self) -> (u64, Option<Instant>) {
+    pub fn uncovered_totals(&self) -> (u64, Option<Instant>) {
         let bytes = self
             .uncovered
             .iter()
@@ -257,14 +257,14 @@ impl State {
     }
 
     /// The last sequence issued (0: none).
-    pub(super) fn issued(&self) -> u64 {
+    pub fn issued(&self) -> u64 {
         self.next_seq - 1
     }
 
     /// The status as of `now`. `lagging` is a function of the clock: the oldest unshipped
     /// record is at least `lag_bound` old. It is computed whenever the status is read or
     /// published, never set by the shipper, which may be blocked inside a request.
-    pub(super) fn status(&self, now: Instant, lag_bound: Duration) -> JournalStatus {
+    pub fn status(&self, now: Instant, lag_bound: Duration) -> JournalStatus {
         JournalStatus {
             issued: self.issued(),
             durable: self.durable,
@@ -279,12 +279,12 @@ impl State {
     }
 
     /// Whether the oldest unshipped record is at least `lag_bound` old at `now`.
-    pub(super) fn lagging_at(&self, now: Instant, lag_bound: Duration) -> bool {
+    pub fn lagging_at(&self, now: Instant, lag_bound: Duration) -> bool {
         self.oldest_unshipped()
             .is_some_and(|oldest| now.saturating_duration_since(oldest) >= lag_bound)
     }
 
-    pub(super) fn oldest_unshipped(&self) -> Option<Instant> {
+    pub fn oldest_unshipped(&self) -> Option<Instant> {
         self.sealed
             .front()
             .map(|pending| pending.oldest)
@@ -298,13 +298,7 @@ impl State {
     /// ones into `journal.part` records), so no batch is either. Why a call may span batches,
     /// and why a prefix that ends inside one is still a state a disk could hold: the module
     /// documentation of `journal` ("Batches and calls").
-    pub(super) fn push(
-        &mut self,
-        config: &JournalConfig,
-        first: u64,
-        frames: Vec<Vec<u8>>,
-        now: Instant,
-    ) {
+    pub fn push(&mut self, config: &JournalConfig, first: u64, frames: Vec<Vec<u8>>, now: Instant) {
         for (offset, frame) in frames.into_iter().enumerate() {
             let seq = first + offset as u64;
             if !self.open.is_empty() && self.open.bytes.len() + frame.len() > config.spill_bytes {
@@ -324,7 +318,7 @@ impl State {
     }
 
     /// Seal the open batch, if it holds anything, onto the queue.
-    pub(super) fn seal_open(&mut self) {
+    pub fn seal_open(&mut self) {
         if self.open.is_empty() {
             return;
         }
@@ -344,7 +338,7 @@ impl State {
 
     /// The next batch the shipper may send: the oldest sealed one, unless an ingest
     /// barrier before it holds it.
-    pub(super) fn next_shippable(&self) -> Option<Arc<Batch>> {
+    pub fn next_shippable(&self) -> Option<Arc<Batch>> {
         let front = self.sealed.front()?;
         match self.barriers.front() {
             Some(barrier) if front.batch.first_seq.0 > *barrier => None,
@@ -355,7 +349,7 @@ impl State {
     /// Whether the open batch is due by time: 2 ms after its first waiter, or 250 ms after
     /// its first record when nobody waits (both configurable). The size cut happens when
     /// records are added.
-    pub(super) fn open_due(&self, config: &JournalConfig, now: Instant) -> bool {
+    pub fn open_due(&self, config: &JournalConfig, now: Instant) -> bool {
         if self.open.is_empty() {
             return false;
         }
@@ -374,7 +368,7 @@ impl State {
     }
 
     /// When the shipper must look again with nothing new arriving.
-    pub(super) fn next_deadline(&self, config: &JournalConfig) -> Option<Instant> {
+    pub fn next_deadline(&self, config: &JournalConfig) -> Option<Instant> {
         let mut deadline = None;
         if self.sealed.is_empty() && !self.open.is_empty() {
             if let Some(since) = self.open.waiter_since {
@@ -393,7 +387,7 @@ impl State {
     /// Replace the front sealed batch (which starts at `first`) by two batches cut at the
     /// record boundary nearest its middle byte. `false` when it holds one record (or is not the
     /// front any more, or cannot be read as frames).
-    pub(super) fn split_front(&mut self, first: u64) -> bool {
+    pub fn split_front(&mut self, first: u64) -> bool {
         let Some(front) = self.sealed.front() else {
             return false;
         };
@@ -417,7 +411,7 @@ impl State {
     }
 
     /// The batch ending at `last` committed.
-    pub(super) fn committed(&mut self, last: u64) {
+    pub fn committed(&mut self, last: u64) {
         if self
             .sealed
             .front()
@@ -435,7 +429,7 @@ impl State {
     /// A checkpoint covering every record at or below `watermark` committed: those
     /// records are durable, their batches need not ship, the sink may drop them, and the
     /// barriers they include are released.
-    pub(super) fn covered_through(&mut self, watermark: u64) {
+    pub fn covered_through(&mut self, watermark: u64) {
         self.checkpointed = self.checkpointed.max(watermark);
         self.durable = self.durable.max(watermark);
         let in_flight = self.in_flight;
@@ -473,14 +467,14 @@ impl State {
 }
 
 impl Shared {
-    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
+    pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Tell every watcher what changed. The status is computed as of now, lag included.
-    pub(super) fn publish(&self, state: &State) {
+    pub fn publish(&self, state: &State) {
         self.durable_hint.store(state.durable, Ordering::Release);
         let status = state.status(Instant::now(), self.config.lag_bound);
         let was_lagging = self.lag_published.swap(status.lagging, Ordering::AcqRel);
@@ -500,7 +494,7 @@ impl Shared {
     }
 
     /// Stop for good.
-    pub(super) fn fail(&self, state: &mut State, reason: String) {
+    pub fn fail(&self, state: &mut State, reason: String) {
         if state.failure.is_none() {
             log::error!("journal stopped: {reason}");
             state.failure = Some(reason);
@@ -514,7 +508,7 @@ impl Shared {
     /// than the spill size travels as `journal.part` records, one sequence number each, the
     /// slices of its whole frame in order. On an encoding error nothing changes and the
     /// reason is returned.
-    pub(super) fn push_records(
+    pub fn push_records(
         &self,
         state: &mut State,
         prepared: &[Prepared<'_>],
@@ -576,7 +570,7 @@ impl Shared {
 
     /// Sequence an ingest barrier: it ends its batch, and every later batch is held until
     /// a checkpoint covers it.
-    pub(super) fn push_barrier(
+    pub fn push_barrier(
         &self,
         state: &mut State,
         store: Option<&str>,
@@ -614,7 +608,7 @@ fn recovered(config: &JournalConfig, state: &mut State) {
 }
 
 /// The shipper thread.
-pub(super) fn run(shared: Arc<Shared>) {
+pub fn run(shared: Arc<Shared>) {
     let mut state = shared.lock();
     state.running = true;
     loop {
@@ -746,7 +740,7 @@ pub(super) fn run(shared: Arc<Shared>) {
 /// crosses the bound, so `status()` readers and `subscribe()` watchers both learn it while
 /// the shipper is blocked inside a request to a sink that hangs. It sleeps until the next
 /// deadline, or until a record, a publication or a stop wakes it, and never touches the sink.
-pub(super) fn watch_lag(shared: Arc<Shared>) {
+pub fn watch_lag(shared: Arc<Shared>) {
     let bound = shared.config.lag_bound;
     let mut state = shared.lock();
     loop {

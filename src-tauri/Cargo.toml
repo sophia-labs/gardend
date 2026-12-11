@@ -39,7 +39,14 @@ required-features = ["headless"]
 
 # The ledger crate (W5) lives beside the app; the root package depends on it from W6 (the ledger room).
 [workspace]
-members = ["crates/garden-docmodel", "crates/garden-ledger", "crates/garden-text", "crates/garden-engine"]
+members = [
+  "crates/garden-base",
+  "crates/garden-docmodel",
+  "crates/garden-ledger",
+  "crates/garden-text",
+  "crates/garden-store",
+  "crates/garden-engine",
+]
 # Vendored crates patched in below are path dependencies, never members.
 exclude = ["vendor"]
 

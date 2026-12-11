@@ -2753,6 +2753,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "garden-base"
+version = "0.1.4"
+dependencies = [
+ "axum",
+ "futures-util",
+ "log",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "oxigraph",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "garden-docmodel"
 version = "0.1.4"
 dependencies = [
@@ -2786,8 +2808,10 @@ dependencies = [
  "flate2",
  "fs4",
  "futures-util",
+ "garden-base",
  "garden-docmodel",
  "garden-ledger",
+ "garden-store",
  "garden-text",
  "hmac 0.12.1",
  "image",
@@ -2853,6 +2877,32 @@ dependencies = [
  "serde_json",
  "serde_json_canonicalizer",
  "tempfile",
+]
+
+[[package]]
+name = "garden-store"
+version = "0.1.4"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "fs4",
+ "garden-base",
+ "garden-ledger",
+ "log",
+ "oxigraph",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "ulid",
+ "ureq",
+ "url",
+ "uuid",
+ "yrs",
+ "zstd",
 ]
 
 [[package]]

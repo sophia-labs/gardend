@@ -107,7 +107,6 @@
 // Nothing outside the tests calls the journal until the write-path lane wires it.
 #![cfg_attr(not(test), allow(dead_code))]
 
-pub mod derive;
 pub mod document_record;
 pub mod file_sink;
 pub mod http_sink;

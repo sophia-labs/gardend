@@ -2204,18 +2204,14 @@ mod route {
         token: Arc<String>,
     }
 
-    pub(super) struct ReferenceRoute {
-        pub(super) objects_url: String,
-        pub(super) pointer_url: String,
+    pub struct ReferenceRoute {
+        pub objects_url: String,
+        pub pointer_url: String,
         runtime: Option<tokio::runtime::Runtime>,
     }
 
     impl ReferenceRoute {
-        pub(super) fn start(
-            objects: Arc<DirObjectStore>,
-            pointer: Arc<FilePointer>,
-            token: &str,
-        ) -> Self {
+        pub fn start(objects: Arc<DirObjectStore>, pointer: Arc<FilePointer>, token: &str) -> Self {
             let state = RouteState {
                 objects,
                 pointer,
