@@ -105,9 +105,14 @@ mod tests {
 
     #[test]
     fn storage_format_pins_every_per_store_schema_version() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Every crate's source: the base's, the store's and the engine's (a version pinned in any is a stored format).
         let mut found = Vec::new();
-        scan(&root, &root, &mut found);
+        for crate_dir in ["", "../garden-store", "../garden-engine"] {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(crate_dir)
+                .join("src");
+            scan(&root, &root, &mut found);
+        }
         found.sort();
         let mut pinned: Vec<String> = PINNED_AT_FORMAT_1.iter().map(|s| s.to_string()).collect();
         pinned.sort();
