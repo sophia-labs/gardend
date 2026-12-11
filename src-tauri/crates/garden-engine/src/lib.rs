@@ -121,13 +121,12 @@ pub mod document_types;
 pub mod document_ydoc_projection;
 /// The `DurablePlane` seam: where a cell's state survives (cloud-4 storage design). It is `garden_store::durable_plane`,
 /// and what of it stays in the engine: the cell's own tasks (`cell`: the checkpointer and the stop sequence flush the
-/// app's rooms) and the tests that reach the engine (`cold_tests`, `joined::tests`).
+/// app's rooms) and the tests that reach the engine (`joined::tests`). Its tests that reach the app (`cold_tests`,
+/// `engine_tests`, `tests`) are declared by garden-app's `durable_plane` (S3).
 pub mod durable_plane {
     pub use garden_store::durable_plane::*;
 
     pub mod cell;
-    #[cfg(test)]
-    mod cold_tests;
 
     /// `garden_store::durable_plane::joined`, and its tests (one drives the engine's rooms).
     pub mod joined {

@@ -34,8 +34,10 @@ headless = [
   "dep:aws-sdk-dynamodb",
   "dep:aws-smithy-http-client",
 ]
-# The test switches of the crates below, for the tests of the crates above (S3 declares this feature for the engine's
-# own; merge both lists). No shipped build turns it on (scripts/check-test-support.sh).
+
+# Test helpers (the mock app handle, the process-wide profile mutex, and the `cfg(test)` switches that tests of the crates above
+# depend on: plain fsync instead of F_FULLFSYNC, fixtures). `garden-app`'s dev-dependency turns it on; no shipped build does
+# (scripts/check-test-support.sh).
 test-support = ["garden-base/test-support", "garden-store/test-support"]
 
 [dependencies]
