@@ -113,6 +113,7 @@
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
 pub mod cell;
+pub mod checkpoint;
 pub mod classes;
 pub mod cold;
 #[cfg(test)]

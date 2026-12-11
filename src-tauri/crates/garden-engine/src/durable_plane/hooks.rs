@@ -583,7 +583,7 @@ pub fn request_checkpoint(plane: &JoinedPlane) {
                     break;
                 }
                 let result = plane.run_checkpoint(
-                    super::cell::CheckpointReason::Barrier,
+                    super::checkpoint::CheckpointReason::Barrier,
                     crate::cell_durability_trace::FlushTrigger::PostImport,
                 );
                 if let Err(error) = result {

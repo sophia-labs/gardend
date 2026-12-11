@@ -219,7 +219,7 @@ struct Joined {
     /// The stop sequence has begun: no new write is admitted (`hooks::admit_write`).
     stopping: AtomicBool,
     /// What the checkpoints of this process did, for `/health` and the periodic trigger.
-    checkpoints: Mutex<super::cell::CheckpointLedger>,
+    checkpoints: Mutex<super::checkpoint::CheckpointLedger>,
 }
 
 /// The cloud-4 durable plane: object checkpoints joined with the write
@@ -365,7 +365,7 @@ impl JoinedPlane {
                 strict_timeout: Mutex::new(reply_timeout.max(Duration::from_secs(120))),
                 checkpoint_requested: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
-                checkpoints: Mutex::new(super::cell::CheckpointLedger::default()),
+                checkpoints: Mutex::new(super::checkpoint::CheckpointLedger::default()),
             }),
         })
     }
@@ -381,7 +381,7 @@ impl JoinedPlane {
     }
 
     /// What the checkpoints of this process did.
-    pub fn checkpoint_ledger(&self) -> MutexGuard<'_, super::cell::CheckpointLedger> {
+    pub fn checkpoint_ledger(&self) -> MutexGuard<'_, super::checkpoint::CheckpointLedger> {
         lock(&self.inner.checkpoints)
     }
 
@@ -397,7 +397,7 @@ impl JoinedPlane {
     /// exits with its fence code whichever half learnt it first.
     pub fn run_checkpoint(
         &self,
-        reason: super::cell::CheckpointReason,
+        reason: super::checkpoint::CheckpointReason,
         trigger: crate::cell_durability_trace::FlushTrigger,
     ) -> Result<
         (

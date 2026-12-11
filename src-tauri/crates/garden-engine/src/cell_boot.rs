@@ -256,7 +256,7 @@ pub fn timings() -> BootTimings {
 }
 
 /// The `cell` object `/health` carries on an armed cell, without the plane's own part (the
-/// journal and the checkpoints: `durable_plane::cell::health_json` adds them).
+/// journal and the checkpoints: `durable_plane::checkpoint::add_plane_json` adds them).
 pub fn boot_json() -> serde_json::Value {
     let load = |atomic: &AtomicU64| atomic.load(Ordering::Acquire);
     let phase = phase();
@@ -358,7 +358,7 @@ pub fn serve_boot_status() -> Result<SocketAddr, String> {
 async fn boot_health() -> axum::response::Response {
     use axum::response::IntoResponse;
     let mut cell = boot_json();
-    crate::durable_plane::cell::add_plane_json(&mut cell, None);
+    crate::durable_plane::checkpoint::add_plane_json(&mut cell, None);
     (
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         axum::Json(serde_json::json!({
