@@ -18,8 +18,8 @@ const errors = []
 // Single-process profile-dir lock: the lock module must exist and the
 // runtime must actually acquire it. Without this, two Tauri instances on the
 // same profile dir would corrupt Y.Docs / Oxigraph stores silently.
-const profileLockPath = path.join(tauriRoot, 'src/profile_lock.rs')
-const tauriRuntimePath = path.join(tauriRoot, 'src/tauri_runtime.rs')
+const profileLockPath = path.join(tauriRoot, 'crates/garden-engine/src/profile_lock.rs')
+const tauriRuntimePath = path.join(tauriRoot, 'crates/garden-engine/src/tauri_runtime.rs')
 try {
   await fs.access(profileLockPath)
 } catch {
