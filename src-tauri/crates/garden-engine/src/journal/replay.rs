@@ -80,6 +80,12 @@ pub trait StoreApplier: Send + Sync {
     }
 }
 
+/// Makes a replayed document record whole and the derived files that hang off it true again:
+/// `journal::derive::finish_document_record`, in the engine (it re-projects the record's Y.Doc
+/// state, which the store cannot). The engine gives it to the plane it selects
+/// (`PlaneSelection::with_document_finisher`); see [`ProfileFiles`] for a replay without one.
+pub type DocumentFinisher = fn(&Path, &str) -> Result<(), String>;
+
 /// Sees every record after its applier ran: telemetry, and the tests' witness.
 pub trait ReplayObserver: Send + Sync {
     fn applied(&self, seq: JournalSeq, record: &Record<'_>);
@@ -94,6 +100,8 @@ pub struct Appliers {
     pub ledger: Option<Arc<dyn LedgerApplier>>,
     pub store: Option<Arc<dyn StoreApplier>>,
     pub observer: Option<Arc<dyn ReplayObserver>>,
+    /// Given to the profile's file applier when [`Appliers::or_profile`] makes it.
+    pub documents: Option<DocumentFinisher>,
 }
 
 impl Appliers {
@@ -106,7 +114,9 @@ impl Appliers {
     /// Fill the file and Y.Doc appliers for `profile_dir` where none is set.
     pub fn or_profile(mut self, profile_dir: &Path) -> Appliers {
         if self.files.is_none() {
-            self.files = Some(Arc::new(ProfileFiles::new(profile_dir)));
+            self.files = Some(Arc::new(
+                ProfileFiles::new(profile_dir).with_document_finisher(self.documents),
+            ));
         }
         if self.ydoc.is_none() {
             self.ydoc = Some(Arc::new(YdocSidecars::new(profile_dir)));
@@ -565,6 +575,11 @@ fn write_whole(path: &Path, bytes: &[u8], sync: bool) -> Result<(), String> {
 
 /// File operations applied under a profile directory, with plain `std::fs` (replay's own
 /// writes are already in the journal and must not be journaled again).
+///
+/// At the end of the replay every document record it wrote is handed to the
+/// [`DocumentFinisher`]. Without one (the store's own tests; nothing in a gardend, whose plane
+/// the engine selects): a record the journal carried stripped is refused, because nothing
+/// could read it, and any other record is left as replayed, which is logged.
 pub struct ProfileFiles {
     root: PathBuf,
     sync: bool,
@@ -573,6 +588,7 @@ pub struct ProfileFiles {
     /// Document records replayed: made whole, and their derived files made true again, once,
     /// at the end of the replay (`journal::derive`; nothing reads them in between).
     records: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    finisher: Option<DocumentFinisher>,
 }
 
 impl ProfileFiles {
@@ -582,7 +598,14 @@ impl ProfileFiles {
             sync: false,
             open_parts: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             records: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            finisher: None,
         }
+    }
+
+    /// What makes the replayed document records whole (`None`: see [`ProfileFiles`]).
+    pub fn with_document_finisher(mut self, finisher: Option<DocumentFinisher>) -> ProfileFiles {
+        self.finisher = finisher;
+        self
     }
 
     fn record_replayed(&self, path: &str) {
@@ -610,10 +633,34 @@ impl FileApplier for ProfileFiles {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
+        let mut unfinished = 0usize;
         for record in records {
-            if self.root.join(&record).is_file() {
-                super::derive::finish_document_record(&self.root, &record)?;
+            let path = self.root.join(&record);
+            if !path.is_file() {
+                continue;
             }
+            match self.finisher {
+                Some(finish) => finish(&self.root, &record)?,
+                None => {
+                    let bytes = fs::read(&path)
+                        .map_err(|error| format!("read {}: {error}", path.display()))?;
+                    if super::document_record::is_stripped(&bytes) {
+                        return Err(format!(
+                            "{record}: the journal carried this document record without its \
+                             derived fields, and this replay has no document finisher to make \
+                             them again (PlaneSelection::with_document_finisher)"
+                        ));
+                    }
+                    unfinished += 1;
+                }
+            }
+        }
+        if unfinished > 0 {
+            log::warn!(
+                "journal replay: {unfinished} document record(s) replayed with no document \
+                 finisher; their projection side files, tail markers and projection stamps \
+                 were left as they were"
+            );
         }
         let open = std::mem::take(
             &mut *self

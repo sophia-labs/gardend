@@ -673,9 +673,31 @@ pub mod headless {
         };
         pub use crate::cell_durability_trace::FlushTrigger;
         pub use crate::durable_plane::{
-            select_plane, select_plane_from_env, JournalStop, PlaneKind, PlaneSelection,
-            PlaneSelectionError, STORAGE_ENV,
+            JournalStop, PlaneKind, PlaneSelection, PlaneSelectionError, STORAGE_ENV,
         };
+
+        /// `durable_plane::select_plane`, with the engine's document finisher given to a
+        /// journaled plane (`PlaneSelection::with_document_finisher`): its replay makes the
+        /// document records it wrote whole, and their derived files true, again
+        /// (`journal::derive::finish_document_record`, which the store cannot name).
+        pub fn select_plane(
+            storage: Option<&str>,
+            durable_dir: Option<&std::path::Path>,
+        ) -> Result<PlaneSelection, PlaneSelectionError> {
+            crate::durable_plane::select_plane(storage, durable_dir).map(|plane| {
+                plane.with_document_finisher(crate::journal::derive::finish_document_record)
+            })
+        }
+
+        /// `durable_plane::select_plane_from_env`, with the engine's document finisher (see
+        /// [`select_plane`]). gardend selects its plane here.
+        pub fn select_plane_from_env(
+            durable_dir: Option<&std::path::Path>,
+        ) -> Result<PlaneSelection, PlaneSelectionError> {
+            crate::durable_plane::select_plane_from_env(durable_dir).map(|plane| {
+                plane.with_document_finisher(crate::journal::derive::finish_document_record)
+            })
+        }
     }
 
     /// Closed, content-free Observatory testimony emitted by a headless cell.

@@ -298,6 +298,7 @@ impl Process {
     fn start(plane: JoinedPlane, profile: PathBuf) -> (Process, HydrateOutcome) {
         plane.register_rooms(Arc::new(NoRooms));
         let outcome = PlaneSelection::Object(plane.clone())
+            .with_document_finisher(crate::journal::derive::finish_document_record)
             .hydrate_and_replay(&profile)
             .expect("hydrate and replay");
         (Process { plane, profile }, outcome)

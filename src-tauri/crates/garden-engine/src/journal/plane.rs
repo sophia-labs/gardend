@@ -72,7 +72,7 @@ use std::time::Duration;
 use oxigraph::store::WriteTapEvent;
 
 use super::record::{check_relative, Record, MAX_RECORD_PAYLOAD};
-use super::replay::{self, Appliers};
+use super::replay::{self, Appliers, DocumentFinisher};
 use super::sink::JournalSink;
 use super::{Admission, Journal, JournalError, ResumePoint};
 use crate::cell_durability::{Capture, HydrateMode, HydrateOutcome};
@@ -180,6 +180,9 @@ pub struct JournaledPlane<P> {
     /// behind their records until re-projected.
     replayed_documents: Mutex<Vec<(String, String)>>,
     appliers: Appliers,
+    /// What replay hands the document records it wrote to, where `appliers` names none: set by
+    /// whoever selected the plane (the engine), after it was built.
+    document_finisher: Mutex<Option<DocumentFinisher>>,
     seal_timeout: Duration,
     replay_page_bytes: usize,
     /// Store changes the journal does not carry (a bulk load's ingest, an oversized batch), counted
@@ -220,6 +223,7 @@ impl<P: CheckpointLog> JournaledPlane<P> {
             pristine: Mutex::new(false),
             replayed_documents: Mutex::new(Vec::new()),
             appliers: Appliers::default(),
+            document_finisher: Mutex::new(None),
             seal_timeout: Duration::from_secs(30),
             replay_page_bytes: 8 * 1024 * 1024,
             store_rewrites: AtomicU64::new(0),
@@ -347,6 +351,12 @@ impl<P: CheckpointLog> JournaledPlane<P> {
 
     fn bind_profile(&self, profile_dir: &Path) {
         *lock(&self.profile_dir) = Some(profile_dir.to_path_buf());
+    }
+
+    /// What replay hands each document record it wrote to (`journal::derive::
+    /// finish_document_record`, in the engine), unless the appliers name one. Set before boot.
+    pub fn set_document_finisher(&self, finisher: DocumentFinisher) {
+        *lock(&self.document_finisher) = Some(finisher);
     }
 
     /// The appliers replay uses; file and Y.Doc appliers for the profile fill any gap.
@@ -549,7 +559,11 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
         self.bind_profile(profile_dir);
         self.inner.replay(profile_dir)?;
         let after = self.replay_start()?;
-        let appliers = self.appliers.clone().or_profile(profile_dir);
+        let mut appliers = self.appliers.clone();
+        if appliers.documents.is_none() {
+            appliers.documents = *lock(&self.document_finisher);
+        }
+        let appliers = appliers.or_profile(profile_dir);
         let report = replay::replay(&*self.sink, after, &appliers, self.replay_page_bytes)
             .map_err(|error| format!("journal replay above {}: {error}", after.0))?;
         log::info!(

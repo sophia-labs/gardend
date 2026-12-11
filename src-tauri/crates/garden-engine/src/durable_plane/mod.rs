@@ -658,6 +658,20 @@ impl PlaneSelection {
         }
     }
 
+    /// Give a journaled plane what its replay hands each document record it wrote to: the
+    /// engine's `journal::derive::finish_document_record`, which makes a record the journal
+    /// carried stripped whole again and the files derived from every record true again. The
+    /// store cannot name it (it needs the engine's projection), so whoever selects a plane gives
+    /// it here, before boot: the engine's `headless::durability::select_plane*` do. Without it,
+    /// replay refuses a stripped record (`journal::replay::ProfileFiles`). The other planes
+    /// replay no journal and ignore it.
+    pub fn with_document_finisher(self, finisher: crate::journal::replay::DocumentFinisher) -> Self {
+        if let Self::Object(plane) = &self {
+            plane.set_document_finisher(finisher);
+        }
+        self
+    }
+
     /// Boot (design section 4.4 steps 3 and 4): hydrate `profile_dir` from
     /// the plane, then replay. The caller reads `boot_write_epoch` after this
     /// returns and before anything can write.

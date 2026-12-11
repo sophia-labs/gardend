@@ -486,6 +486,13 @@ impl JoinedPlane {
         self.inner.plane.register_rooms(rooms);
     }
 
+    /// What replay hands each document record it wrote to (the engine's
+    /// `journal::derive::finish_document_record`). Set before boot; see
+    /// `PlaneSelection::with_document_finisher`.
+    pub fn set_document_finisher(&self, finisher: crate::journal::replay::DocumentFinisher) {
+        self.inner.plane.set_document_finisher(finisher);
+    }
+
     /// One event of the write tap of the store whose directory is `store` (from
     /// `hooks::store_tap_event`, under the store's tap lock): see
     /// `JournaledPlane::store_tap_event`. A barrier owes a checkpoint, requested here.

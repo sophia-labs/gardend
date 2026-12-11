@@ -116,7 +116,9 @@ fn boot(cloud: &Cloud, epoch: u64, disk: &str, cold: ColdHydrate) -> (Cell, Arc<
     .expect("assemble");
     plane.set_reply_timeouts(Duration::from_secs(20), Duration::from_secs(60));
     let profile = cloud.disk(disk);
-    let selection = PlaneSelection::Object(plane.clone());
+    // As the engine's `headless::durability::select_plane*` give it to gardend's plane.
+    let selection = PlaneSelection::Object(plane.clone())
+        .with_document_finisher(crate::journal::derive::finish_document_record);
     selection
         .hydrate_and_replay(&profile)
         .expect("hydrate and replay");

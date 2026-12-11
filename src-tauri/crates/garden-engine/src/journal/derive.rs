@@ -16,6 +16,10 @@
 //!   the projection stamp are removed, because they vouch for RDF and files this replay did
 //!   not rebuild (the next projection flush, or the RDF seed walk that a replayed `graph.json`
 //!   makes stale, repairs them).
+//!
+//! The store's replay cannot name [`finish_document_record`] (it needs the engine's projection),
+//! so it is given to the plane as a `journal::replay::DocumentFinisher`: the engine's
+//! `headless::durability::select_plane*` attach it (`PlaneSelection::with_document_finisher`).
 
 use std::path::Path;
 
