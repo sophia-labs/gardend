@@ -19,9 +19,7 @@
 
 use std::collections::HashMap;
 
-use crate::{
-    document_projection_service::document_blocks_for_read, document_service::DocumentRecord,
-};
+use crate::{document_block_rendering::document_blocks_for_read, document_service::DocumentRecord};
 
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
@@ -30,15 +28,15 @@ const HEADING_BOOST: f64 = 1.25;
 const SUBSTRING_FALLBACK_SCORE: f64 = 0.01;
 
 #[derive(Debug, Clone)]
-pub(super) struct LexicalBlockHit {
-    pub(super) document_id: String,
-    pub(super) document_title: String,
-    pub(super) block_id: String,
-    pub(super) block_type: String,
-    pub(super) content: String,
-    pub(super) order: f64,
-    pub(super) score: f64,
-    pub(super) query: String,
+pub struct LexicalBlockHit {
+    pub document_id: String,
+    pub document_title: String,
+    pub block_id: String,
+    pub block_type: String,
+    pub content: String,
+    pub order: f64,
+    pub score: f64,
+    pub query: String,
 }
 
 pub(super) fn lexical_tokens(text: &str, case_sensitive: bool) -> Vec<String> {
@@ -79,7 +77,7 @@ struct ScannedBlock<'a> {
 /// ranked best-first. A block's score is its best score over the queries
 /// (batch queries are alternatives, not conjunction); `query` on the hit is
 /// the winning query. Zero-score blocks are omitted.
-pub(super) fn ranked_lexical_block_hits(
+pub fn ranked_lexical_block_hits(
     documents: &[DocumentRecord],
     queries: &[String],
     doc_filter: Option<&str>,

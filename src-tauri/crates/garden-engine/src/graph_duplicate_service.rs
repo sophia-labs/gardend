@@ -4,11 +4,11 @@ use crate::{
     clock::timestamp,
     crdt_queue::CrdtOperation,
     document_service::{read_graph_documents_cold, read_workspace_record},
+    graph_catalog_projection::hosted_graph_entry_from_record,
     graph_catalog_store::delete_cached_profile_graph_record,
     graph_duplicate_storage::{
         copy_duplicate_graph_files, ExistingTargetPolicy, GraphPublicationReservation,
     },
-    graph_projection_service::hosted_graph_entry_from_record,
     graph_service::{
         read_graph_record, repair_published_graph_projections_best_effort,
         write_graph_record_canonical, GraphRecord,
@@ -25,11 +25,11 @@ use crate::{
 };
 use oxigraph::{sparql::SparqlEvaluator, store::Store};
 use std::path::Path;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Arc, Condvar, Mutex};
 use uuid::Uuid;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DuplicateFailurePoint {
     StageReserved,
@@ -39,7 +39,7 @@ enum DuplicateFailurePoint {
     ActiveManifestReady,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct DuplicateTestControl {
     first_lease_acquired: tokio::sync::Notify,
     blocking_checkpoint_reached: tokio::sync::Notify,
@@ -49,7 +49,7 @@ struct DuplicateTestControl {
     fail_cleanup_remove: bool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DuplicateTestControl {
     fn new() -> Self {
         Self {
@@ -86,11 +86,11 @@ pub async fn duplicate_graph(
     new_title: Option<String>,
     options: DuplicateOptions,
 ) -> Result<serde_json::Value, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         duplicate_graph_inner(app, source_graph_id, new_graph_id, new_title, options, None).await
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         duplicate_graph_inner(app, source_graph_id, new_graph_id, new_title, options).await
     }
@@ -102,7 +102,7 @@ async fn duplicate_graph_inner(
     new_graph_id: String,
     new_title: Option<String>,
     options: DuplicateOptions,
-    #[cfg(test)] test_control: Option<Arc<DuplicateTestControl>>,
+    #[cfg(any(test, feature = "test-support"))] test_control: Option<Arc<DuplicateTestControl>>,
 ) -> Result<serde_json::Value, String> {
     validate_local_id(&source_graph_id, "source_graph_id")?;
     validate_local_id(&new_graph_id, "new_graph_id")?;
@@ -123,7 +123,7 @@ async fn duplicate_graph_inner(
     let _first_lease = coordinator
         .acquire_lifecycle_exclusive(first_graph_id)
         .await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(control) = test_control.as_ref() {
         control.first_lease_acquired.notify_waiters();
     }
@@ -176,7 +176,7 @@ async fn duplicate_graph_inner(
             &target_profile_dir,
             &blocking_target_graph,
             SourceRdf::Live,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_control,
         )
     })
@@ -438,7 +438,7 @@ pub async fn duplicate_graph_from_folder(
                 &target_profile_dir,
                 &target_graph,
                 SourceRdf::Folder(&copy),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 None,
             )?;
             Ok::<_, String>(duplicate_answer(
@@ -474,7 +474,7 @@ fn duplicate_graph_blocking(
     target_profile_dir: &Path,
     target_graph: &GraphRecord,
     source_rdf: SourceRdf<'_>,
-    #[cfg(test)] test_control: Option<Arc<DuplicateTestControl>>,
+    #[cfg(any(test, feature = "test-support"))] test_control: Option<Arc<DuplicateTestControl>>,
 ) -> Result<
     (
         crate::graph_duplicate_storage::DuplicateGraphCopyCounts,
@@ -495,9 +495,9 @@ fn duplicate_graph_blocking(
     )?;
     let stage_result = (|| {
         duplicate_stage_checkpoint(
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_control.as_deref(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             DuplicateFailurePoint::StageReserved,
         )?;
         ensure_graph_layout(publication.stage_dir())?;
@@ -509,9 +509,9 @@ fn duplicate_graph_blocking(
         write_graph_record_canonical(publication.stage_dir(), &staged_graph)
             .map_err(crate::app_error::AppError::message)?;
         duplicate_stage_checkpoint(
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_control.as_deref(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             DuplicateFailurePoint::LayoutReady,
         )?;
         let copy_counts = copy_duplicate_graph_files(
@@ -522,9 +522,9 @@ fn duplicate_graph_blocking(
             new_graph_id,
         )?;
         duplicate_stage_checkpoint(
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_control.as_deref(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             DuplicateFailurePoint::FilesCopied,
         )?;
         let rdf_quad_count = rematerialize_duplicate_graph_store(
@@ -536,9 +536,9 @@ fn duplicate_graph_blocking(
             source_rdf,
         )?;
         duplicate_stage_checkpoint(
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_control.as_deref(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             DuplicateFailurePoint::RdfReady,
         )?;
 
@@ -549,9 +549,9 @@ fn duplicate_graph_blocking(
         write_graph_record_canonical(publication.stage_dir(), target_graph)
             .map_err(crate::app_error::AppError::message)?;
         duplicate_stage_checkpoint(
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_control.as_deref(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             DuplicateFailurePoint::ActiveManifestReady,
         )?;
         publication.publish()?;
@@ -564,12 +564,12 @@ fn duplicate_graph_blocking(
         Ok((copy_counts, rdf_quad_count))
     })();
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let inject_cleanup_failure = test_control
         .as_deref()
         .map(|control| control.fail_cleanup_remove)
         .unwrap_or(false);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let inject_cleanup_failure = false;
     match stage_result {
         Ok(result) => Ok(result),
@@ -583,12 +583,12 @@ fn duplicate_graph_blocking(
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn duplicate_stage_checkpoint() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn duplicate_stage_checkpoint(
     control: Option<&DuplicateTestControl>,
     point: DuplicateFailurePoint,
@@ -982,7 +982,7 @@ mod tests {
             create_graph_service, create_graph_service_async, list_graphs_service, CreateGraphInput,
         };
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -991,7 +991,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let source_graph_id = "duplicate-real-create-source";
                 let target_graph_id = "duplicate-real-create-target";
                 create_graph_service(
@@ -1152,7 +1152,7 @@ mod tests {
             graph_service::{create_graph_service, CreateGraphInput},
         };
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -1161,7 +1161,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let source_graph_id = "duplicate-save-source";
                 let target_graph_id = "duplicate-save-target";
                 let document_id = "lease-document";
@@ -1279,7 +1279,7 @@ mod tests {
     fn reserved_target_directory_is_not_clobbered_by_create_or_duplicate() {
         use crate::graph_service::{create_graph_service, list_graphs_service, CreateGraphInput};
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -1288,7 +1288,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let source_graph_id = "duplicate-reserved-source";
                 let target_graph_id = "duplicate-reserved-target";
                 create_graph_service(
@@ -1358,7 +1358,7 @@ mod tests {
     fn every_staging_failure_is_invisible_even_when_recursive_cleanup_fails() {
         use crate::graph_service::{create_graph_service, list_graphs_service, CreateGraphInput};
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -1367,7 +1367,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let source_graph_id = "duplicate-stage-failure-source";
                 create_graph_service(
                     &app,
@@ -1501,7 +1501,7 @@ mod tests {
             full_update(&doc)
         }
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -1510,7 +1510,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let source_graph_id = "duplicate-sidecar-source";
                 let target_graph_id = "duplicate-sidecar-target";
                 let stale_document_id = "stale-cold-document";
@@ -1726,7 +1726,7 @@ mod tests {
     fn large_duplicate_blocking_body_allows_current_thread_runtime_progress() {
         use crate::graph_service::{create_graph_service, CreateGraphInput};
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -1739,7 +1739,7 @@ mod tests {
                 .build()
                 .expect("current-thread runtime");
             runtime.block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let source_graph_id = "duplicate-progress-source";
                 let target_graph_id = "duplicate-progress-target";
                 create_graph_service(

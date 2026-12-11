@@ -144,7 +144,7 @@ fn probe_remote_pool_identity(endpoint: &str) -> Result<RemotePoolIdentity, Stri
 /// library) fake embeddings pool: a hand-rolled HTTP/1.1 server over a real
 /// `std::net::TcpListener`, driving the real `ureq` client through the exact
 /// request/response bytes production traffic would see.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -155,7 +155,7 @@ pub mod test_support {
     /// single-slot `REMOTE_POOL_IDENTITY` cache above — both are shared
     /// process state, so every such test (in this file or any other) must
     /// hold this lock for its full body. Mirrors
-    /// `tauri_runtime::profile_env_serial()`'s role for `GARDEN_PROFILE_DIR`.
+    /// `test_support::profile_env_serial()`'s role for `GARDEN_PROFILE_DIR`.
     pub fn remote_embeddings_test_serial() -> &'static std::sync::Mutex<()> {
         static SERIAL: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         SERIAL.get_or_init(|| std::sync::Mutex::new(()))

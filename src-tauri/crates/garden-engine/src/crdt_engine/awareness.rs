@@ -369,7 +369,7 @@ impl AwarenessTable {
     }
 
     /// The raw entry map, for tests that assert on ownership and clocks.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn entries_for_test(&self) -> MutexGuard<'_, HashMap<ClientID, RoomAwarenessEntry>> {
         locked(&self.state)
     }

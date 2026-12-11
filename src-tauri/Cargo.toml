@@ -46,6 +46,7 @@ members = [
   "crates/garden-text",
   "crates/garden-store",
   "crates/garden-engine",
+  "crates/garden-app",
 ]
 # Vendored crates patched in below are path dependencies, never members.
 exclude = ["vendor"]
@@ -180,11 +181,11 @@ default = ["desktop"]
 # The root forwards both features to garden-engine (which has the real dependency lists), so a build of the root and a
 # build of the engine alone resolve the engine identically and compile it once. The root keeps what `run()` and build.rs
 # use itself.
-desktop = ["garden-engine/desktop", "dep:tauri", "dep:tauri-build", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
+desktop = ["garden-app/desktop", "dep:tauri", "dep:tauri-build", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
 # Headless cell (gardend): native managed-state/runtime facade; no Tauri or GUI.
 # Build with: cargo build --no-default-features --features headless --example gardend
 headless = [
-  "garden-engine/headless",
+  "garden-app/headless",
   "dep:env_logger",
   "dep:ulid",
   "dep:aws-config",
@@ -196,7 +197,10 @@ headless = [
 tauri-build = { workspace = true, optional = true }
 
 [dependencies]
-# Everything the app is: the root is the thin shell (`run()`, the public facade, the Tauri build).
+# Everything the app is: the root is the thin shell (`run()`, the public facade, the Tauri build). Its features forward to
+# garden-app, which forwards them to the engine. The root names the engine only for the Tauri commands that still live there
+# (a command's `__cmd__` macro is not carried by a re-export).
+garden-app = { path = "crates/garden-app", default-features = false }
 garden-engine = { path = "crates/garden-engine", default-features = false }
 # The pure document model (minimal edits, block contract, markdown and HTML), a leaf crate.
 garden-docmodel = { path = "crates/garden-docmodel" }

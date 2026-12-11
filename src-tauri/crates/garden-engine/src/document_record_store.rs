@@ -1,6 +1,6 @@
 use crate::app_error::PersistenceError;
 pub(super) use crate::document_sidecar_store::write_ydoc_update;
-pub(super) use crate::workspace_record_store::read_workspace_record;
+pub use crate::workspace_record_store::read_workspace_record;
 use crate::{
     document_sidecar_store::{
         read_ydoc_update_base64, write_document_projection_files, write_document_state_files,
@@ -13,7 +13,7 @@ use crate::{
 };
 use std::{fs, path::Path};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     // Actual reader-dispatch counts on this test thread, not filesystem byte
     // or allocator measurements. There is no production counter/global state.
@@ -23,17 +23,17 @@ thread_local! {
 }
 
 /// Test-only: how many cold and hydrating record reads this thread has made.
-#[cfg(test)]
-pub(super) fn record_read_counts_for_test() -> (usize, usize) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn record_read_counts_for_test() -> (usize, usize) {
     RECORD_READ_COUNTS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
-pub(super) fn reset_record_read_counts_for_test() {
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_record_read_counts_for_test() {
     RECORD_READ_COUNTS.with(|counts| counts.set((0, 0)));
 }
 
-pub(super) fn read_document_record(
+pub fn read_document_record(
     graph_dir: &Path,
     manifest_path: &Path,
 ) -> Result<DocumentRecord, String> {
@@ -82,12 +82,12 @@ pub(super) fn read_document_record_if_title_changed(
 /// this type. Manifests are still fully parsed/validated one at a time: this
 /// bounds retained content to one record, not total source bytes or CPU.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DocumentInventoryRecord {
-    pub(super) document_id: String,
-    pub(super) title: String,
-    pub(super) updated_at: String,
-    pub(super) block_count: usize,
-    pub(super) rdf_triple_count: usize,
+pub struct DocumentInventoryRecord {
+    pub document_id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub block_count: usize,
+    pub rdf_triple_count: usize,
 }
 
 impl From<DocumentRecord> for DocumentInventoryRecord {
@@ -133,11 +133,11 @@ fn relocate_document_paths(graph_dir: &Path, document: &mut DocumentRecord) {
 /// (title/body/blocks/tree/tiptap).
 /// Callers that genuinely need the update payload (editor blob routes,
 /// single-document `read_document`, persistence) keep the hydrating read.
-pub(super) fn read_document_record_cold(
+pub fn read_document_record_cold(
     graph_dir: &Path,
     manifest_path: &Path,
 ) -> Result<DocumentRecord, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RECORD_READ_COUNTS.with(|counts| {
         let (cold, hydration) = counts.get();
         counts.set((cold + 1, hydration));
@@ -207,7 +207,7 @@ fn hydrate_document_record(
     mut document: DocumentRecord,
     backfill: SidecarBackfill,
 ) -> Result<DocumentRecord, PersistenceError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     RECORD_READ_COUNTS.with(|counts| {
         let (cold, hydration) = counts.get();
         counts.set((cold, hydration + 1));
@@ -234,14 +234,14 @@ fn hydrate_document_record(
 /// exactly the O(all histories) residency that OOM'd 8Gi gardend cells on
 /// fat graphs. Callers that need one document's Y.Doc payload read THAT ONE
 /// document via `read_document_record`/`read_document`.
-pub(super) fn read_graph_documents_cold(graph_dir: &Path) -> Result<Vec<DocumentRecord>, String> {
+pub fn read_graph_documents_cold(graph_dir: &Path) -> Result<Vec<DocumentRecord>, String> {
     let mut documents = Vec::new();
     visit_graph_documents_cold(graph_dir, |document| documents.push(document))?;
     documents.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
     Ok(documents)
 }
 
-pub(super) fn read_graph_document_inventory(
+pub fn read_graph_document_inventory(
     graph_dir: &Path,
 ) -> Result<Vec<DocumentInventoryRecord>, String> {
     // Keep exactly the former stable, descending updated_at ordering. Count
@@ -262,17 +262,17 @@ pub(super) fn read_graph_document_inventory(
 /// need of a document, and nothing more: no body (except a whiteboard's, which
 /// is its searchable outline), no blocks, no tree, no history.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DocumentSummary {
-    pub(super) document_id: String,
-    pub(super) title: String,
+pub struct DocumentSummary {
+    pub document_id: String,
+    pub title: String,
     pub(super) created_at: String,
-    pub(super) updated_at: String,
-    pub(super) block_count: usize,
-    pub(super) rdf_triple_count: usize,
+    pub updated_at: String,
+    pub block_count: usize,
+    pub rdf_triple_count: usize,
     pub(super) schema_version: u32,
-    pub(super) document_kind: Option<String>,
+    pub document_kind: Option<String>,
     /// Kept only for a whiteboard (its words live in `body`); empty otherwise.
-    pub(super) whiteboard_body: String,
+    pub whiteboard_body: String,
 }
 
 impl From<&DocumentRecord> for DocumentSummary {
@@ -348,7 +348,7 @@ fn summary_cache() -> &'static SummaryCache {
 /// document when no manifest changed since the last walk. A changed, new or
 /// unsettled manifest is parsed (and validated) exactly as the cold reader
 /// does; a vanished one drops out; an invalid one is an error, never cached.
-pub(super) fn read_graph_document_summaries(
+pub fn read_graph_document_summaries(
     graph_dir: &Path,
 ) -> Result<Vec<std::sync::Arc<DocumentSummary>>, String> {
     let previous: SummaryEntries = summary_cache()
@@ -434,7 +434,7 @@ fn visit_graph_manifests(
     Ok(())
 }
 
-pub(super) fn write_document_record(
+pub fn write_document_record(
     graph_dir: &Path,
     document: &DocumentRecord,
 ) -> Result<(), PersistenceError> {

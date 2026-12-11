@@ -135,7 +135,7 @@ impl WriterIdentity {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn fixed(graph_id: &str, machine_run_id: &str) -> Self {
         Self {
             graph_id: graph_id.into(),

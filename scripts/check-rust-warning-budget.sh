@@ -12,7 +12,9 @@ CARGO_BIN="${CARGO:-cargo}"
 # 2026-12-10, crate split S2 (garden-engine): 45 (dead_code 184 -> 21, unused_imports 33 -> 13, private_interfaces 1 -> 6;
 # the rest unchanged). The drop is that widening, not cleanup: a pub item in a library is never dead. The dead code is
 # still there; narrowing the engine's pub back to what other crates use brings those warnings back (crate-split plan 3.7).
-DEFAULT_WARNING_BUDGET=45
+# 2026-12-11, S3 (garden-app): 41 (dead_code 21 -> 15, unused_imports 13 -> 21, private_interfaces 6 -> 0); the same widening,
+# now across the engine-app boundary.
+DEFAULT_WARNING_BUDGET=41
 WARNING_BUDGET="${GARDEN_RUST_WARNING_BUDGET:-$DEFAULT_WARNING_BUDGET}"
 
 if ! [[ "$WARNING_BUDGET" =~ ^[0-9]+$ ]]; then

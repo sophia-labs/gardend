@@ -105,9 +105,9 @@ mod tests {
 
     #[test]
     fn storage_format_pins_every_per_store_schema_version() {
-        // Every crate's source: the base's, the store's and the engine's (a version pinned in any is a stored format).
+        // Every crate's source (a version pinned in any is a stored format).
         let mut found = Vec::new();
-        for crate_dir in ["", "../garden-store", "../garden-engine"] {
+        for crate_dir in ["", "../garden-store", "../garden-engine", "../garden-app"] {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(crate_dir)
                 .join("src");

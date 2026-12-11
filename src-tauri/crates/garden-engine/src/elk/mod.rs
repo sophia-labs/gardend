@@ -190,7 +190,7 @@ pub async fn layout(graph: Value, deadline: Duration) -> Result<Value, String> {
 }
 
 /// [`layout`] for a caller outside any async runtime (tests, a blocking thread).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn layout_blocking(graph: Value, deadline: Duration) -> Result<Value, String> {
     check_limits(&graph)?;
     let reply = engine::submit(graph, deadline)?;

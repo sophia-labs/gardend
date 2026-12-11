@@ -34,7 +34,7 @@
 // The tests, and the next lanes (the write-path hooks, object boot and stop
 // in gardend), are the only callers of the accessors and of `assemble` in a
 // cell build today.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 
 use std::fs;
 use std::path::Path;
@@ -310,7 +310,7 @@ impl JoinedPlane {
 
     /// [`JoinedPlane::assemble`] over a given object transport (the tests put a hop in front of
     /// a real directory store); the pointer is the configured one, which must be a local file.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn assemble_with_store(
         config: JoinedConfig,
         sink: Arc<dyn JournalSink>,

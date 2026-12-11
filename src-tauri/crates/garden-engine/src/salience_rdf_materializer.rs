@@ -31,7 +31,7 @@ fn value_subject(graph_id: &str, document_id: &str, block_id: &str) -> String {
 /// twin stores). Only the `#[cfg(test)]` oracle references it now, so it is
 /// `dead_code` in a non-test build — annotated, not deleted: it is the ground
 /// truth the reconcile path is proven against.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn materialize_value_store(
     graph_dir: &Path,
     store: &LocalValueStore,
@@ -281,7 +281,7 @@ fn salience_scope(store: &LocalValueStore) -> ClassScope {
 /// salience_route_service.rs:54, salience_mcp_valuation.rs:130) — the LIVE save
 /// path. The wholesale [`materialize_value_store`] is retained only as the oracle
 /// baseline.
-pub(super) fn reconcile_value_store(
+pub fn reconcile_value_store(
     graph_dir: &Path,
     store: &LocalValueStore,
 ) -> Result<TripleDiff, String> {

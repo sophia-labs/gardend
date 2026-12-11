@@ -24,7 +24,7 @@ use crate::graph_service::{create_graph_service, CreateGraphInput};
 const VOCAB: &str = "lex-scotus-core";
 
 fn env_serial() -> &'static std::sync::Mutex<()> {
-    crate::tauri_runtime::profile_env_serial()
+    crate::test_support::profile_env_serial()
 }
 
 fn temp_profile(name: &str) -> std::path::PathBuf {
@@ -48,7 +48,7 @@ fn run_isolated(name: &str, body: impl FnOnce() + std::panic::UnwindSafe) {
 }
 
 fn mock_app() -> AppHandle {
-    crate::tauri_runtime::build_mock_app_for_tests(true)
+    crate::test_support::build_mock_app_for_tests(true)
 }
 
 fn seed_graph(app: &AppHandle, graph_id: &str) {

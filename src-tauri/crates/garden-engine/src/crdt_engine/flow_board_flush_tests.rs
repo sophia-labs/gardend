@@ -53,7 +53,7 @@ const GOLDEN_BOARD_JSON: &str = include_str!(concat!(
 const GOLDEN_ROW_COUNT: u64 = 17;
 
 fn with_profile(prefix: &str, test: impl FnOnce() + UnwindSafe) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let profile: PathBuf = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
@@ -106,7 +106,7 @@ fn ask(store: &Store, query: &str) -> bool {
 fn flow_board_flush_projects_reconverges_reclaims_and_snapshots() {
     with_profile("garden-flow-board-flush", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "flow-board-flush";
             create_graph_service(
                 &app,
@@ -445,7 +445,7 @@ fn flow_board_flush_projects_reconverges_reclaims_and_snapshots() {
 fn tiptap_document_in_same_graph_still_projects_as_before() {
     with_profile("garden-flow-tiptap-regression", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "flow-tiptap-regression";
             let document_id = "plain-note";
             create_graph_service(

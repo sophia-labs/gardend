@@ -307,7 +307,7 @@ impl VisitorFolders {
         )
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
     }
@@ -2192,9 +2192,6 @@ pub fn stamp_viewer_awareness_update(
 
 // The end-to-end tests carry `loopback_self_host` in their module name so the
 // cells lane's gating passes run them (`ship/lanes/cells.sh`).
-#[cfg(all(test, feature = "headless"))]
-#[path = "visitor_fence_tests.rs"]
-mod loopback_self_host_visitor_fence_tests;
 
 #[cfg(test)]
 mod loopback_self_host_visitor_fence_unit {

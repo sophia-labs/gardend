@@ -129,10 +129,10 @@ fn seed_walk_lock(store_path: &Path) -> Result<Arc<Mutex<()>>, String> {
 /// writes stop storming" invariant: a pure memory / emporium write must NOT bump
 /// this, a document save MUST. Per-store (keyed by `store_path`) so parallel tests
 /// over distinct temp graphs never contend. Test-only surface.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SEED_RESEED_COUNTS: OnceLock<Mutex<BTreeMap<PathBuf, u64>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_reseed(store_path: &Path) {
     if let Ok(mut counts) = SEED_RESEED_COUNTS
         .get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -143,8 +143,8 @@ fn record_reseed(store_path: &Path) {
 }
 
 /// Read how many re-materialization passes have run for `store_path`.
-#[cfg(test)]
-pub(super) fn reseed_count(store_path: &Path) -> u64 {
+#[cfg(any(test, feature = "test-support"))]
+pub fn reseed_count(store_path: &Path) -> u64 {
     SEED_RESEED_COUNTS
         .get()
         .and_then(|counts| {
@@ -160,10 +160,10 @@ pub(super) fn reseed_count(store_path: &Path) -> u64 {
 /// passes — the observable for the incremental walk: a pass provoked by a
 /// workspace-only `content_revision` bump must re-materialize ZERO documents,
 /// a pass after one document save exactly ONE. Test-only surface.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SEED_DOC_MATERIALIZATION_COUNTS: OnceLock<Mutex<BTreeMap<PathBuf, u64>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_document_materializations(store_path: &Path, count: u64) {
     if let Ok(mut counts) = SEED_DOC_MATERIALIZATION_COUNTS
         .get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -174,7 +174,7 @@ fn record_document_materializations(store_path: &Path, count: u64) {
 }
 
 /// Read how many documents the seed walks for `store_path` have re-materialized.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn seed_document_materialization_count(store_path: &Path) -> u64 {
     SEED_DOC_MATERIALIZATION_COUNTS
         .get()
@@ -310,8 +310,8 @@ pub fn touch_graph_content_revision_keeping_seed(
 /// store, exactly as a pod restart does, while the durable in-store marker
 /// (and the store itself) survive. Lets a test prove the hydrated-restore
 /// fast path without constructing a second process.
-#[cfg(test)]
-pub(super) fn forget_process_seed_marker_for_test(store_path: &Path) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn forget_process_seed_marker_for_test(store_path: &Path) {
     if let Some(markers) = GRAPH_STORE_SEEDED_AT.get() {
         if let Ok(mut markers) = markers.lock() {
             markers.remove(store_path);
@@ -340,7 +340,7 @@ fn seed_key_for(graph: &GraphRecord) -> String {
     format!("{}|{identity_key}", seed_projection_version())
 }
 
-pub(super) fn ensure_graph_store_seeded(graph_dir: &Path) -> Result<(), String> {
+pub fn ensure_graph_store_seeded(graph_dir: &Path) -> Result<(), String> {
     ensure_graph_store_seeded_inner(graph_dir, None, None)
 }
 
@@ -349,7 +349,7 @@ pub(super) fn ensure_graph_store_seeded(graph_dir: &Path) -> Result<(), String> 
 /// or expired external query no longer launches or continues the whole graph
 /// walk. Partial work deliberately leaves the durable marker stale so the next
 /// admitted operation repairs it.
-pub(super) fn ensure_graph_store_seeded_with_cancellation(
+pub fn ensure_graph_store_seeded_with_cancellation(
     graph_dir: &Path,
     cancellation: &CancellationToken,
 ) -> Result<(), String> {
@@ -360,7 +360,7 @@ pub(super) fn ensure_graph_store_seeded_with_cancellation(
 /// `Ok(false)` means the markers are stale and the caller must come back
 /// holding the hot-write lease (a pure read of an unchanged graph takes only
 /// the shared lifecycle lease).
-pub(super) fn ensure_graph_store_seeded_without_walk(
+pub fn ensure_graph_store_seeded_without_walk(
     graph_dir: &Path,
     cancellation: &CancellationToken,
 ) -> Result<bool, String> {
@@ -476,7 +476,7 @@ fn ensure_graph_store_seeded_core(
         return Ok(false);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     record_reseed(&store_path);
 
     // WALK TELEMETRY — deliberately chatty at INFO. A walk is rare (marker
@@ -578,7 +578,7 @@ fn ensure_graph_store_seeded_core(
         }
     }
     seed_span.record("sophia.seed.documents_materialized", materialized_documents);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     record_document_materializations(&store_path, materialized_documents);
 
     require_seed_not_cancelled(cancellation, "committing the durable seed marker")?;

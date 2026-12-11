@@ -133,12 +133,12 @@ fn node(iri: &str) -> Result<NamedNode, String> {
 /// The cell's background-work lease: idle drain and shutdown wait for a cycle in flight. Tests have
 /// no process lifecycle.
 fn background_lease(name: &'static str) -> Option<crate::cell_lifecycle::BackgroundLease> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let _ = name;
         None
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         crate::cell_lifecycle::process_lifecycle()
             .and_then(|lifecycle| lifecycle.begin_background(name).ok())

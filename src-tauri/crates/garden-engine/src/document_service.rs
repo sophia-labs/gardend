@@ -4,15 +4,15 @@ pub use crate::document_delete_service::delete_document;
 pub use crate::document_persistence_service::{
     save_document, save_document_ydoc_state, save_workspace, save_workspace_ydoc_state,
 };
-pub(super) use crate::document_record_store::{
+pub use crate::document_record_store::{
     read_document_record, read_document_record_cold, read_graph_document_summaries,
     read_graph_documents_cold, read_workspace_record, write_document_record,
 };
-pub(super) use crate::document_types::{
+pub use crate::document_types::{
     BlockSnapshot, CreateDocumentInput, DocumentRecord, InlineMarkSnapshot, SaveDocumentInput,
     SaveDocumentYDocStateInput, SaveWorkspaceYDocStateInput, TreeNodeSnapshot, WorkspaceRecord,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use crate::document_types::{DocumentTreeSnapshot, TreeNodeAttributes};
 use crate::{
     clock::timestamp,
@@ -39,7 +39,7 @@ pub fn list_documents(app: AppHandle, graph_id: String) -> Result<Vec<DocumentRe
 /// cold reader (content projection only; no sidecar read, no base64). For
 /// callers that count, list or preview (`quick_orient`, `context_bundle`) and
 /// would drop the update payload. The hydrating walk is O(all histories).
-pub(super) fn list_documents_cold(
+pub fn list_documents_cold(
     app: AppHandle,
     graph_id: String,
 ) -> Result<Vec<DocumentRecord>, String> {
@@ -255,7 +255,7 @@ pub fn read_document_with_lease(
 /// forward the update payload (document-history snapshot capture, and any
 /// future projection-only reader); on fat documents the hydrating read costs
 /// O(full rewrite history) per call for bytes those callers immediately drop.
-pub(super) fn read_document_cold(
+pub fn read_document_cold(
     app: AppHandle,
     graph_id: String,
     document_id: String,

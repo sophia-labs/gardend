@@ -428,7 +428,7 @@ fn exact_key((s, p, o): &Triple) -> (String, String, String) {
 }
 
 pub fn reconcile(store: &Store, document: &DocumentRecord) -> Result<Summary, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_if_requested(&document.graph_id, &document.document_id)?;
     let projection = project(document)?;
     reconcile_desired(
@@ -453,13 +453,13 @@ pub fn remove_document(store: &Store, graph_id: &str, document_id: &str) -> Resu
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_ONCE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_for_test(graph_id: &str, document_id: &str) {
     *FAIL_ONCE.lock().unwrap() = Some((graph_id.into(), document_id.into()));
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fail_if_requested(graph_id: &str, document_id: &str) -> Result<(), String> {
     let mut target = FAIL_ONCE.lock().unwrap();
     if target

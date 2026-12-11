@@ -1,7 +1,7 @@
 use crate::app_runtime::AppHandle;
 use crate::{
     clock::epoch_millis,
-    document_projection_service::document_blocks_for_read,
+    document_block_rendering::document_blocks_for_read,
     document_service::{
         read_graph_documents_cold, read_workspace_record, BlockSnapshot, DocumentRecord,
     },
@@ -15,17 +15,14 @@ use crate::{
         document_created_age_days, newer_value_timestamp, value_timestamp_age_days,
         value_wire_timestamp,
     },
-    wire_projection_service::wire_is_active,
+    wire_state::wire_is_active,
     workspace_entity_projection::workspace_wires,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) use crate::salience_score_values::local_block_value_json_with_context;
 
-pub(super) fn find_projected_block(
-    document: &DocumentRecord,
-    block_id: &str,
-) -> Option<BlockSnapshot> {
+pub fn find_projected_block(document: &DocumentRecord, block_id: &str) -> Option<BlockSnapshot> {
     document_blocks_for_read(document)
         .into_iter()
         .find(|block| block.id == block_id)
@@ -33,7 +30,7 @@ pub(super) fn find_projected_block(
 
 /// Commons read of block value scores (empty observer) — preserved for call sites
 /// that have no witness. Thin wrapper over [`local_block_value_scores_for`].
-pub(super) fn local_block_value_scores(
+pub fn local_block_value_scores(
     app: &AppHandle,
     graph_id: &str,
     document_id: Option<&str>,
@@ -60,7 +57,7 @@ pub(super) fn local_block_value_scores(
 /// (`values/{observer}/…`) so a query returns only that witness's valuations, never
 /// the global sum. Empty observer ⇒ the commons (byte-identical to today).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn local_block_value_scores_for(
+pub fn local_block_value_scores_for(
     app: &AppHandle,
     graph_id: &str,
     observer: &str,

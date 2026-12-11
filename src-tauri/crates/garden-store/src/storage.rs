@@ -71,7 +71,7 @@ where
 /// Compact JSON (one line and a newline), written only when the file's bytes would
 /// change. For derived projection files that are only ever parsed, never read by
 /// eye or diffed. Returns whether the file was written.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_json_compact_if_changed<T>(path: &Path, value: &T) -> AppResult<bool>
 where
     T: Serialize,

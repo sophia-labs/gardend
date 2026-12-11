@@ -22,12 +22,6 @@ pub mod chamber_ontology;
 pub mod class_dispatch;
 pub mod content;
 pub mod contract;
-#[cfg(test)]
-#[path = "../datasheet_identity_tests.rs"]
-mod datasheet_identity_tests;
-#[cfg(test)]
-#[path = "../datasheet_import_tests.rs"]
-mod datasheet_import_tests;
 pub mod describe;
 #[cfg(test)]
 mod domain_kit_tests;
@@ -60,8 +54,6 @@ pub mod shacl_validator;
 #[cfg(test)]
 mod site_projection_tests;
 pub mod spine;
-#[cfg(all(test, feature = "headless"))]
-mod state_trace_tests;
 pub mod subject_rule;
 pub mod survey;
 pub mod sweep;

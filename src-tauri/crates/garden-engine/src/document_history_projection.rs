@@ -1,4 +1,4 @@
-use crate::{document_projection_service::html_escape, document_service::BlockSnapshot};
+use crate::{document_block_rendering::html_escape, document_service::BlockSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn snapshot_block_text_map(blocks: &[BlockSnapshot]) -> BTreeMap<String, String> {
@@ -8,7 +8,7 @@ fn snapshot_block_text_map(blocks: &[BlockSnapshot]) -> BTreeMap<String, String>
         .collect()
 }
 
-pub(super) fn snapshot_diff_counts(
+pub fn snapshot_diff_counts(
     old_blocks: &[BlockSnapshot],
     new_blocks: &[BlockSnapshot],
 ) -> (i64, i64, i64, i64, i64) {
@@ -80,7 +80,7 @@ pub(super) fn snapshot_diff_counts(
     )
 }
 
-pub(super) fn snapshot_blocks_markdown(blocks: &[BlockSnapshot]) -> String {
+pub fn snapshot_blocks_markdown(blocks: &[BlockSnapshot]) -> String {
     blocks
         .iter()
         .map(|block| match block.block_type.as_str() {

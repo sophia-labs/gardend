@@ -92,7 +92,7 @@ pub struct AppliedRecord {
 /// The rebuild surface (this + [`rebuild_memory_projection_from_journal`] +
 /// [`read_applied_records`]) is the tested admin operation S3 delivers; S10 wires it
 /// to a loopback/MCP route. Until then it is exercised only by the headless suites.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RebuildReport {
     pub replayed: usize,
@@ -179,7 +179,7 @@ pub fn journal_applied_plan(
 
 /// Read every applied-plan record for a graph, ordered by `seq` (the replay order).
 /// A missing directory (no applies yet) reads as an empty log, not an error.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub fn read_applied_records(app: &AppHandle, graph_id: &str) -> Result<Vec<AppliedRecord>, String> {
     let dir = applied_dir(app, graph_id)?;
     let entries = match std::fs::read_dir(&dir) {
@@ -210,7 +210,7 @@ pub fn read_applied_records(app: &AppHandle, graph_id: &str) -> Result<Vec<Appli
 /// (the writes ride `steps`, and the SHACL gate conforms trivially on an empty
 /// desired set for an already-accepted event). Callers that need the desired set
 /// (generic simple-projection) cannot use this — see the module honest limit.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub fn plan_from_value(value: &Json) -> Result<Plan, String> {
     let obj = value
         .as_object()
@@ -284,7 +284,7 @@ pub fn plan_from_value(value: &Json) -> Result<Plan, String> {
 /// reconstructed too so the helper is total over the serialized grammar, EXCEPT
 /// `create_wires` (whose `WireSpec` payload no memory/simple plan emits) which
 /// loudly refuses rather than silently dropping wires.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 fn step_from_value(step: &Json) -> Result<Step, String> {
     let obj = step
         .as_object()
@@ -348,7 +348,7 @@ fn step_from_value(step: &Json) -> Result<Step, String> {
 /// materializer path (`SparqlEvaluator` on the per-graph store, the same surface
 /// [`crate::emporium::memory_applier::run_memory_update`] uses). `CLEAR SILENT`
 /// so an already-empty / absent graph is not an error.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 fn clear_named_graph(store: &oxigraph::store::Store, iri: &str) -> Result<(), String> {
     oxigraph::sparql::SparqlEvaluator::new()
         .parse_update(&format!("CLEAR SILENT GRAPH <{iri}>"))
@@ -370,7 +370,7 @@ fn clear_named_graph(store: &oxigraph::store::Store, iri: &str) -> Result<(), St
 /// write cannot interleave. Replay drives `apply_memory_plan` DIRECTLY (not
 /// `apply_and_assert`), so it does NOT append new journal records — the log is not
 /// polluted by its own replay.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub fn rebuild_memory_projection_from_journal(
     app: &AppHandle,
     graph_id: &str,

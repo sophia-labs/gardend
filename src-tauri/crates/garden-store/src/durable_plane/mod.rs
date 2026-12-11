@@ -162,7 +162,7 @@ impl PlaneKind {
 /// gardend's own journal counter (design section 3.1): one value per journal
 /// record, in local write order. Never a RocksDB sequence number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(not(test), allow(dead_code))] // issued by the journal (storage.md section 5 row 4)
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // issued by the journal (storage.md section 5 row 4)
 pub struct JournalSeq(pub u64);
 
 /// What a checkpoint learns from the journal before its capture (design
@@ -201,7 +201,7 @@ pub trait DirtyRooms: Send + Sync {
 
 /// A process that hosts no websocket rooms (tools, tests of the plane alone).
 #[derive(Debug, Clone, Copy, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // gardend registers its app's rooms
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // gardend registers its app's rooms
 pub struct NoRooms;
 
 impl DirtyRooms for NoRooms {
@@ -422,18 +422,18 @@ pub trait DurablePlane: Send + Sync {
 
     /// Make a cold file resident before it is read (design section 2.2).
     /// Engine code reaches it through `cold::ensure_resident`.
-    #[cfg_attr(not(test), allow(dead_code))] // the seam calls the object plane's directly
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // the seam calls the object plane's directly
     fn fetch_cold(&self, path: &Path) -> Result<ColdFetch, String>;
 
     /// Record that a cold file, or every cold file under a directory, was
     /// deleted (design section 2.2 row 5). Engine code reaches it through
     /// `cold::removed`.
-    #[cfg_attr(not(test), allow(dead_code))] // the seam calls the object plane's directly
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // the seam calls the object plane's directly
     fn cold_delete(&self, path: &Path) -> Result<(), String>;
 
     /// Make every cold file under `prefix` resident (design section 2.2 row 8).
     /// Engine code reaches it through `cold::materialize`.
-    #[cfg_attr(not(test), allow(dead_code))] // the seam calls the object plane's directly
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // the seam calls the object plane's directly
     fn materialize(&self, prefix: &Path) -> Result<(), String>;
 }
 

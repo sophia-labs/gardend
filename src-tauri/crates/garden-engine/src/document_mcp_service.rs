@@ -1,8 +1,9 @@
 use crate::app_runtime::AppHandle;
 use crate::app_runtime::Manager;
 use crate::{
+    document_block_rendering::document_blocks_for_read,
+    document_export_rendering::document_markdown,
     document_record_store::DocumentSummary,
-    document_rendering::{document_blocks_for_read, document_markdown},
     document_service::{read_document, read_document_cold, read_graph_document_summaries},
     mcp_utils::{mcp_arg_string, mcp_arg_usize, mcp_required_document_id, mcp_required_graph_id},
     paths::existing_graph_dir,
@@ -16,7 +17,7 @@ const MAX_LIST_BYTES: usize = 256 * 1024;
 const DEFAULT_READ_CHARS: usize = 64 * 1024;
 const MAX_READ_CHARS: usize = 256 * 1024;
 
-pub(super) fn mcp_local_list_documents(
+pub fn mcp_local_list_documents(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -183,8 +184,8 @@ fn read_document_includes_comments(arguments: &serde_json::Value) -> bool {
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn mcp_local_read_document(
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+pub fn mcp_local_read_document(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -194,7 +195,7 @@ pub(super) fn mcp_local_read_document(
 /// `read_document` as the tool serves it: when the document's room is
 /// resident, its comments are read from the live Y.Doc (no decode of the
 /// persisted history at all); otherwise from the sidecar's bytes.
-pub(super) async fn mcp_local_read_document_live(
+pub async fn mcp_local_read_document_live(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {

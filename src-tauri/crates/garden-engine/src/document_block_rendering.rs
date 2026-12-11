@@ -1,6 +1,6 @@
 use crate::document_service::{BlockSnapshot, DocumentRecord};
 
-pub(super) fn document_blocks_for_read(document: &DocumentRecord) -> Vec<BlockSnapshot> {
+pub fn document_blocks_for_read(document: &DocumentRecord) -> Vec<BlockSnapshot> {
     if !document.blocks.is_empty() {
         return document.blocks.clone();
     }
@@ -32,11 +32,11 @@ pub(super) fn xml_escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub(super) fn html_escape(value: &str) -> String {
+pub fn html_escape(value: &str) -> String {
     xml_escape(value).replace('\'', "&#39;")
 }
 
-pub(super) fn render_block_content(block: &BlockSnapshot, format: &str) -> String {
+pub fn render_block_content(block: &BlockSnapshot, format: &str) -> String {
     match format {
         "text" | "markdown" => block.content.clone(),
         "xml" => format!(

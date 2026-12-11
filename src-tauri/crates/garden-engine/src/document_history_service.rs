@@ -1,11 +1,13 @@
 use crate::app_runtime::AppHandle;
-pub(super) use crate::document_history_hosted::{
+pub use crate::document_history_hosted::{
     document_snapshot_hosted_json, hosted_document_snapshot_count_response,
     hosted_document_snapshot_html_response, hosted_document_snapshot_list_response,
     hosted_document_snapshot_text_response,
 };
 use crate::{
     clock::timestamp,
+    document_block_rendering::document_blocks_for_read,
+    document_export_rendering::document_xml,
     document_history_persistence::{
         collapse_document_history, newest_snapshot_payload, read_document_history_store,
         read_document_snapshot_payload, remove_snapshot_payload, write_document_history_store,
@@ -16,14 +18,13 @@ use crate::{
         document_snapshot_payload_path, LocalDocumentHistoryStore, LocalDocumentSnapshotMeta,
         LocalDocumentSnapshotPayload, HISTORY_STORE_SCHEMA_VERSION,
     },
-    document_projection_service::{document_blocks_for_read, document_xml},
     document_service::DocumentRecord,
     ids::validate_local_id,
     paths::{existing_document_dir, existing_graph_dir},
     storage::{create_dir_all, read_json, write_json},
 };
 use fs4::fs_std::FileExt;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{mpsc::Sender, Mutex, OnceLock};
 use std::{
     fs::{File, OpenOptions},
@@ -83,7 +84,7 @@ fn retained_deleted_history(
     Ok(Some(store))
 }
 
-pub(super) fn document_history_for_read(
+pub fn document_history_for_read(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
@@ -94,7 +95,7 @@ pub(super) fn document_history_for_read(
     }
 }
 
-pub(super) fn document_snapshot_for_read(
+pub fn document_snapshot_for_read(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
@@ -125,16 +126,16 @@ struct DocumentHistoryMutationGuard {
     _file: File,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct HistoryLockAttemptHook {
     lock_path: PathBuf,
     sender: Sender<PathBuf>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static HISTORY_LOCK_ATTEMPT_HOOK: OnceLock<Mutex<Option<HistoryLockAttemptHook>>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_history_lock_attempt_hook(lock_path: PathBuf, sender: Sender<PathBuf>) {
     *HISTORY_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -143,7 +144,7 @@ fn install_history_lock_attempt_hook(lock_path: PathBuf, sender: Sender<PathBuf>
         Some(HistoryLockAttemptHook { lock_path, sender });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn clear_history_lock_attempt_hook() {
     *HISTORY_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -151,7 +152,7 @@ fn clear_history_lock_attempt_hook() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn install_document_history_lock_attempt_hook(
     graph_dir: &Path,
     document_id: &str,
@@ -161,12 +162,12 @@ pub fn install_document_history_lock_attempt_hook(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn clear_document_history_lock_attempt_hook() {
     clear_history_lock_attempt_hook();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn notify_history_lock_attempt(lock_path: &Path) {
     let sender = HISTORY_LOCK_ATTEMPT_HOOK
         .get_or_init(|| Mutex::new(None))
@@ -205,7 +206,7 @@ fn acquire_document_history_mutation_lock(
         .truncate(false)
         .open(&lock_path)
         .map_err(|error| format!("open history lock {}: {error}", lock_path.display()))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     notify_history_lock_attempt(&lock_path);
     file.lock_exclusive()
         .map_err(|error| format!("lock document history {}: {error}", lock_path.display()))?;
@@ -577,7 +578,7 @@ pub(super) fn committed_snapshot_for_document(
     }
 }
 
-pub(super) fn current_document_snapshot(
+pub fn current_document_snapshot(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -613,7 +614,7 @@ pub fn current_document_snapshot_with_lease(
     capture_document_snapshot(&graph_dir, &document, is_manual, label)
 }
 
-pub(super) fn copy_document_snapshot_as_manual(
+pub fn copy_document_snapshot_as_manual(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -689,7 +690,7 @@ fn copy_document_snapshot_as_manual_with_lease(
     Ok(meta)
 }
 
-pub(super) fn delete_manual_document_snapshot(
+pub fn delete_manual_document_snapshot(
     app: &AppHandle,
     graph_id: &str,
     doc_id: &str,
@@ -1031,121 +1032,6 @@ mod tests {
         fs::remove_dir_all(graph_dir).unwrap();
     }
 
-    #[cfg(feature = "headless")]
-    #[test]
-    fn retained_history_rest_and_mcp_read_without_manifest_or_mutation_authority() {
-        use crate::document_history_mcp::{
-            mcp_local_get_document_history, mcp_local_read_document_at_snapshot,
-        };
-        use crate::document_tombstone_store::{
-            document_tombstone_path, write_document_tombstone_for_operation,
-        };
-        let _serial = crate::tauri_runtime::profile_env_serial()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let profile = temp_graph_dir("garden-retained-history-surfaces");
-        let old_profile = std::env::var_os("GARDEN_PROFILE_DIR");
-        std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-        let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
-            let graph_id = "graph-a";
-            let doc_id = "doc-a";
-            create_graph_service(
-                &app,
-                CreateGraphInput {
-                    title: "Retained history".into(),
-                    graph_id: Some(graph_id.into()),
-                    description: None,
-                    operation_id: None,
-                },
-            )
-            .unwrap();
-            create_document(
-                app.clone(),
-                CreateDocumentInput {
-                    graph_id: graph_id.into(),
-                    title: "Retained document".into(),
-                    document_id: Some(doc_id.into()),
-                },
-            )
-            .unwrap();
-            let graph_dir = existing_graph_dir(&app, graph_id).unwrap();
-            let snapshot =
-                current_document_snapshot(&app, graph_id, doc_id, true, Some("keep".into()))
-                    .unwrap();
-            let snapshot_id = &snapshot.snapshot_id;
-            let args = serde_json::json!({"graph_id": graph_id, "document_id": doc_id, "snapshot_id": snapshot_id});
-            let live_list = serde_json::to_value(
-                hosted_document_snapshot_list_response(&app, graph_id, doc_id, 200).unwrap(),
-            )
-            .unwrap();
-            let live_mcp = mcp_local_read_document_at_snapshot(app.clone(), &args).unwrap();
-            let expected_count = document_history_for_read(&graph_dir, graph_id, doc_id)
-                .unwrap()
-                .total_count;
-            let manifest = documents_dir(&graph_dir).join(doc_id).join("document.json");
-            write_document_tombstone_for_operation(&graph_dir, doc_id, None).unwrap();
-            fs::remove_file(&manifest).unwrap();
-            let paths = [
-                document_history_store_path(&graph_dir, doc_id),
-                document_snapshot_payload_path(&graph_dir, doc_id, snapshot_id),
-                document_tombstone_path(&graph_dir, doc_id).unwrap(),
-            ];
-            let before: Vec<_> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
-            assert_eq!(
-                serde_json::to_value(
-                    hosted_document_snapshot_list_response(&app, graph_id, doc_id, 200).unwrap()
-                )
-                .unwrap(),
-                live_list
-            );
-            assert_eq!(
-                serde_json::to_value(
-                    hosted_document_snapshot_count_response(&app, graph_id, doc_id).unwrap()
-                )
-                .unwrap()["count"],
-                expected_count
-            );
-            for response in [
-                hosted_document_snapshot_text_response(&app, graph_id, doc_id, snapshot_id)
-                    .unwrap(),
-                hosted_document_snapshot_html_response(&app, graph_id, doc_id, snapshot_id)
-                    .unwrap(),
-            ] {
-                assert_eq!(response.status(), axum::http::StatusCode::OK);
-            }
-            assert_eq!(
-                mcp_local_read_document_at_snapshot(app.clone(), &args).unwrap(),
-                live_mcp
-            );
-            assert_eq!(
-                mcp_local_get_document_history(app.clone(), &args).unwrap()["snapshots"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                live_list["snapshots"].as_array().unwrap().len()
-            );
-            assert!(
-                copy_document_snapshot_as_manual(&app, graph_id, doc_id, snapshot_id, None)
-                    .is_err()
-            );
-            assert!(delete_manual_document_snapshot(&app, graph_id, doc_id, snapshot_id).is_err());
-            assert!(current_document_snapshot(&app, graph_id, doc_id, true, None).is_err());
-            assert!(!manifest.exists());
-            for (path, bytes) in paths.iter().zip(before) {
-                assert_eq!(fs::read(path).unwrap(), bytes);
-            }
-        });
-        match old_profile {
-            Some(value) => std::env::set_var("GARDEN_PROFILE_DIR", value),
-            None => std::env::remove_var("GARDEN_PROFILE_DIR"),
-        }
-        let _ = fs::remove_dir_all(&profile);
-        if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        }
-    }
-
     #[test]
     fn legacy_revision_marker_is_adopted_only_after_payload_validation() {
         for mode in ["valid", "missing", "corrupt"] {
@@ -1278,14 +1164,14 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn concurrent_automatic_manual_copy_and_delete_preserve_one_history_index() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_graph_dir("garden-history-concurrent-rmw");
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "history-concurrent-rmw";
             let document_id = "history-document";
             create_graph_service(
@@ -1475,7 +1361,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn manual_snapshot_waits_for_graph_lifecycle_lease() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_graph_dir("garden-history-graph-lease");
@@ -1483,7 +1369,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "history-graph-lease";
                 let document_id = "history-document";
                 create_graph_service(

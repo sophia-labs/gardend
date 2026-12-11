@@ -1,4 +1,4 @@
-pub(super) fn edit_comment_payload(
+pub fn edit_comment_payload(
     arguments: &serde_json::Value,
     document_id: &str,
     comment_id: &str,

@@ -460,7 +460,7 @@ struct WorkflowBookCompositionEventPlan {
     delete_triples: Vec<String>,
 }
 
-pub(super) fn mcp_local_workflow_book_open(app: AppHandle, arguments: &Value) -> AppResult<Value> {
+pub fn mcp_local_workflow_book_open(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let workflow_name = mcp_arg_string(arguments, &["workflowName", "workflow_name"]);
     let page_id = mcp_arg_string(arguments, &["pageId", "page_id"]);
@@ -479,10 +479,7 @@ pub(super) fn mcp_local_workflow_book_open(app: AppHandle, arguments: &Value) ->
     )
 }
 
-pub(super) fn mcp_local_workflow_book_choose(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub fn mcp_local_workflow_book_choose(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let workflow_name = mcp_arg_string(arguments, &["workflowName", "workflow_name"]);
     let page_id = mcp_arg_string(arguments, &["pageId", "page_id"]);
@@ -501,10 +498,7 @@ pub(super) fn mcp_local_workflow_book_choose(
     )
 }
 
-pub(super) async fn mcp_local_workflow_book_apply(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub async fn mcp_local_workflow_book_apply(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let workflow_name = mcp_arg_string(arguments, &["workflowName", "workflow_name"]);
     let page_id = mcp_arg_string(arguments, &["pageId", "page_id"]);
@@ -530,7 +524,7 @@ pub(super) async fn mcp_local_workflow_book_apply(
     .await
 }
 
-pub(super) async fn mcp_local_workflow_book_compose(
+pub async fn mcp_local_workflow_book_compose(
     app: AppHandle,
     arguments: &Value,
 ) -> AppResult<Value> {
@@ -737,10 +731,7 @@ async fn apply_workflow_book_request_unrecorded(
     Ok(response)
 }
 
-pub(super) fn mcp_local_workflow_book_validate(
-    app: AppHandle,
-    arguments: &Value,
-) -> AppResult<Value> {
+pub fn mcp_local_workflow_book_validate(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
     let workflow_name = mcp_arg_string(arguments, &["workflowName", "workflow_name"]);
     let snapshot = query_workflow_book_snapshot(&app, &graph_id)?;

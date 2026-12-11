@@ -47,7 +47,7 @@ pub(super) fn hosted_entity_timestamp(
 /// Returns the documents array from a workspace snapshot. Entries are
 /// `serde_json::Value` because each is a heterogeneous projection — see module
 /// docs above.
-pub(super) fn workspace_documents(snapshot: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+pub fn workspace_documents(snapshot: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
     snapshot
         .map(|snapshot| snapshot_array(snapshot, "documents").clone())
         .unwrap_or_default()
@@ -55,7 +55,7 @@ pub(super) fn workspace_documents(snapshot: Option<&serde_json::Value>) -> Vec<s
 
 /// Returns the folders array from a workspace snapshot; entries kept as
 /// `serde_json::Value` for the reasons documented at module level.
-pub(super) fn workspace_folders(snapshot: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+pub fn workspace_folders(snapshot: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
     snapshot
         .map(|snapshot| snapshot_array(snapshot, "folders").clone())
         .unwrap_or_default()
@@ -63,13 +63,13 @@ pub(super) fn workspace_folders(snapshot: Option<&serde_json::Value>) -> Vec<ser
 
 /// Returns the wires array from a workspace snapshot; entries kept as
 /// `serde_json::Value` for the reasons documented at module level.
-pub(super) fn workspace_wires(snapshot: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+pub fn workspace_wires(snapshot: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
     snapshot
         .map(|snapshot| snapshot_array(snapshot, "wires").clone())
         .unwrap_or_default()
 }
 
-pub(super) fn workspace_entity_id(entity: &serde_json::Value) -> Option<String> {
+pub fn workspace_entity_id(entity: &serde_json::Value) -> Option<String> {
     json_string(
         entity
             .get("id")
@@ -78,11 +78,11 @@ pub(super) fn workspace_entity_id(entity: &serde_json::Value) -> Option<String> 
     )
 }
 
-pub(super) fn workspace_entity_title(entity: &serde_json::Value) -> Option<String> {
+pub fn workspace_entity_title(entity: &serde_json::Value) -> Option<String> {
     json_string(entity.get("title").or_else(|| entity.get("name")))
 }
 
-pub(super) fn workspace_document_title(
+pub fn workspace_document_title(
     documents: &[serde_json::Value],
     document_id: Option<&str>,
 ) -> Option<String> {
@@ -93,10 +93,7 @@ pub(super) fn workspace_document_title(
         .and_then(workspace_entity_title)
 }
 
-pub(super) fn folder_path(
-    folders: &[serde_json::Value],
-    parent_id: Option<String>,
-) -> Option<String> {
+pub fn folder_path(folders: &[serde_json::Value], parent_id: Option<String>) -> Option<String> {
     let mut path = Vec::new();
     let mut current = parent_id;
     let mut seen = BTreeSet::new();

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 pub const VERBALIZER_VERSION: &str = "rdf-entity-v2";
-const ENTITY_INDEX_SCHEMA_VERSION: u32 = 1;
+pub const ENTITY_INDEX_SCHEMA_VERSION: u32 = 1;
 const FUSION_ALPHA: f32 = 0.7;
 const CANDIDATES_PER_SIDE: usize = 50;
 
@@ -287,7 +287,7 @@ fn document_rows(graph_id: &str, graph_dir: &Path) -> Result<Vec<EntityRecord>, 
 /// `dct:source` on the graph's own IRI, or on a `dcat:Catalog` / `void:Dataset`
 /// it holds. Never a value some entity in it happens to carry (one dataset's
 /// licence is not the catalogue's).
-fn graph_provenance(store: &Store, graph_iri: &str) -> GraphProvenance {
+pub fn graph_provenance(store: &Store, graph_iri: &str) -> GraphProvenance {
     let mut provenance = GraphProvenance::default();
     let Ok(graph) = NamedNodeRef::new(graph_iri) else {
         return provenance;
@@ -498,7 +498,7 @@ pub fn refresh_entity_index(
     })
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     {
         let mut file = std::fs::File::create(&tmp)
@@ -511,7 +511,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|error| format!("rename {}: {error}", path.display()))
 }
 
-fn write_index_files(
+pub fn write_index_files(
     graph_dir: &Path,
     rows: &[EntityRow],
     vectors: &[Vec<f32>],
@@ -979,7 +979,3 @@ impl Bm25 {
         out
     }
 }
-
-#[cfg(test)]
-#[path = "entity_index_tests.rs"]
-mod tests;

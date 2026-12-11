@@ -28,7 +28,7 @@ use uuid::Uuid;
 use yrs::{Map as YMap, MapPrelim, Out, ReadTxn, Transact, WriteTxn, XmlFragment};
 
 fn with_profile(prefix: &str, test: impl FnOnce() + UnwindSafe) {
-    let _serial = crate::tauri_runtime::profile_env_serial()
+    let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let profile: PathBuf = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
@@ -101,7 +101,7 @@ fn recover_one_pending(app: &crate::app_runtime::AppHandle) -> CrdtOperation {
 fn legacy_graph_incarnation_is_backfilled_without_touching_content_revision() {
     with_profile("garden-incarnation-backfill", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "legacy-incarnation";
             create_graph_service(
                 &app,
@@ -144,7 +144,7 @@ fn legacy_graph_incarnation_is_backfilled_without_touching_content_revision() {
 fn materialization_off_the_locks_equals_the_live_projection() {
     with_profile("garden-document-materialize-scratch", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "materialize-scratch";
             let document_id = "document-scratch";
             create_graph_service(
@@ -212,7 +212,7 @@ fn materialization_off_the_locks_equals_the_live_projection() {
 fn older_document_materialization_cannot_clear_newer_projection() {
     with_profile("garden-document-projection-overlap", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "projection-overlap";
             let document_id = "document-overlap";
             create_graph_service(
@@ -320,7 +320,7 @@ fn older_document_materialization_cannot_clear_newer_projection() {
 fn projection_only_save_refusals_are_terminal_after_hot_commit() {
     with_profile("garden-projection-terminal-refusal", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "projection-refusal";
             let document_id = "document-refusal";
             create_graph_service(
@@ -404,7 +404,7 @@ fn projection_only_save_refusals_are_terminal_after_hot_commit() {
 fn fresh_registry_hydration_does_not_create_a_document_revision() {
     with_profile("garden-document-restart-idempotency", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "restart-idempotency";
             let document_id = "restart-document";
             create_graph_service(
@@ -533,7 +533,7 @@ fn fresh_registry_hydration_does_not_create_a_document_revision() {
 fn failed_history_tail_is_required_and_repaired_once_by_semantic_replay() {
     with_profile("garden-document-history-tail-repair", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "document-history-tail-repair";
             let document_id = "history-tail-document";
             create_graph_service(
@@ -779,7 +779,7 @@ fn failed_history_tail_is_required_and_repaired_once_by_semantic_replay() {
 fn document_tail_failure_is_retryable_after_hot_commit_and_replays_same_revision() {
     with_profile("garden-document-classified-tail-retry", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "document-classified-tail-retry";
             let document_id = "classified-tail-document";
             create_graph_service(
@@ -862,7 +862,7 @@ fn document_tail_failure_is_retryable_after_hot_commit_and_replays_same_revision
 fn comments_only_edits_advance_manifest_revision_and_history() {
     with_profile("garden-comments-only-projection", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "comments-only-projection";
             let document_id = "comments-document";
             create_graph_service(
@@ -993,7 +993,7 @@ fn comments_only_edits_advance_manifest_revision_and_history() {
 fn automatic_document_flush_waits_for_lifecycle_without_losing_dirty_state() {
     with_profile("garden-projection-enqueue-liveness", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "projection-enqueue-liveness";
             let document_id = "delayed-document";
             create_graph_service(
@@ -1092,7 +1092,7 @@ fn automatic_document_flush_waits_for_lifecycle_without_losing_dirty_state() {
 fn automatic_document_flush_runs_while_the_mutation_drainer_is_blocked() {
     with_profile("garden-projection-queued-watcher", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "projection-queued-watcher";
             let document_id = "queued-document";
             create_graph_service(
@@ -1172,7 +1172,7 @@ fn automatic_document_flush_runs_while_the_mutation_drainer_is_blocked() {
 fn recovered_graph_flush_hydrates_empty_registry_sidecars() {
     with_profile("garden-recovered-flush-hydration", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovered-flush-hydration";
             let document_id = "persisted-hot-document";
             let title = "Persisted Hot Document";
@@ -1321,7 +1321,7 @@ fn recovered_graph_flush_hydrates_empty_registry_sidecars() {
 fn recovered_automatic_workspace_flush_does_not_hydrate_unrelated_documents() {
     with_profile("garden-recovered-workspace-flush-scope", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovered-workspace-flush-scope";
             let document_id = "unrelated-persisted-document";
             let graph = create_graph_service(
@@ -1422,7 +1422,7 @@ fn recovered_automatic_workspace_flush_does_not_hydrate_unrelated_documents() {
 fn ordinary_graph_flush_does_not_scan_persisted_sidecars() {
     with_profile("garden-ordinary-flush-no-sidecar-scan", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "ordinary-flush-no-sidecar-scan";
             let document_id = "persisted-but-not-live";
             create_graph_service(
@@ -1482,7 +1482,7 @@ fn ordinary_graph_flush_does_not_scan_persisted_sidecars() {
 fn expected_revision_mismatch_changes_neither_hot_nor_cold_state() {
     with_profile("garden-revision-preflight", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "revision-preflight";
             let document_id = "revision-document";
             create_graph_service(
@@ -1611,7 +1611,7 @@ fn expected_revision_mismatch_changes_neither_hot_nor_cold_state() {
 fn corrupt_existing_manifest_fails_expected_revision_before_hot_mutation() {
     with_profile("garden-revision-corrupt-manifest", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "revision-corrupt-manifest";
             let document_id = "corrupt-document";
             create_graph_service(
@@ -1700,7 +1700,7 @@ fn corrupt_existing_manifest_fails_expected_revision_before_hot_mutation() {
 fn completed_block_authority_repairs_unfinished_projection_without_pending_journal() {
     with_profile("garden-block-ledger-cold-tail", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "block-ledger-cold-tail";
             let document_id = "ledger-recovery-document";
             create_graph_service(
@@ -1770,7 +1770,7 @@ fn completed_block_authority_repairs_unfinished_projection_without_pending_journ
             // registry repairs solely from the mutation+ledger sidecar.
             registry.evict_room(&room_key);
             std::fs::remove_dir_all(&blocked_manifest).expect("unblock cold manifest write");
-            let restarted = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let restarted = crate::test_support::build_mock_app_for_tests(true);
             assert_eq!(
                 crate::crdt_queue::recover_crdt_operations(restarted.clone())
                     .expect("recover original block operation"),
@@ -1831,7 +1831,7 @@ fn completed_block_authority_repairs_unfinished_projection_without_pending_journ
 fn invalid_document_ids_cannot_create_room_sidecars_outside_document_root() {
     with_profile("garden-room-document-path-safety", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "room-document-path-safety";
             create_graph_service(
                 &app,
@@ -1889,7 +1889,7 @@ fn invalid_document_ids_cannot_create_room_sidecars_outside_document_root() {
 fn document_room_connection_requires_workspace_membership_or_valid_cold_record() {
     with_profile("garden-document-room-membership-guard", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "document-room-membership-guard";
             let workspace_only_id = "workspace-only-document";
             let cold_only_id = "cold-only-document";
@@ -2188,7 +2188,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
 fn artifact_post_hot_tail_failure_retries_original_journaled_operation_after_restart() {
     with_profile("garden-artifact-post-hot-retry", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "artifact-post-hot-retry";
             let artifact_id = "artifact-post-hot";
             create_graph_service(
@@ -2256,7 +2256,7 @@ fn artifact_post_hot_tail_failure_retries_original_journaled_operation_after_res
             );
 
             std::fs::remove_dir(&snapshot_path).expect("unblock workspace tail");
-            let restarted = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let restarted = crate::test_support::build_mock_app_for_tests(true);
             assert_eq!(
                 crate::crdt_queue::recover_crdt_operations(restarted.clone())
                     .expect("recover artifact delete"),
@@ -2279,7 +2279,7 @@ fn artifact_post_hot_tail_failure_retries_original_journaled_operation_after_res
 fn recovered_artifact_delete_finishes_workspace_snapshot_and_rdf_tail() {
     with_profile("garden-recovered-artifact-delete", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovered-artifact-delete";
             let artifact_id = "artifact-recovery";
             create_graph_service(
@@ -2397,7 +2397,7 @@ fn recovered_artifact_delete_finishes_workspace_snapshot_and_rdf_tail() {
 fn wire_post_hot_tail_failure_retries_original_journaled_operation_after_restart() {
     with_profile("garden-wire-post-hot-retry", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "wire-post-hot-retry";
             let wire_id = "wire-post-hot";
             create_graph_service(
@@ -2484,7 +2484,7 @@ fn wire_post_hot_tail_failure_retries_original_journaled_operation_after_restart
             );
 
             std::fs::remove_dir(&snapshot_path).expect("unblock workspace tail");
-            let restarted = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let restarted = crate::test_support::build_mock_app_for_tests(true);
             assert_eq!(
                 crate::crdt_queue::recover_crdt_operations(restarted.clone())
                     .expect("recover wire delete"),
@@ -2507,7 +2507,7 @@ fn wire_post_hot_tail_failure_retries_original_journaled_operation_after_restart
 fn recovered_wire_delete_finishes_workspace_snapshot_and_rdf_tail() {
     with_profile("garden-recovered-wire-delete", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovered-wire-delete";
             let wire_id = "wire-recovery";
             create_graph_service(
@@ -2640,7 +2640,7 @@ fn recovered_wire_delete_finishes_workspace_snapshot_and_rdf_tail() {
 fn fresh_enqueue_strips_spoofed_recovery_marker_before_delete_dispatch() {
     with_profile("garden-recovery-marker-spoof", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovery-marker-spoof";
             create_graph_service(
                 &app,
@@ -2675,7 +2675,7 @@ fn fresh_enqueue_strips_spoofed_recovery_marker_before_delete_dispatch() {
 fn recovered_folder_cascade_rederives_and_finishes_hard_delete_tail() {
     with_profile("garden-recovered-folder-cascade", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovered-folder-cascade";
             let root_folder = "folder-root";
             let nested_folder = "folder-nested";
@@ -2946,7 +2946,7 @@ fn recovered_folder_cascade_rederives_and_finishes_hard_delete_tail() {
 fn unrelated_workspace_cycle_rejects_valid_subtree_delete_before_hot_commit() {
     with_profile("garden-unrelated-workspace-cycle", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "unrelated-workspace-cycle";
             let valid_root = "valid-root";
             let valid_child = "valid-child";
@@ -3082,7 +3082,7 @@ fn unrelated_workspace_cycle_rejects_valid_subtree_delete_before_hot_commit() {
 fn cyclic_workspace_delete_is_terminal_fresh_and_recovered_without_partial_state() {
     with_profile("garden-cyclic-workspace-delete", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "cyclic-workspace-delete";
             let folder_a = "cycle-folder-a";
             let folder_b = "cycle-folder-b";
@@ -3184,7 +3184,7 @@ fn cyclic_workspace_delete_is_terminal_fresh_and_recovered_without_partial_state
             let recovered = operation("recovered-cycle-delete");
             crate::crdt_operation_journal::record_crdt_operation_queued(&app, &recovered)
                 .expect("journal recovered delete");
-            let restarted = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let restarted = crate::test_support::build_mock_app_for_tests(true);
             assert_eq!(
                 crate::crdt_queue::recover_crdt_operations(restarted.clone())
                     .expect("recover cyclic delete"),
@@ -3225,7 +3225,7 @@ fn cyclic_workspace_delete_is_terminal_fresh_and_recovered_without_partial_state
 fn recovered_folder_cascade_refreshes_plan_before_its_first_dispatch() {
     with_profile("garden-recovered-folder-first-dispatch", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let seed_app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let seed_app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "recovered-folder-first-dispatch";
             let folder_id = "folder-first-dispatch";
             let nested_folder_id = "folder-hot-only-child";
@@ -3355,7 +3355,7 @@ fn recovered_folder_cascade_refreshes_plan_before_its_first_dispatch() {
             // It must persist a plan before deleting the hot folder, because
             // this injected tail failure models a second crash immediately
             // after that mutation became durable.
-            let first_recovery_app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let first_recovery_app = crate::test_support::build_mock_app_for_tests(true);
             assert_eq!(
                 crate::crdt_queue::recover_crdt_operations(first_recovery_app.clone())
                     .expect("recover before first dispatch"),
@@ -3396,7 +3396,7 @@ fn recovered_folder_cascade_refreshes_plan_before_its_first_dispatch() {
                 }));
 
             std::fs::remove_file(&semantic_index).expect("repair semantic index tail");
-            let second_recovery_app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let second_recovery_app = crate::test_support::build_mock_app_for_tests(true);
             assert_eq!(
                 crate::crdt_queue::recover_crdt_operations(second_recovery_app.clone())
                     .expect("recover retained folder operation"),
@@ -3427,7 +3427,7 @@ fn recovered_folder_cascade_refreshes_plan_before_its_first_dispatch() {
 fn queued_document_delete_evicts_live_room_and_cancels_zombie_flush() {
     with_profile("garden-document-delete-room-eviction", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "document-delete-room-eviction";
             let document_id = "live-delete-document";
             create_graph_service(
@@ -3544,7 +3544,7 @@ fn queued_document_delete_evicts_live_room_and_cancels_zombie_flush() {
 fn failed_delete_cannot_resurrect_and_same_id_recreation_clears_only_after_workspace_commit() {
     with_profile("garden-document-delete-tombstone-recreation", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "document-delete-tombstone-recreation";
             let document_id = "recreated-document";
             create_graph_service(
@@ -3741,7 +3741,7 @@ fn failed_delete_cannot_resurrect_and_same_id_recreation_clears_only_after_works
 fn older_workspace_snapshot_cannot_finish_after_newer_projection() {
     with_profile("garden-workspace-projection-overlap", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "workspace-overlap";
             create_graph_service(
                 &app,
@@ -3825,7 +3825,7 @@ fn older_workspace_snapshot_cannot_finish_after_newer_projection() {
 fn folder_only_workspace_flush_bumps_graph_content_revision() {
     with_profile("garden-workspace-folder-revision", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "workspace-folder-revision";
             create_graph_service(
                 &app,
@@ -3883,7 +3883,7 @@ fn folder_only_workspace_flush_bumps_graph_content_revision() {
 fn workspace_rename_updates_document_record_and_workspace_rdf() {
     with_profile("garden-workspace-title-sync", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "workspace-title-sync";
             let document_id = "document-title-sync";
             create_graph_service(
@@ -4098,7 +4098,7 @@ fn store_record_with_old_mark_order(
 fn projection_reconcile_does_not_save_an_unchanged_document_whose_record_has_old_mark_order() {
     with_profile("garden-marks-order-reconcile", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "marks-order-reconcile";
             let document_id = "marks-order-document";
             let (graph_dir, manifest) =
@@ -4127,7 +4127,7 @@ fn projection_reconcile_does_not_save_an_unchanged_document_whose_record_has_old
 fn projection_replay_accepts_a_retried_write_whose_record_has_old_mark_order() {
     with_profile("garden-marks-order-replay", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "marks-order-replay";
             let document_id = "marks-order-document";
             let (graph_dir, manifest) =
@@ -4159,7 +4159,7 @@ fn projection_replay_accepts_a_retried_write_whose_record_has_old_mark_order() {
 fn projection_flush_of_a_restarted_room_does_not_rewrite_a_record_with_old_mark_order() {
     with_profile("garden-marks-order-flush", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "marks-order-flush";
             let document_id = "marks-order-document";
             let (graph_dir, manifest) =
@@ -4247,7 +4247,7 @@ async fn rebuild_against_old_order_record(
 fn projection_rebuild_judges_a_stored_run_by_its_mark_set_and_not_its_mark_order() {
     with_profile("garden-marks-order-rebuild", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
 
             // Only the order differs: the sweep takes the record as its own
             // document's instead of aborting on a source mismatch.
@@ -4301,7 +4301,7 @@ fn projection_rebuild_judges_a_stored_run_by_its_mark_set_and_not_its_mark_order
 fn projection_retried_write_naming_its_marks_in_another_order_is_an_idempotent_replay() {
     with_profile("garden-marks-order-retry", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "marks-order-retry";
             let document_id = "marks-order-document";
             create_graph_service(
@@ -4364,7 +4364,7 @@ fn projection_retried_write_naming_its_marks_in_another_order_is_an_idempotent_r
 fn projection_rebuild_accepts_an_untouched_document_but_refuses_unsaved_content() {
     with_profile("garden-initial-record-rebuild", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "initial-record-rebuild";
             let document_id = "empty-document";
             create_graph_service(
@@ -4484,7 +4484,7 @@ fn create_test_graph(app: &crate::app_runtime::AppHandle, graph_id: &str) {
 fn xml_written_over_other_content_reads_back_with_every_mark_whole() {
     with_profile("garden-xml-marks", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "xml-marks";
             create_test_graph(&app, graph_id);
             for (i, mark) in ["bold", "italic", "code", "strike", "underline"]
@@ -4541,7 +4541,7 @@ fn xml_written_over_other_content_reads_back_with_every_mark_whole() {
 fn full_xml_write_replaces_a_note_whose_only_block_is_empty() {
     with_profile("garden-xml-replace-empty", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "xml-replace-empty";
             create_test_graph(&app, graph_id);
             let desired = "<paragraph data-block-id=\"block-keep\">First</paragraph><paragraph data-block-id=\"block-two\">Second</paragraph>";
@@ -4608,7 +4608,7 @@ fn full_xml_write_replaces_a_note_whose_only_block_is_empty() {
 fn delete_blocks_honours_expected_revision() {
     with_profile("garden-delete-revision", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "delete-revision";
             let document_id = "delete-revision-doc";
             create_test_graph(&app, graph_id);
@@ -4690,7 +4690,7 @@ fn delete_blocks_honours_expected_revision() {
 fn insert_onto_an_id_the_document_holds_says_so_or_refuses() {
     with_profile("garden-insert-existing-id", || {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "insert-existing";
             let document_id = "insert-existing-doc";
             create_test_graph(&app, graph_id);

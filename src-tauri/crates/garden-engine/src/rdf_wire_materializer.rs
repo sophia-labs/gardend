@@ -15,7 +15,7 @@ use crate::{
 };
 use oxigraph::store::Store;
 
-pub(super) fn push_wire_triples(
+pub fn push_wire_triples(
     triples: &mut Vec<RdfTriple>,
     graph_id: &str,
     subject: &str,

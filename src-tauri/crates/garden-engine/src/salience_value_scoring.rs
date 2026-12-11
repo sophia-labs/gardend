@@ -5,17 +5,17 @@ use crate::{
 use std::collections::BTreeSet;
 
 const DEFAULT_UNVALUATED_IMPORTANCE: f64 = 1.584_962_500_721_156_3;
-pub(super) const VALUE_UNKNOWN_AGE_DAYS: f64 = 9_999.0;
+pub const VALUE_UNKNOWN_AGE_DAYS: f64 = 9_999.0;
 
-pub(super) fn block_value_key(document_id: &str, block_id: &str) -> String {
+pub fn block_value_key(document_id: &str, block_id: &str) -> String {
     format!("{document_id}:{block_id}")
 }
 
-pub(super) fn round4(value: f64) -> f64 {
+pub fn round4(value: f64) -> f64 {
     (value * 10_000.0).round() / 10_000.0
 }
 
-pub(super) fn cumulative_importance(raw_importance: f64) -> f64 {
+pub fn cumulative_importance(raw_importance: f64) -> f64 {
     if raw_importance > 0.0 {
         raw_importance.log2_1p()
     } else {
@@ -23,7 +23,7 @@ pub(super) fn cumulative_importance(raw_importance: f64) -> f64 {
     }
 }
 
-pub(super) fn cumulative_valence(raw_valence: f64) -> f64 {
+pub fn cumulative_valence(raw_valence: f64) -> f64 {
     if raw_valence == 0.0 {
         0.0
     } else {
@@ -41,7 +41,7 @@ impl Log2OnePlus for f64 {
     }
 }
 
-pub(super) fn record_has_value_score(record: &LocalBlockValueRecord) -> bool {
+pub fn record_has_value_score(record: &LocalBlockValueRecord) -> bool {
     record.importance_count > 0
         || record.valence_count > 0
         || record.raw_importance_sum != 0.0
@@ -50,7 +50,7 @@ pub(super) fn record_has_value_score(record: &LocalBlockValueRecord) -> bool {
         || record.user_valence.is_some()
 }
 
-pub(super) fn local_value_composite_score(
+pub fn local_value_composite_score(
     importance: f64,
     valence: f64,
     user_importance: Option<f64>,
@@ -83,7 +83,7 @@ pub(super) fn local_value_composite_score(
     round4(score)
 }
 
-pub(super) fn normalize_value_tags(tags: Vec<String>) -> Vec<String> {
+pub fn normalize_value_tags(tags: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     tags.into_iter()
         .map(|tag| tag.trim().trim_start_matches('#').to_ascii_lowercase())

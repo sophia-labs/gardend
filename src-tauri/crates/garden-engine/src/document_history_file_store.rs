@@ -6,12 +6,12 @@ use crate::{
     },
     storage::{create_dir_all, read_json, remove_file_if_exists, write_json},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::fs;
 use std::path::Path;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::{Mutex, OnceLock};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use uuid::Uuid;
 
 fn default_document_history_store(graph_id: &str, document_id: &str) -> LocalDocumentHistoryStore {
@@ -26,18 +26,18 @@ fn default_document_history_store(graph_id: &str, document_id: &str) -> LocalDoc
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_HISTORY_STORE_WRITE: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
 
-#[cfg(test)]
-pub(super) fn fail_next_history_store_write(path: std::path::PathBuf) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_history_store_write(path: std::path::PathBuf) {
     *FAIL_NEXT_HISTORY_STORE_WRITE
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
 }
 
-pub(super) fn read_document_history_store(
+pub fn read_document_history_store(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
@@ -64,12 +64,12 @@ pub(super) fn read_document_history_store(
     Ok(store)
 }
 
-pub(super) fn write_document_history_store(
+pub fn write_document_history_store(
     graph_dir: &Path,
     store: &LocalDocumentHistoryStore,
 ) -> Result<(), String> {
     let path = document_history_store_path(graph_dir, &store.document_id);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let mut failure = FAIL_NEXT_HISTORY_STORE_WRITE
             .get_or_init(|| Mutex::new(None))
@@ -118,7 +118,7 @@ pub(super) fn write_document_tail_commit(
 /// that fails is an error `durable_plane::cold::fetch_failed` recognises, never
 /// "snapshot not found": the callers that repair a missing or corrupt payload
 /// away must not repair a network error.
-pub(super) fn read_document_snapshot_payload(
+pub fn read_document_snapshot_payload(
     graph_dir: &Path,
     document_id: &str,
     snapshot_id: &str,
@@ -134,7 +134,7 @@ pub(super) fn read_document_snapshot_payload(
 /// Delete a history payload. `remove_file_if_exists` records the delete of a
 /// payload the object hydrate left remote (storage design section 2.2 row 5),
 /// so the next checkpoint drops it.
-pub(super) fn remove_snapshot_payload(graph_dir: &Path, document_id: &str, snapshot_id: &str) {
+pub fn remove_snapshot_payload(graph_dir: &Path, document_id: &str, snapshot_id: &str) {
     let path = document_snapshot_payload_path(graph_dir, document_id, snapshot_id);
     let _ = remove_file_if_exists(&path);
 }

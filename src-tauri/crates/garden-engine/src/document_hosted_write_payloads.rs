@@ -1,6 +1,6 @@
 use crate::json_utils::json_string;
 
-pub(super) fn hosted_document_write_payload(
+pub fn hosted_document_write_payload(
     document_id: &str,
     input: serde_json::Value,
 ) -> Result<serde_json::Value, String> {

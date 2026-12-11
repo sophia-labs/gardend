@@ -3,23 +3,23 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LocalValueConfig {
+pub struct LocalValueConfig {
     #[serde(default = "default_importance_prompt")]
-    pub(super) importance_prompt: String,
+    pub importance_prompt: String,
     #[serde(default = "default_valence_prompt")]
-    pub(super) valence_prompt: String,
+    pub valence_prompt: String,
     #[serde(default = "default_value_weights")]
-    pub(super) weights: BTreeMap<String, f64>,
+    pub weights: BTreeMap<String, f64>,
     #[serde(default = "default_half_life_days")]
-    pub(super) temporal_half_life_days: f64,
+    pub temporal_half_life_days: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LocalValueConfigArchive {
-    pub(super) archived_at: String,
-    pub(super) updated: Vec<String>,
-    pub(super) config: LocalValueConfig,
+pub struct LocalValueConfigArchive {
+    pub archived_at: String,
+    pub updated: Vec<String>,
+    pub config: LocalValueConfig,
 }
 
 fn default_importance_prompt() -> String {
@@ -34,7 +34,7 @@ fn default_half_life_days() -> f64 {
     7.0
 }
 
-pub(super) fn default_value_weights() -> BTreeMap<String, f64> {
+pub fn default_value_weights() -> BTreeMap<String, f64> {
     let mut weights = BTreeMap::new();
     weights.insert("importance_weight".to_string(), 0.30);
     weights.insert("valence_weight".to_string(), 0.20);
@@ -61,7 +61,7 @@ pub(super) fn default_value_config() -> LocalValueConfig {
     }
 }
 
-pub(super) fn normalize_value_config(config: &mut LocalValueConfig) {
+pub fn normalize_value_config(config: &mut LocalValueConfig) {
     if config.importance_prompt.trim().is_empty() {
         config.importance_prompt = default_importance_prompt();
     }

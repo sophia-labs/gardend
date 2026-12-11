@@ -49,7 +49,7 @@ use crate::runtime_config::ValidationPolicy;
 /// Open the per-graph oxigraph Store for `graph_id` (resolving the graph dir
 /// first — `open_graph_store` takes a `&Path`, not a graph_id). The store is the
 /// process-cached handle shared with every other reader/writer of this graph.
-pub(super) fn open_memory_store(app: &AppHandle, graph_id: &str) -> Result<Arc<Store>, String> {
+pub fn open_memory_store(app: &AppHandle, graph_id: &str) -> Result<Arc<Store>, String> {
     let graph_dir =
         existing_graph_dir(app, graph_id).map_err(|e| format!("resolve graph dir: {e}"))?;
     open_graph_store(&graph_dir)
@@ -246,7 +246,7 @@ fn graph_wrap_memory(update: &str, mem_graph: &str) -> Result<String, String> {
 /// wrapped DELETE+INSERT (the document/graph materializer shape). Provided for
 /// callers that want a per-subject full replace; the v1 apply path uses the diff
 /// → [`run_memory_update`] path instead (it yields zero-ops idempotency for free).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub(super) fn materialize_memory_record(
     store: &Store,
     graph_id: &str,
@@ -279,7 +279,7 @@ pub(super) fn materialize_memory_record(
 
 /// One recalled record's subject IRI + content, ordered most-recent-first by
 /// `mem:createdAt`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct RecallHit {
     pub subject: String,
@@ -337,7 +337,7 @@ ORDER BY DESC(?created)\nLIMIT {limit}",
 /// Pure store-level per-observer recall — the testable core. Returns the matching
 /// record SUBJECT IRIs (the test's isolation oracle); the AppHandle path returns
 /// the richer [`RecallHit`].
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub fn recall_for_observer_in_store(
     store: &Store,
     graph_id: &str,

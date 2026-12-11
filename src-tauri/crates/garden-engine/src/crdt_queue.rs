@@ -1017,7 +1017,7 @@ mod tests {
         use std::path::PathBuf;
         use uuid::Uuid;
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile: PathBuf =
@@ -1026,7 +1026,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "enqueue-delete-race";
                 crate::graph_service::create_graph_service(
                     &app,
@@ -1138,7 +1138,7 @@ mod tests {
         use crate::app_runtime::Manager;
         use uuid::Uuid;
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = std::env::temp_dir().join(format!(
@@ -1149,7 +1149,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "marked-enqueue-completion";
                 crate::graph_service::create_graph_service(
                     &app,

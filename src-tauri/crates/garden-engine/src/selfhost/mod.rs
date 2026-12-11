@@ -60,7 +60,7 @@ pub fn process_env(key: &str) -> Option<String> {
 ///
 /// Deliberately not the desktop app's profile (`dev.sophia.garden`): the two
 /// can never hold the same profile lock at once.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn default_profile_dir(os: &str, env: Env) -> Result<PathBuf, String> {
     let home = home_dir_from(os, env);
     app_data_dir(os, env, home.as_deref()).ok_or_else(|| match os {
@@ -397,7 +397,7 @@ pub fn default_ui_dir(exe: Option<&Path>) -> Option<PathBuf> {
         .find(|dir| dir.join("index.html").is_file())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use std::collections::BTreeMap;
     use std::path::PathBuf;

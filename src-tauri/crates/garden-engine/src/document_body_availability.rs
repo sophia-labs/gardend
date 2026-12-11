@@ -293,7 +293,7 @@ mod tests {
     #[cfg(feature = "headless")]
     #[test]
     fn unavailable_body_normal_listing_read_self_heal_and_create_boundaries() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let root = fixture();
@@ -313,7 +313,7 @@ mod tests {
             let workspace = crate::paths::workspace_snapshot_path(&root);
             fs::create_dir_all(workspace.parent().unwrap()).unwrap();
             fs::write(&workspace, serde_json::to_vec(&json!({"documents":[{"id":"missing-slot","title":"Unavailable source"}],"folders":[],"artifacts":[],"wires":[]})).unwrap()).unwrap();
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let listings =
                 crate::document_hosted_projection::hosted_document_summaries(&app, "fixture-graph")
                     .unwrap();

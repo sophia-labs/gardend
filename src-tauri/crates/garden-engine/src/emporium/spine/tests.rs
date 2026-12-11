@@ -42,7 +42,7 @@ use crate::ydoc_paths::workspace_snapshot_path;
 /// `GARDEN_PROFILE_DIR` is process-global; serialize the headless tests that set
 /// it (across ALL modules) so they cannot stomp each other's profile.
 fn env_serial() -> &'static Mutex<()> {
-    crate::tauri_runtime::profile_env_serial()
+    crate::test_support::profile_env_serial()
 }
 
 fn temp_profile(name: &str) -> PathBuf {
@@ -55,10 +55,10 @@ fn temp_profile(name: &str) -> PathBuf {
 
 /// Build a MockRuntime app handle (no webview / loopback server — we drive the
 /// services directly). Funnels through the ONE crate-wide `generate_context!()`
-/// call site (see `tauri_runtime::build_mock_app_for_tests`) so the embedded
+/// call site (see `test_support::build_mock_app_for_tests`) so the embedded
 /// Info.plist link symbol stays unique across all lib-test mock apps.
 fn mock_app() -> AppHandle {
-    crate::tauri_runtime::build_mock_app_for_tests(false)
+    crate::test_support::build_mock_app_for_tests(false)
 }
 
 // ── the fixture: the planner's own demo workflow def ──
@@ -486,7 +486,7 @@ fn first_updates(plan: &Plan, verb: &str) -> Vec<String> {
 /// MockRuntime app WITH the CRDT queue + room registry managed — the real applier
 /// enqueues CRDT ops that drain through the in-process headless executor.
 fn mock_app_with_state() -> AppHandle {
-    crate::tauri_runtime::build_mock_app_for_tests(true)
+    crate::test_support::build_mock_app_for_tests(true)
 }
 
 /// Count distinct subjects of `rdf:type <{wfns}{class}>` in the user:rdf graph —

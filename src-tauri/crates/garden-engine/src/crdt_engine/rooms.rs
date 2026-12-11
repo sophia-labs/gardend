@@ -435,18 +435,18 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TombstoneOpenRaceHook {
     state_path: PathBuf,
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TOMBSTONE_OPEN_RACE_HOOK: std::sync::OnceLock<StdMutex<Option<TombstoneOpenRaceHook>>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_tombstone_open_race_hook(
     state_path: PathBuf,
     reached: std::sync::mpsc::Sender<()>,
@@ -462,7 +462,7 @@ fn install_tombstone_open_race_hook(
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn clear_tombstone_open_race_hook() {
     *TOMBSTONE_OPEN_RACE_HOOK
         .get_or_init(|| StdMutex::new(None))
@@ -470,7 +470,7 @@ fn clear_tombstone_open_race_hook() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_after_tombstone_precheck(state_path: &std::path::Path) {
     let hook = TOMBSTONE_OPEN_RACE_HOOK
         .get_or_init(|| StdMutex::new(None))
@@ -483,26 +483,26 @@ fn pause_after_tombstone_precheck(state_path: &std::path::Path) {
     let _ = hook.release.recv();
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn pause_after_tombstone_precheck(_state_path: &std::path::Path) {}
 
 // A second, independent barrier used only by the identity-checked-eviction
 // regression: it fires AFTER a fresh room is inserted but BEFORE its final
 // tombstone recheck, so a test can evict that room and install a NEW live room
 // at the same key in the window the opener holds no lock.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TombstoneRecheckRaceHook {
     state_path: PathBuf,
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TOMBSTONE_RECHECK_RACE_HOOK: std::sync::OnceLock<
     StdMutex<Option<TombstoneRecheckRaceHook>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_tombstone_recheck_race_hook(
     state_path: PathBuf,
     reached: std::sync::mpsc::Sender<()>,
@@ -518,7 +518,7 @@ fn install_tombstone_recheck_race_hook(
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn clear_tombstone_recheck_race_hook() {
     *TOMBSTONE_RECHECK_RACE_HOOK
         .get_or_init(|| StdMutex::new(None))
@@ -526,7 +526,7 @@ fn clear_tombstone_recheck_race_hook() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_before_fresh_recheck(state_path: &std::path::Path) {
     // TAKE the hook (single-fire) and RELEASE the registry-hook mutex BEFORE
     // blocking on `recv`: this barrier's whole purpose is to let the test, on
@@ -553,24 +553,24 @@ fn pause_before_fresh_recheck(state_path: &std::path::Path) {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn pause_before_fresh_recheck(_state_path: &std::path::Path) {}
 
 // A third barrier, inside a cold open's disk read and decode (phase 2): it
 // parks the opener at the point that used to hold the process-wide registry
 // mutex, so a test can prove other rooms are not waiting behind it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct OpenDecodeHook {
     state_path: PathBuf,
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static OPEN_DECODE_HOOK: std::sync::OnceLock<StdMutex<Option<OpenDecodeHook>>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn install_open_decode_hook(
     state_path: PathBuf,
     reached: std::sync::mpsc::Sender<()>,
@@ -586,7 +586,7 @@ fn install_open_decode_hook(
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pause_during_open_decode(state_path: &std::path::Path) {
     // Single-fire, and the hook mutex is released before blocking.
     let hook = {
@@ -609,7 +609,7 @@ fn pause_during_open_decode(state_path: &std::path::Path) {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn pause_during_open_decode(_state_path: &std::path::Path) {}
 
 enum TombstoneOpenPolicy<'a> {
@@ -1671,7 +1671,7 @@ impl Room {
         self.awareness.held_by_this_socket(update, owner)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn merge_awareness(
         &self,
         update: &AwarenessUpdate,
@@ -1898,7 +1898,7 @@ impl Room {
 
     /// Apply a sync-client update and schedule its cold projection (no
     /// connection to exclude from the broadcast).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub async fn apply_client_update_and_schedule(
         self: &Arc<Self>,
         update: &[u8],
@@ -2216,7 +2216,7 @@ impl Room {
         self.state_epoch.load(Ordering::SeqCst) > self.persisted_state_epoch.load(Ordering::SeqCst)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn state_is_dirty_for_test(&self) -> bool {
         self.state_is_dirty()
     }
@@ -2401,7 +2401,7 @@ impl Room {
 
     /// Let the websocket host defer this room's sidecar writes to the group
     /// commit, under `graph_id`'s lifecycle lease.
-    pub(super) fn bind_persist_scope(&self, app: &AppHandle, graph_id: &str) {
+    pub fn bind_persist_scope(&self, app: &AppHandle, graph_id: &str) {
         let _ = self.persist_scope.set(PersistScope {
             app: app.clone(),
             graph_id: graph_id.to_string(),
@@ -2418,9 +2418,9 @@ impl Room {
         if self.persist_armed.swap(true, Ordering::SeqCst) {
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let lifecycle_lease: Option<crate::cell_lifecycle::BackgroundLease> = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let lifecycle_lease = crate::cell_lifecycle::process_lifecycle()
             .and_then(|lifecycle| lifecycle.begin_background("room-state-persist").ok());
         let room = self.clone();
@@ -2440,7 +2440,7 @@ impl Room {
         );
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn persist_state_bytes_at(
         state_path: &std::path::Path,
         bytes: &[u8],
@@ -2513,7 +2513,7 @@ impl Room {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn encode_state_for_test(&self) -> Vec<u8> {
         let doc = self.doc.lock().await;
         let encoded = doc
@@ -2522,12 +2522,12 @@ impl Room {
         encoded
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn persist_state_bytes_for_test(&self, bytes: &[u8]) -> Result<(), String> {
         Room::persist_state_bytes_at(&self.state_path, bytes).map_err(Into::into)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn subscribe_updates_for_test(&self) -> broadcast::Receiver<Vec<u8>> {
         self.tx.subscribe()
     }
@@ -2659,9 +2659,9 @@ impl ProjectionFlushTarget {
         // A socket update can outlive the socket itself while it waits through
         // the projection debounce. Publish that pending work to the process
         // lifecycle before spawning so idle drain cannot overtake it.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let lifecycle_lease: Option<crate::cell_lifecycle::BackgroundLease> = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let lifecycle_lease = crate::cell_lifecycle::process_lifecycle()
             .and_then(|lifecycle| lifecycle.begin_background("projection-flush").ok());
         crate::app_runtime::async_runtime::spawn(
@@ -2986,8 +2986,8 @@ async fn run_projection_flush_inner(
     }
 }
 
-#[cfg(all(test, not(feature = "desktop")))]
-pub(super) async fn run_projection_flush_for_test(
+#[cfg(all(any(test, feature = "test-support"), not(feature = "desktop")))]
+pub async fn run_projection_flush_for_test(
     room: Arc<Room>,
     app: AppHandle,
     graph_generation: u64,
@@ -3164,7 +3164,7 @@ where
     fields(sophia.graph.id = graph_id, sophia.lease.wait_ms = tracing::field::Empty,
         sophia.delivery.outcome = tracing::field::Empty,
         otel.status_code = tracing::field::Empty))]
-pub(super) async fn initial_sync_delivery<F>(
+pub async fn initial_sync_delivery<F>(
     app: &AppHandle,
     graph_id: &str,
     room: &(impl Evictable + ?Sized),
@@ -4435,7 +4435,7 @@ impl crate::durable_plane::DirtyRooms for HostedRooms {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl RoomRegistry {
     /// Every key the registry holds a room for.
     pub fn room_keys_for_test(&self) -> Vec<String> {
@@ -4446,7 +4446,7 @@ impl RoomRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Room {
     pub fn is_evicted_for_test(&self) -> bool {
         self.is_evicted()
@@ -5567,7 +5567,7 @@ mod tests {
             create_graph_service, soft_delete_graph_service_async, CreateGraphInput,
         };
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -5576,7 +5576,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "ws-delete-linearization";
                 create_graph_service(
                     &app,
@@ -5696,7 +5696,7 @@ mod tests {
             .expect("current-thread Tokio runtime");
         runtime.block_on(async {
             tokio::time::pause();
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "graph-linearize-acquire-timeout";
             let room = presence_test_room("linearize-acquire-timeout").await;
 
@@ -5771,7 +5771,7 @@ mod tests {
         // function against a real graph/store/flush, no mocks.
         use crate::graph_service::{create_graph_service, CreateGraphInput};
 
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
@@ -5784,7 +5784,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "ws-linearize-dirty";
                 create_graph_service(
                     &app,
@@ -5885,7 +5885,7 @@ mod tests {
     fn client_frame_is_published_tagged_with_its_origin() {
         crate::app_runtime::async_runtime::block_on(async {
             let room = presence_test_room("frame-origin").await;
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let mut frames = room.frames.subscribe();
             let remote = Doc::new();
             {
@@ -5918,7 +5918,7 @@ mod tests {
     #[test]
     fn broadcast_delivery_does_not_read_the_graph_record() {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let room = presence_test_room("broadcast-no-record").await;
             // No graph.json exists for this id. The first-delivery path still
             // refuses a vanished graph; the per-frame path no longer asks.
@@ -5966,7 +5966,7 @@ mod tests {
     }
 
     async fn deferred_room(label: &str) -> (Arc<Room>, AppHandle) {
-        let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+        let app = crate::test_support::build_mock_app_for_tests(true);
         let room = presence_test_room(label).await;
         room.bind_persist_scope(&app, "deferred-graph");
         (room, app)
@@ -6382,7 +6382,7 @@ mod tests {
     #[test]
     fn the_last_connection_to_close_schedules_the_projection_repair() {
         crate::app_runtime::async_runtime::block_on(async {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let dir = std::env::temp_dir().join(format!("garden-room-repair-{}", Uuid::new_v4()));
             let state_path = dir.join("update-v1.bin");
             let first = RoomRegistry::default()

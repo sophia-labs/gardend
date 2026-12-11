@@ -1,5 +1,5 @@
 use crate::{
-    document_projection_service::render_block_content,
+    document_block_rendering::render_block_content,
     document_service::{write_document_record, BlockSnapshot, DocumentRecord},
     geist_memory_store::{memory_text, LocalMemoryRecord},
     paths::{document_ydoc_state_path, ensure_document_dirs},

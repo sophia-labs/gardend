@@ -715,7 +715,7 @@ fn prune_reconciled_titles(graph_dir: &Path, listed: &HashSet<&str>) {
 
 /// Manifest parses the sweep made per graph directory: the observable of the
 /// complexity test.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn title_sweep_parses() -> std::sync::MutexGuard<'static, HashMap<std::path::PathBuf, u64>> {
     static PARSES: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, u64>>> =
         std::sync::OnceLock::new();
@@ -725,19 +725,19 @@ fn title_sweep_parses() -> std::sync::MutexGuard<'static, HashMap<std::path::Pat
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn title_sweep_parse_count(graph_dir: &Path) -> u64 {
     title_sweep_parses().get(graph_dir).copied().unwrap_or(0)
 }
 
 fn note_title_sweep_parse(graph_dir: &Path) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         *title_sweep_parses()
             .entry(graph_dir.to_path_buf())
             .or_insert(0) += 1;
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     let _ = graph_dir;
 }
 
@@ -2128,7 +2128,7 @@ fn create_hosted_artifact_response(graph_id: &str, artifact_id: &str, data: &Val
 /// Port of createWorkspaceWire (native-local-runtime.ts:2027). Returns the
 /// wire `data` object (camelCase) plus a `wireId` field; the caller builds the
 /// hosted response from it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn create_workspace_wire_in_doc(
     txn: &mut TransactionMut<'_>,
     graph_dir: &Path,
@@ -3603,7 +3603,7 @@ mod tests {
 
     #[test]
     fn workspace_inventory_title_sweep_skips_equal_history_and_preserves_real_rename() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = std::env::temp_dir().join(format!(
@@ -3616,7 +3616,7 @@ mod tests {
         std::env::set_var("GARDEN_HEADLESS_APP_DATA_DIR", profile.join("app-data"));
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "workspace-inventory-sweep";
                 let document_id = "doc-a";
                 crate::graph_service::create_graph_service(
@@ -3728,7 +3728,7 @@ mod tests {
     #[test]
     fn bulk_document_creation_sweeps_titles_in_linear_total_work() {
         use crate::crdt_operation_types::EnqueueCrdtOperationInput;
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = std::env::temp_dir().join(format!("garden-title-linear-{}", Uuid::new_v4()));
@@ -3739,7 +3739,7 @@ mod tests {
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
                 const N: usize = 24;
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "title-linear";
                 crate::graph_service::create_graph_service(
                     &app,
@@ -4837,7 +4837,7 @@ mod tests {
     /// an empty projection.
     #[test]
     fn workspace_title_rename_of_a_live_untouched_room_preserves_file_authored_body() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = std::env::temp_dir().join(format!(
@@ -4848,7 +4848,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "title-sync-preserve-body";
                 let document_id = "file-only-doc";
                 crate::graph_service::create_graph_service(

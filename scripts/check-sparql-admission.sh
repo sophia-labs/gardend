@@ -22,7 +22,7 @@ reject() {
   fi
 }
 
-routes="src-tauri/crates/garden-engine/src/loopback_graph_job_routes.rs"
+routes="src-tauri/crates/garden-app/src/loopback_graph_job_routes.rs"
 require "run_external_sparql_query" "$routes"
 require "run_external_sparql_update" "$routes"
 require "timeout_ms is not accepted for SPARQL updates" "$routes"
@@ -30,11 +30,11 @@ reject "StatusCode::ACCEPTED" "$routes"
 reject "insert_finished(" "$routes"
 
 require 'route("/api/sparql/query", post(loopback_graph_query_job))' \
-  "src-tauri/crates/garden-engine/src/loopback_rdf_routes.rs"
+  "src-tauri/crates/garden-app/src/loopback_rdf_routes.rs"
 require 'route("/api/sparql/update", post(loopback_graph_update_job))' \
-  "src-tauri/crates/garden-engine/src/loopback_rdf_routes.rs"
+  "src-tauri/crates/garden-app/src/loopback_rdf_routes.rs"
 require ".or(self.update.as_deref())" \
-  "src-tauri/crates/garden-engine/src/loopback_graph_inputs.rs"
+  "src-tauri/crates/garden-app/src/loopback_graph_inputs.rs"
 
 admission="src-tauri/crates/garden-engine/src/sparql_admission.rs"
 require "spawn_blocking" "$admission"
@@ -48,11 +48,11 @@ require "ensure_graph_store_seeded_with_cancellation" \
 require "require_seed_not_cancelled" \
   "src-tauri/crates/garden-engine/src/rdf_seed_service.rs"
 
-registry="src-tauri/crates/garden-engine/src/mcp_dispatch_registry.rs"
+registry="src-tauri/crates/garden-app/src/mcp_dispatch_registry.rs"
 require "mcp_local_query_graph(app, args)" "$registry"
 require "mcp_local_sparql_query(app, args)" "$registry"
 require "mcp_local_sparql_update(app, args)" "$registry"
-require "run_external_sparql_query" "src-tauri/crates/garden-engine/src/mcp_graph_service.rs"
+require "run_external_sparql_query" "src-tauri/crates/garden-app/src/mcp_graph_service.rs"
 require "run_external_sparql_query" "src-tauri/crates/garden-engine/src/rdf_service.rs"
 require "run_external_sparql_update" "src-tauri/crates/garden-engine/src/rdf_service.rs"
 require "timeoutMs/timeout_ms is not accepted for SPARQL updates" \

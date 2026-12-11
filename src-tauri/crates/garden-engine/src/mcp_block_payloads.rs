@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// the block engine — not this surface.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct McpBlockInsertPayload {
+pub struct McpBlockInsertPayload {
     /// Opaque block content forwarded to the block engine.
     #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<serde_json::Value>,
@@ -34,7 +34,7 @@ pub(super) struct McpBlockInsertPayload {
 /// payloads negotiated by the block engine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct McpBlockUpdatePayload {
+pub struct McpBlockUpdatePayload {
     /// Opaque edit list (object/array) forwarded to the block engine.
     #[serde(skip_serializing_if = "Option::is_none")]
     edits: Option<serde_json::Value>,
@@ -49,7 +49,7 @@ pub(super) struct McpBlockUpdatePayload {
 /// is forwarded opaque.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct McpBlockEditTextPayload {
+pub struct McpBlockEditTextPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     block_id: Option<serde_json::Value>,
     /// Opaque text-edit op list forwarded to the block engine.
@@ -61,7 +61,7 @@ pub(super) struct McpBlockEditTextPayload {
 /// because callers may pass either a single string or an array of strings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct McpBlockDeletePayload {
+pub struct McpBlockDeletePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     block_ids: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,7 +72,7 @@ pub(super) struct McpBlockDeletePayload {
     expected_revision: Option<serde_json::Value>,
 }
 
-pub(super) fn mcp_block_insert_payload(arguments: &serde_json::Value) -> McpBlockInsertPayload {
+pub fn mcp_block_insert_payload(arguments: &serde_json::Value) -> McpBlockInsertPayload {
     McpBlockInsertPayload {
         content: arguments.get("content").cloned(),
         format: arguments.get("format").cloned(),
@@ -90,7 +90,7 @@ pub(super) fn mcp_block_insert_payload(arguments: &serde_json::Value) -> McpBloc
     }
 }
 
-pub(super) fn mcp_block_update_payload(arguments: &serde_json::Value) -> McpBlockUpdatePayload {
+pub fn mcp_block_update_payload(arguments: &serde_json::Value) -> McpBlockUpdatePayload {
     McpBlockUpdatePayload {
         edits: arguments
             .get("edits")
@@ -107,9 +107,7 @@ pub(super) fn mcp_block_update_payload(arguments: &serde_json::Value) -> McpBloc
     }
 }
 
-pub(super) fn mcp_block_edit_text_payload(
-    arguments: &serde_json::Value,
-) -> McpBlockEditTextPayload {
+pub fn mcp_block_edit_text_payload(arguments: &serde_json::Value) -> McpBlockEditTextPayload {
     McpBlockEditTextPayload {
         block_id: arguments
             .get("blockId")
@@ -122,7 +120,7 @@ pub(super) fn mcp_block_edit_text_payload(
     }
 }
 
-pub(super) fn mcp_block_delete_payload(arguments: &serde_json::Value) -> McpBlockDeletePayload {
+pub fn mcp_block_delete_payload(arguments: &serde_json::Value) -> McpBlockDeletePayload {
     McpBlockDeletePayload {
         block_ids: arguments
             .get("blockIds")

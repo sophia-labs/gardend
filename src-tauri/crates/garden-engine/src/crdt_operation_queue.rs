@@ -406,7 +406,7 @@ impl CrdtOperationQueue {
         Ok(true)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_live_responder(&self, operation_id: &str) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
@@ -438,7 +438,7 @@ impl CrdtOperationQueue {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn counts_for_test(&self) -> Result<(usize, usize), String> {
         let inner = self
             .inner
@@ -447,7 +447,7 @@ impl CrdtOperationQueue {
         Ok((inner.pending.len(), inner.in_flight.len()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn retry_wait_count_for_test(&self) -> Result<usize, String> {
         let inner = self
             .inner
@@ -456,7 +456,7 @@ impl CrdtOperationQueue {
         Ok(inner.retry_waits.len())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn drain_available_for_test(&self) -> bool {
         self.drain.try_lock().is_ok()
     }

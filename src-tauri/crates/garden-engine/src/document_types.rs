@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDocumentInput {
-    pub(super) graph_id: String,
-    pub(super) title: String,
-    pub(super) document_id: Option<String>,
+    pub graph_id: String,
+    pub title: String,
+    pub document_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,11 +40,11 @@ pub struct SaveDocumentInput {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRecord {
     pub(super) graph_id: String,
-    pub(super) ydoc_update_base64: String,
+    pub ydoc_update_base64: String,
     pub(super) ydoc_state_path: String,
-    pub(super) snapshot: Option<serde_json::Value>,
+    pub snapshot: Option<serde_json::Value>,
     pub(super) snapshot_path: String,
-    pub(super) updated_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,53 +67,53 @@ pub struct SaveWorkspaceYDocStateInput {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentRecord {
-    pub(super) document_id: String,
-    pub(super) graph_id: String,
-    pub(super) title: String,
+    pub document_id: String,
+    pub graph_id: String,
+    pub title: String,
     #[serde(default)]
-    pub(super) revision: u64,
-    pub(super) body: String,
-    pub(super) origin: String,
-    pub(super) provider_id: String,
-    pub(super) local_path: String,
-    pub(super) rdf_subject: String,
-    pub(super) created_at: String,
-    pub(super) updated_at: String,
-    pub(super) capabilities: Vec<String>,
+    pub revision: u64,
+    pub body: String,
+    pub origin: String,
+    pub provider_id: String,
+    pub local_path: String,
+    pub rdf_subject: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub capabilities: Vec<String>,
     #[serde(default = "default_document_schema_version")]
-    pub(super) schema_version: u32,
+    pub schema_version: u32,
     #[serde(default)]
-    pub(super) tiptap_xml: String,
+    pub tiptap_xml: String,
     #[serde(default)]
-    pub(super) tiptap_json: Option<serde_json::Value>,
+    pub tiptap_json: Option<serde_json::Value>,
     #[serde(default)]
-    pub(super) ydoc_update_base64: String,
+    pub ydoc_update_base64: String,
     #[serde(default)]
-    pub(super) ydoc_state_path: String,
+    pub ydoc_state_path: String,
     #[serde(default)]
-    pub(super) tree: Option<DocumentTreeSnapshot>,
+    pub tree: Option<DocumentTreeSnapshot>,
     #[serde(default)]
-    pub(super) blocks: Vec<BlockSnapshot>,
+    pub blocks: Vec<BlockSnapshot>,
     #[serde(default)]
-    pub(super) rdf_triple_count: usize,
+    pub rdf_triple_count: usize,
     /// The workspace-declared `documentKind` flag, persisted so cold paths
     /// (history snapshots, restore, RDF tails) can take the flow-board branch
     /// without consulting the workspace Y.Doc (unit G3). Skipped when `None`
     /// so every existing TipTap `document.json` round-trips byte-identically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) document_kind: Option<String>,
+    pub document_kind: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DocumentTreeSnapshot {
+pub struct DocumentTreeSnapshot {
     pub(super) root: TreeNodeSnapshot,
     pub(super) doc_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct TreeNodeSnapshot {
+pub struct TreeNodeSnapshot {
     pub(super) kind: String,
     pub(super) tag_name: Option<String>,
     pub(super) text_content: Option<String>,
@@ -140,25 +140,25 @@ pub(super) struct TreeNodeAttributes {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct BlockSnapshot {
-    pub(super) id: String,
+pub struct BlockSnapshot {
+    pub id: String,
     #[serde(rename = "type")]
-    pub(super) block_type: String,
-    pub(super) content: String,
-    pub(super) parent_id: Option<String>,
-    pub(super) order: f64,
-    pub(super) level: Option<i64>,
-    pub(super) checked: Option<bool>,
-    pub(super) language: Option<String>,
-    pub(super) marks: Vec<InlineMarkSnapshot>,
+    pub block_type: String,
+    pub content: String,
+    pub parent_id: Option<String>,
+    pub order: f64,
+    pub level: Option<i64>,
+    pub checked: Option<bool>,
+    pub language: Option<String>,
+    pub marks: Vec<InlineMarkSnapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct InlineMarkSnapshot {
+pub struct InlineMarkSnapshot {
     pub(super) id: String,
     #[serde(rename = "type")]
-    pub(super) mark_type: String,
+    pub mark_type: String,
     pub(super) start: u32,
     pub(super) end: u32,
     pub(super) href: Option<String>,

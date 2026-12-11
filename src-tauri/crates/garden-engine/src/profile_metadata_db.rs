@@ -34,13 +34,13 @@ struct WorkerHandle {
 static WORKERS: OnceLock<Mutex<HashMap<PathBuf, Arc<WorkerHandle>>>> = OnceLock::new();
 static NEXT_WORKER_ID: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static OPEN_COUNTS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
 
 /// Number of times the catalogue database of `profile_dir` has been opened (and
 /// its DDL run) by this process. A test hook: the count must stay at one for a
 /// burst of reads and writes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn profile_metadata_open_count(profile_dir: &Path) -> usize {
     OPEN_COUNTS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -124,7 +124,7 @@ impl WorkerCtx {
         let identity = profile_metadata_identity(&self.profile_dir).ok_or_else(|| {
             AppError::database("profile metadata Turso cache file missing after open")
         })?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             *OPEN_COUNTS
                 .get_or_init(|| Mutex::new(HashMap::new()))

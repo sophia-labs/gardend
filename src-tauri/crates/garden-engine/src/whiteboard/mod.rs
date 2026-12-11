@@ -17,8 +17,6 @@ pub mod restore;
 #[cfg(test)]
 mod restore_tests;
 pub mod scene;
-#[cfg(test)]
-mod tests;
 
 /// The workspace `documentKind` of a whiteboard.
 pub const WHITEBOARD_KIND: &str = "whiteboard";

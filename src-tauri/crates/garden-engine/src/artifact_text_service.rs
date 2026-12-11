@@ -23,7 +23,7 @@ use std::{
 use yrs::{Any, Map, Out, ReadTxn, Transact, WriteTxn};
 
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
-const OWNER_FILE: &str = "text-owner.json";
+pub const OWNER_FILE: &str = "text-owner.json";
 
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -78,15 +78,15 @@ pub struct TextMutation {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Owner {
+pub struct Owner {
     schema_version: u32,
     graph_incarnation: String,
-    pending: Option<String>,
+    pub pending: Option<String>,
     pending_digest: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Receipt {
+pub struct Receipt {
     schema_version: u32,
     request_digest: String,
     artifact_id: String,
@@ -99,7 +99,7 @@ struct Receipt {
     revision_id: String,
     before_revision_id: Option<String>,
     created_at: u128,
-    stage: String,
+    pub stage: String,
     create: bool,
     parent_id: Option<String>,
     noop: bool,
@@ -107,7 +107,7 @@ struct Receipt {
 fn mime_ok(mime: &str) -> bool {
     matches!(mime, "text/html" | "text/plain")
 }
-fn strict_text(bytes: Vec<u8>, mime: &str) -> AppResult<String> {
+pub fn strict_text(bytes: Vec<u8>, mime: &str) -> AppResult<String> {
     if !mime_ok(mime) {
         return Err(AppError::validation(
             "strict text supports text/html or text/plain UTF-8 only",
@@ -620,7 +620,7 @@ async fn apply_inner(
     if let Some(before) = &receipt.before_revision_id {
         crate::artifact_revisions::publish_text_snapshot(&root, before, receipt.created_at, true)?;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if fail_tail_for_test(&input.operation_id) {
         return Err(AppError::storage("injected committed HTML tail failure"));
     }
@@ -664,9 +664,9 @@ async fn apply_inner(
     Ok(receipt_result(&receipt, false))
 }
 
-#[cfg(test)]
-static FAIL_TAIL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub static FAIL_TAIL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
 fn fail_tail_for_test(id: &str) -> bool {
     let mut slot = FAIL_TAIL.lock().unwrap();
     if slot.as_deref() == Some(id) {
@@ -676,6 +676,3 @@ fn fail_tail_for_test(id: &str) -> bool {
         false
     }
 }
-#[cfg(test)]
-#[path = "artifact_text_tests.rs"]
-mod tests;

@@ -41,7 +41,7 @@ use yrs::updates::decoder::Decode;
 use yrs::{Any, Doc, Map as YMap, MapRef, Out, ReadTxn, StateVector, Transact, Update, WriteTxn};
 
 #[path = "preservation_v2.rs"]
-mod preservation_v2;
+pub mod preservation_v2;
 
 const TAR_BLOCK_SIZE: usize = 512;
 const MAX_ARCHIVE_FILES: usize = 20_000;
@@ -596,7 +596,7 @@ fn encode_bytes_base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-fn encode_full_state(doc: &Doc) -> Vec<u8> {
+pub fn encode_full_state(doc: &Doc) -> Vec<u8> {
     let txn = doc.transact();
     txn.encode_state_as_update_v1(&StateVector::default())
 }
@@ -656,7 +656,7 @@ fn require_lower_sha256(value: &str, label: &str) -> Result<(), String> {
     }
 }
 
-fn archive_sha256(bytes: &[u8]) -> String {
+pub fn archive_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -1329,7 +1329,7 @@ fn preflight_cell_archive_with_content_parity(
     Ok(result)
 }
 
-fn legacy_saved_wire_endpoint(
+pub fn legacy_saved_wire_endpoint(
     quad: &oxigraph::model::Quad,
     snapshot: &Value,
     projected: &std::collections::HashSet<String>,
@@ -1430,7 +1430,7 @@ fn legacy_saved_wire_endpoint(
     )
 }
 
-fn legacy_source_evidence_graph(
+pub fn legacy_source_evidence_graph(
     source_user: &str,
     source_graph: &str,
     target_graph: &str,
@@ -1484,7 +1484,7 @@ fn content_parity_evidence_graph(
 // A complete, source-owned RDF wire that is absent from captured current state
 // is retained as a legacy assertion, NOT mapped into native wire/document IDs.
 // This is deliberately disjoint from authored document/tree recovery.
-fn legacy_source_only_wire_subjects(
+pub fn legacy_source_only_wire_subjects(
     rdf: &str,
     snapshot: &Value,
     native_subjects: &std::collections::HashSet<String>,
@@ -1707,7 +1707,7 @@ fn legacy_source_only_wire_subjects(
     Ok(subjects)
 }
 
-fn legacy_projection_normalization(
+pub fn legacy_projection_normalization(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
 ) -> Option<Value> {
@@ -1831,7 +1831,7 @@ fn legacy_projection_normalization(
     )
 }
 
-fn legacy_authored_workflow_type(quad: &oxigraph::model::Quad) -> bool {
+pub fn legacy_authored_workflow_type(quad: &oxigraph::model::Quad) -> bool {
     if quad.predicate.as_str() != crate::runtime_config::RDF_TYPE {
         return false;
     }
@@ -1858,7 +1858,7 @@ fn legacy_authored_workflow_type(quad: &oxigraph::model::Quad) -> bool {
 
 // Original admission already joined the captured bytes and workspace metadata.
 // Qualify only its existing local storage-key representation and exact projection.
-fn legacy_owned_artifact_projection(
+pub fn legacy_owned_artifact_projection(
     entry: &Value,
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
@@ -1910,7 +1910,7 @@ fn legacy_owned_artifact_projection(
 // Copied legacy graphs can retain informational original-file RDF without a
 // captured original. This is an inert source reference, never a fetch grant or
 // a current original-file claim. Saved workspace and native absence both gate it.
-fn legacy_absent_original_reference(
+pub fn legacy_absent_original_reference(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -1969,7 +1969,7 @@ fn legacy_absent_original_reference(
     )
 }
 
-fn legacy_boolean_normalization(
+pub fn legacy_boolean_normalization(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -2015,7 +2015,7 @@ fn legacy_boolean_normalization(
     )
 }
 
-fn legacy_epoch_decimal_normalization(
+pub fn legacy_epoch_decimal_normalization(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -2087,7 +2087,7 @@ fn legacy_epoch_decimal_normalization(
 // Only the known document title projection can defer to the captured workspace.
 // Empty source and saved titles remain exact evidence even when the existing
 // native snapshot uses its named Untitled fallback. No source title is erased.
-fn legacy_saved_title_disposition(
+pub fn legacy_saved_title_disposition(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -2142,7 +2142,7 @@ fn legacy_saved_title_disposition(
     )
 }
 
-fn legacy_saved_scalar_disposition(
+pub fn legacy_saved_scalar_disposition(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -2295,7 +2295,7 @@ fn legacy_saved_scalar_disposition(
     )
 }
 
-fn legacy_order_disposition(
+pub fn legacy_order_disposition(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -2348,7 +2348,7 @@ fn legacy_order_disposition(
 // Cloud-1 access bookkeeping is informational, not content/layout authority.
 // A missing captured Y.Map field is NOT filled from RDF and is NOT evidence of
 // deletion. Preserve only this named legacy assertion in the disposition ledger.
-fn legacy_absent_access_disposition(
+pub fn legacy_absent_access_disposition(
     quad: &oxigraph::model::Quad,
     projected: &std::collections::HashSet<String>,
     authorities: &HashMap<String, Value>,
@@ -2741,18 +2741,18 @@ fn archive_failure(error: String, durable_started: bool) -> ApplyOperationError 
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveFailurePoint {
     BeforeDocument,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_ARCHIVE_STEP: std::sync::OnceLock<
     std::sync::Mutex<Option<(String, ArchiveFailurePoint)>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_archive_step_for_test(
     operation_id: impl Into<String>,
     point: ArchiveFailurePoint,
@@ -2763,7 +2763,7 @@ pub fn fail_next_archive_step_for_test(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((operation_id.into(), point));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_archive_step_for_test(
     operation_id: &str,
     point: ArchiveFailurePoint,
@@ -3079,7 +3079,7 @@ pub async fn apply_classified(
     let mut warnings = parsed.warnings.clone();
     let documents_started = Instant::now();
     for (document_id, document_bytes) in &parsed.documents {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         maybe_fail_archive_step_for_test(operation_id, ArchiveFailurePoint::BeforeDocument)?;
         match import_one_document(
             app,

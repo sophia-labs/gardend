@@ -15,7 +15,7 @@ use std::{collections::HashSet, sync::OnceLock};
 /// full catalog (JSON Schemas, scope metadata) on every call, which would be
 /// wasteful for what should be a cheap per-event membership check. This
 /// parses the catalog once into a name-only set and caches it.
-pub(super) fn is_known_mcp_tool_name(name: &str) -> bool {
+pub fn is_known_mcp_tool_name(name: &str) -> bool {
     static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
     NAMES
         .get_or_init(|| {
@@ -39,7 +39,7 @@ pub(super) fn is_known_mcp_tool_name(name: &str) -> bool {
 /// not valid Rust identifiers — so the inner tool shapes remain
 /// `serde_json::Value`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct McpToolsListResult {
+pub struct McpToolsListResult {
     /// JSON-Schema tool descriptors loaded from `mcp_tool_catalog.json`. Kept
     /// as `serde_json::Value` because each `inputSchema` is free-form JSON
     /// Schema and `_meta` keys carry dots, which Rust struct fields cannot.
@@ -61,7 +61,7 @@ pub(super) fn mcp_tools_list_result_for_boundary(
     mcp_tools_list_result_with_optional(boundary, role, false)
 }
 
-pub(super) fn mcp_tools_list_result_with_optional(
+pub fn mcp_tools_list_result_with_optional(
     boundary: &crate::cell_graph_boundary::CellGraphBoundary,
     role: crate::cell_graph_boundary::CellRole,
     custom_css: bool,
@@ -180,7 +180,7 @@ const TOOLS_LIST_CACHE_ENTRIES: usize = 32;
 /// immutable, so the state is (boundary, role, optional capabilities, bound or
 /// not, the token's scopes). Tools lent by services and the bound-graph meta
 /// are added by the caller, per call, outside the cache.
-pub(super) fn cached_tools_list_result(
+pub fn cached_tools_list_result(
     boundary: &std::sync::Arc<crate::cell_graph_boundary::CellGraphBoundary>,
     role: crate::cell_graph_boundary::CellRole,
     optional: bool,

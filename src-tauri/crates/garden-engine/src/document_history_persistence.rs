@@ -7,12 +7,12 @@ use crate::{
 };
 use std::path::Path;
 
-pub(super) use crate::document_history_file_store::{
+pub use crate::document_history_file_store::{
     read_document_history_store, read_document_snapshot_payload, remove_snapshot_payload,
     write_document_history_store,
 };
 
-pub(super) fn history_tier_label(tier: &str) -> &'static str {
+pub fn history_tier_label(tier: &str) -> &'static str {
     match tier {
         "20min" => "20 min",
         "2h" => "2 hr",
@@ -23,7 +23,7 @@ pub(super) fn history_tier_label(tier: &str) -> &'static str {
     }
 }
 
-pub(super) fn history_sort_key(snapshot: &LocalDocumentSnapshotMeta) -> u128 {
+pub fn history_sort_key(snapshot: &LocalDocumentSnapshotMeta) -> u128 {
     parse_timestamp(&snapshot.created_at).unwrap_or(0)
 }
 
@@ -40,7 +40,7 @@ fn history_parent_window_key(snapshot: &LocalDocumentSnapshotMeta, from_tier_idx
     }
 }
 
-pub(super) fn newest_snapshot_payload(
+pub fn newest_snapshot_payload(
     graph_dir: &Path,
     store: &LocalDocumentHistoryStore,
 ) -> Result<Option<LocalDocumentSnapshotPayload>, String> {
@@ -133,7 +133,7 @@ fn evict_history_snapshot_upward(
     deleted
 }
 
-pub(super) fn collapse_document_history(store: &mut LocalDocumentHistoryStore) -> Vec<String> {
+pub fn collapse_document_history(store: &mut LocalDocumentHistoryStore) -> Vec<String> {
     let mut obsolete_payloads = Vec::new();
     for tier_idx in 0..HISTORY_TIERS.len().saturating_sub(1) {
         let tier = HISTORY_TIERS[tier_idx];

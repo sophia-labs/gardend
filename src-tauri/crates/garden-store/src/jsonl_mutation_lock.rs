@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::{
     collections::HashMap,
     sync::{
@@ -51,22 +51,22 @@ pub fn acquire_jsonl_mutation_lock(path: &Path) -> Result<JsonlMutationGuard, St
         .map_err(|error| format!("open JSONL lock {}: {error}", lock_path.display()))?;
     file.lock_exclusive()
         .map_err(|error| format!("lock JSONL {}: {error}", lock_path.display()))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     hold_lock_for_test_if_requested(&lock_path)?;
     Ok(JsonlMutationGuard { _file: file })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct JsonlLockHoldHook {
     reached: Sender<PathBuf>,
     resume: Receiver<()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static JSONL_LOCK_HOLD_HOOKS: OnceLock<Mutex<HashMap<PathBuf, JsonlLockHoldHook>>> =
     OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn install_jsonl_lock_hold_hook_for_test(
     data_path: &Path,
     reached: Sender<PathBuf>,
@@ -81,7 +81,7 @@ pub fn install_jsonl_lock_hold_hook_for_test(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn clear_jsonl_lock_hold_hook_for_test(data_path: &Path) {
     let Ok(lock_path) = jsonl_mutation_lock_path(data_path) else {
         return;
@@ -93,7 +93,7 @@ pub fn clear_jsonl_lock_hold_hook_for_test(data_path: &Path) {
         .remove(&lock_path);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn hold_lock_for_test_if_requested(lock_path: &Path) -> Result<(), String> {
     let hook = JSONL_LOCK_HOLD_HOOKS
         .get_or_init(|| Mutex::new(HashMap::new()))

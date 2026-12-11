@@ -971,7 +971,7 @@ mod tests {
     /// guard, real coordinator, real graph.
     #[test]
     fn capture_fence_notices_a_restore_that_ran_in_between() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -982,7 +982,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "tt-capture-fence";
             create_graph_service(
                 &app,
@@ -1053,7 +1053,7 @@ mod tests {
     ///      backfills the sidecar via the ordinary hydrating read.
     #[test]
     fn capture_restore_point_reads_cold_and_hydrates_no_rooms() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -1064,7 +1064,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "tt-capture-cold";
             let doc_ids = ["cap-doc-a", "cap-doc-b", "cap-doc-legacy"];
             create_graph_service(
@@ -1225,7 +1225,7 @@ mod tests {
     /// reshaped exactly the way restore leaves it — no mocks.
     #[test]
     fn capture_refuses_empty_payload_for_edited_record_with_missing_sidecar() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -1236,7 +1236,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "tt-capture-edited-empty";
             let doc_id = "edited-empty-doc";
             create_graph_service(
@@ -1309,7 +1309,7 @@ mod tests {
     /// point.
     #[test]
     fn capture_accepts_empty_payload_for_renamed_never_edited_document() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -1320,7 +1320,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "tt-capture-renamed-empty";
             let doc_id = "renamed-empty-doc";
             create_graph_service(

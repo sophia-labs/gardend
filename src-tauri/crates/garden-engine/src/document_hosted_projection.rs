@@ -3,7 +3,8 @@ use crate::{
     document_block_projection::{
         hosted_block_context_item, hosted_block_summary_value, hosted_block_value,
     },
-    document_rendering::{document_blocks_for_read, document_export_response},
+    document_block_rendering::document_blocks_for_read,
+    document_export_http::document_export_response,
     document_service::{
         read_document, read_graph_documents_cold, read_workspace_record, DocumentRecord,
     },
@@ -18,7 +19,7 @@ use crate::{
 use axum::response::Response;
 use serde::Serialize;
 
-pub(super) use crate::document_hosted_write_payloads::hosted_document_write_payload;
+pub use crate::document_hosted_write_payloads::hosted_document_write_payload;
 
 // `entityType` is always `"document"` for these projections; serde uses the
 // constant via a trivial helper rather than letting callers vary it.
@@ -28,7 +29,7 @@ fn entity_type_document() -> &'static str {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct HostedDocumentSummary {
+pub struct HostedDocumentSummary {
     #[serde(rename = "entityType")]
     entity_type: &'static str,
     id: String,
@@ -49,7 +50,7 @@ pub(super) struct HostedDocumentSummary {
 /// `serde_json::Value` so this surface doesn't fork the block schema.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct HostedDocumentEnvelope {
+pub struct HostedDocumentEnvelope {
     #[serde(rename = "entityType")]
     entity_type: &'static str,
     id: String,
@@ -68,13 +69,13 @@ pub(super) struct HostedDocumentEnvelope {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct HostedDocumentBlocksResponseBody {
+pub struct HostedDocumentBlocksResponseBody {
     /// Per-block summary values authored by `hosted_block_summary_value`.
     blocks: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct HostedBlockContextResponseBody {
+pub struct HostedBlockContextResponseBody {
     doc_id: String,
     block_id: Option<String>,
     mode: &'static str,
@@ -83,7 +84,7 @@ pub(super) struct HostedBlockContextResponseBody {
     blocks: Vec<serde_json::Value>,
 }
 
-pub(super) fn document_snippet(document: &DocumentRecord) -> Option<String> {
+pub fn document_snippet(document: &DocumentRecord) -> Option<String> {
     let blocks = document_blocks_for_read(document);
     let text = compact_text(
         &blocks
@@ -126,7 +127,7 @@ pub(super) fn hosted_document_summary_value(
     }
 }
 
-pub(super) fn hosted_document_summaries(
+pub fn hosted_document_summaries(
     app: &AppHandle,
     graph_id: &str,
 ) -> Result<Vec<HostedDocumentSummary>, String> {
@@ -173,7 +174,7 @@ pub(super) fn hosted_document_summaries(
     Ok(summaries)
 }
 
-pub(super) fn hosted_document_response(
+pub fn hosted_document_response(
     app: &AppHandle,
     graph_id: &str,
     document_id: &str,
@@ -214,7 +215,7 @@ pub(super) fn hosted_document_response(
     })
 }
 
-pub(super) fn hosted_document_blocks_response(
+pub fn hosted_document_blocks_response(
     app: &AppHandle,
     graph_id: &str,
     document_id: &str,
@@ -228,7 +229,7 @@ pub(super) fn hosted_document_blocks_response(
     })
 }
 
-pub(super) fn hosted_block_context_response(
+pub fn hosted_block_context_response(
     app: &AppHandle,
     graph_id: &str,
     document_id: &str,
@@ -289,7 +290,7 @@ pub(super) fn hosted_block_context_response(
     Ok(body)
 }
 
-pub(super) fn hosted_document_export_response(
+pub fn hosted_document_export_response(
     app: &AppHandle,
     graph_id: &str,
     document_id: &str,

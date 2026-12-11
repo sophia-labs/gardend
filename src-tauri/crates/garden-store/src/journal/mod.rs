@@ -105,7 +105,7 @@
 //!   (an epoch refused), stop the process: nothing it does can become durable.
 
 // Nothing outside the tests calls the journal until the write-path lane wires it.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 
 pub mod document_record;
 pub mod file_sink;
@@ -115,7 +115,7 @@ pub mod record;
 pub mod replay;
 pub mod shipper;
 pub mod sink;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
 use std::fmt;

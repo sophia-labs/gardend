@@ -13,23 +13,23 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "camelCase")]
 pub struct MutationResult {
     pub(super) ok: bool,
-    pub(super) quad_count: usize,
+    pub quad_count: usize,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SparqlQueryResult {
-    pub(super) result_type: String,
+    pub result_type: String,
     pub(super) variables: Vec<String>,
-    pub(super) rows: Vec<BTreeMap<String, String>>,
-    pub(super) boolean: Option<bool>,
+    pub rows: Vec<BTreeMap<String, String>>,
+    pub boolean: Option<bool>,
     pub(super) graph: Option<String>,
     /// The store's quad count when it is known without a scan (a cached graph
     /// store whose count is remembered, or a count the answer had to take for
     /// its warning); `null` otherwise. `Store::len` is a full scan, so it is no
     /// longer paid before every query. No caller reads this field for a
     /// decision (Shrubbery documents it as unreliable and ignores it).
-    pub(super) quad_count: Option<usize>,
+    pub quad_count: Option<usize>,
     /// ADDITIVE, best-effort nudges about the result shape. Absent (field
     /// omitted from the JSON entirely) when there is nothing to say, so
     /// existing consumers that don't know this key exists are unaffected.
@@ -53,8 +53,8 @@ pub struct SparqlQueryResult {
 pub struct RdfDumpResult {
     pub(super) format: String,
     pub(super) media_type: String,
-    pub(super) data: String,
-    pub(super) quad_count: usize,
+    pub data: String,
+    pub quad_count: usize,
 }
 
 /// Hard ceiling on materialized SPARQL results, overridable via
@@ -75,7 +75,7 @@ pub struct RdfDumpResult {
 const SPARQL_MAX_ROWS_ENV: &str = "GARDEN_SPARQL_MAX_ROWS";
 const SPARQL_MAX_ROWS_DEFAULT: usize = 50_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Thread-local (NOT env) so a tiny test cap can never leak into the
     /// many other tests that run SPARQL reads concurrently in this binary.
@@ -83,13 +83,13 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn set_sparql_max_rows_for_test(value: Option<usize>) {
     SPARQL_MAX_ROWS_OVERRIDE_FOR_TEST.with(|cell| cell.set(value));
 }
 
-pub(super) fn sparql_server_max_rows() -> usize {
-    #[cfg(test)]
+pub fn sparql_server_max_rows() -> usize {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(value) = SPARQL_MAX_ROWS_OVERRIDE_FOR_TEST.with(|cell| cell.get()) {
         return value;
     }
@@ -107,10 +107,7 @@ pub(super) fn sparql_server_max_rows() -> usize {
 /// members silently loses members behind a discarded warning). The row/triple
 /// ceiling belongs ONLY at the external boundary — see
 /// [`execute_sparql_query_capped`].
-pub(super) fn execute_sparql_query(
-    store: &Store,
-    query: &str,
-) -> Result<SparqlQueryResult, String> {
+pub fn execute_sparql_query(store: &Store, query: &str) -> Result<SparqlQueryResult, String> {
     execute_sparql_query_inner(store, query, None, None)
 }
 
@@ -491,7 +488,7 @@ fn strip_sparql_literals_and_comments(query: &str) -> String {
     out
 }
 
-pub(super) fn execute_sparql_update(store: &Store, update: &str) -> Result<MutationResult, String> {
+pub fn execute_sparql_update(store: &Store, update: &str) -> Result<MutationResult, String> {
     SparqlEvaluator::new()
         .parse_update(update)
         .map_err(|error| format!("parse SPARQL update: {error}"))?
@@ -502,7 +499,7 @@ pub(super) fn execute_sparql_update(store: &Store, update: &str) -> Result<Mutat
     mutation_result(store)
 }
 
-pub(super) fn load_rdf_into_store(
+pub fn load_rdf_into_store(
     store: &Store,
     data: &str,
     format: &str,
@@ -550,7 +547,7 @@ impl RdfDatasetTargetRefusal {
     /// Test-only: production code matches on the variant directly
     /// (`rdf_service.rs::load_rdf_dataset_service`); this accessor exists so
     /// unit tests can assert the classification without a full `match`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn is_reserved(&self) -> bool {
         matches!(self, Self::Reserved(_))
     }
@@ -652,7 +649,7 @@ pub(super) fn classify_rdf_dataset_graph_targets(
 /// (fail-closed defense-in-depth: it protects any caller — including this
 /// crate's own authority-proof test harness — that reaches the store-write
 /// primitive directly without going through the service pre-check first).
-pub(super) fn validate_rdf_dataset_graph_targets(
+pub fn validate_rdf_dataset_graph_targets(
     graph_id: &str,
     data: &str,
     format_name: &str,
@@ -662,7 +659,7 @@ pub(super) fn validate_rdf_dataset_graph_targets(
         .map_err(RdfDatasetTargetRefusal::into_message)
 }
 
-pub(super) fn load_rdf_dataset_into_store(
+pub fn load_rdf_dataset_into_store(
     store: &Store,
     graph_id: &str,
     data: &str,
@@ -685,7 +682,7 @@ pub(super) fn load_rdf_dataset_into_store(
     mutation_result(store)
 }
 
-pub(super) fn dump_rdf_from_store(
+pub fn dump_rdf_from_store(
     store: &Store,
     format_name: &str,
     source_graph_iri: Option<&str>,

@@ -1,9 +1,9 @@
 use crate::app_runtime::AppHandle;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::document_service::{
     DocumentRecord, DocumentTreeSnapshot, TreeNodeAttributes, TreeNodeSnapshot,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::rdf::{document_subject, format_rdf_triple};
 use crate::{
     app_error::{AppError, AppResult},
@@ -27,55 +27,55 @@ use crate::{
 use oxigraph::sparql::CancellationToken;
 use serde::Deserialize;
 
-pub(super) use crate::rdf_document_tree::document_tree_triples;
-pub(super) use crate::rdf_query_service::{MutationResult, RdfDumpResult, SparqlQueryResult};
-pub(super) use crate::rdf_record_materializer::{
+pub use crate::rdf_document_tree::document_tree_triples;
+pub use crate::rdf_query_service::{MutationResult, RdfDumpResult, SparqlQueryResult};
+pub use crate::rdf_record_materializer::{
     materialize_document_record, materialize_document_record_with_triples,
     materialize_graph_record, reconcile_graph_record,
 };
-pub(super) use crate::rdf_seed_service::{
+pub use crate::rdf_seed_service::{
     ensure_graph_store_seeded, ensure_graph_store_seeded_with_cancellation,
     ensure_graph_store_seeded_without_walk,
 };
-pub(super) use crate::rdf_store_service::open_graph_store;
+pub use crate::rdf_store_service::open_graph_store;
 pub(super) use crate::rdf_workspace_store_materializer::{
     reconcile_workspace_snapshot, reconcile_workspace_snapshot_remembering,
 };
-pub(super) use crate::rdf_workspace_terms::{snapshot_array, wire_predicate_uri};
+pub use crate::rdf_workspace_terms::{snapshot_array, wire_predicate_uri};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SparqlInput {
-    pub(super) graph_id: String,
-    pub(super) query: String,
+    pub graph_id: String,
+    pub query: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SparqlUpdateInput {
-    pub(super) graph_id: String,
-    pub(super) update: String,
+    pub graph_id: String,
+    pub update: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RdfLoadInput {
-    pub(super) graph_id: String,
-    pub(super) data: String,
-    pub(super) format: String,
-    pub(super) base_iri: Option<String>,
-    pub(super) target_graph_iri: Option<String>,
+    pub graph_id: String,
+    pub data: String,
+    pub format: String,
+    pub base_iri: Option<String>,
+    pub target_graph_iri: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RdfDumpInput {
-    pub(super) graph_id: String,
-    pub(super) format: String,
-    pub(super) source_graph_iri: Option<String>,
+    pub graph_id: String,
+    pub format: String,
+    pub source_graph_iri: Option<String>,
 }
 
-pub(super) async fn mcp_local_sparql_query(
+pub async fn mcp_local_sparql_query(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
@@ -89,7 +89,7 @@ pub(super) async fn mcp_local_sparql_query(
         .map_err(|error| AppError::serialization(format!("serialize sparql result: {error}")))
 }
 
-pub(super) async fn mcp_local_sparql_update(
+pub async fn mcp_local_sparql_update(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
@@ -116,7 +116,7 @@ pub(super) async fn mcp_local_sparql_update(
     })
 }
 
-pub(super) fn mcp_local_rdf_load(
+pub fn mcp_local_rdf_load(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
@@ -125,7 +125,7 @@ pub(super) fn mcp_local_rdf_load(
         .map_err(|error| AppError::serialization(format!("serialize rdf load result: {error}")))
 }
 
-pub(super) fn mcp_local_rdf_dump(
+pub fn mcp_local_rdf_dump(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
@@ -139,7 +139,7 @@ pub fn run_sparql_query(app: AppHandle, input: SparqlInput) -> Result<SparqlQuer
     run_sparql_query_service(app, input).map_err(AppError::message)
 }
 
-pub(super) fn run_sparql_query_service(
+pub fn run_sparql_query_service(
     app: AppHandle,
     input: SparqlInput,
 ) -> AppResult<SparqlQueryResult> {
@@ -239,7 +239,7 @@ pub fn run_sparql_update(
     run_sparql_update_service(app, input).map_err(AppError::message)
 }
 
-pub(super) fn run_sparql_update_service(
+pub fn run_sparql_update_service(
     app: AppHandle,
     input: SparqlUpdateInput,
 ) -> AppResult<MutationResult> {
@@ -314,7 +314,7 @@ pub fn load_rdf(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, S
     load_rdf_service(app, input).map_err(AppError::message)
 }
 
-pub(super) fn load_rdf_service(app: AppHandle, input: RdfLoadInput) -> AppResult<MutationResult> {
+pub fn load_rdf_service(app: AppHandle, input: RdfLoadInput) -> AppResult<MutationResult> {
     let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
     ensure_graph_store_seeded(&graph_dir).map_err(AppError::rdf)?;
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
@@ -386,7 +386,7 @@ pub fn dump_rdf(app: AppHandle, input: RdfDumpInput) -> Result<RdfDumpResult, St
     dump_rdf_service(app, input).map_err(AppError::message)
 }
 
-pub(super) fn dump_rdf_service(app: AppHandle, input: RdfDumpInput) -> AppResult<RdfDumpResult> {
+pub fn dump_rdf_service(app: AppHandle, input: RdfDumpInput) -> AppResult<RdfDumpResult> {
     let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
     ensure_graph_store_seeded(&graph_dir).map_err(AppError::rdf)?;
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
@@ -498,7 +498,7 @@ mod tests {
     ///     is genuinely queryable back out of the real store afterward.
     #[test]
     fn load_rdf_dataset_service_precheck_runs_before_seeding_and_refuses_reserved_targets() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = std::env::temp_dir().join(format!(
@@ -508,7 +508,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "load-rdf-dataset-service-graph";
             crate::graph_service::create_graph_service(
                 &app,

@@ -1538,7 +1538,7 @@ pub fn next_types_version(store: &Store, graph_id: &str, vocab: &str) -> Result<
 /// prefix); a vocabulary proposed as a full contract is extended with a full
 /// contract. (The engine calls [`compact_types_contract_with_traits`]; this
 /// traitless form is what the tests build fixtures with.)
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn compact_types_contract(
     graph_id: &str,

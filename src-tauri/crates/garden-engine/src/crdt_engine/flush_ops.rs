@@ -149,7 +149,7 @@ fn spawn_fence_task(
                 graph_id: graph_id.clone(),
                 pass,
             });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             hold_pass_for_test(&graph_id).await;
             let fence = tracing::info_span!(target: "gardend_otel", "read.fence",
                 sophia.graph.id = graph_id.as_str(),
@@ -185,7 +185,7 @@ fn spawn_fence_task(
             );
             fence.record("sophia.fence.docs_hydrated", counts.hydrated);
             fence.record("sophia.fence.docs_projected", counts.projected);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             record_fence_counts_for_test(&graph_id, counts);
             if let Some(pass) = progress {
                 // Leave the map before announcing, so a reader that sees the
@@ -245,7 +245,7 @@ fn join_or_start_pass(app: &AppHandle, graph_id: &str) -> (Arc<Pass>, bool) {
     });
     map.insert(graph_id.to_string(), pass.clone());
     drop(map);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     count_pass_start_for_test(graph_id);
     // Detached on purpose: the pass outlives any reader's deadline.
     drop(spawn_fence_task(
@@ -689,19 +689,19 @@ async fn fence_projections_inner(
 
 /// Test hooks: hold a graph's next passes at their start, and count the passes
 /// that were started (not joined).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PASS_HOLD_FOR_TEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static PASS_STARTS_FOR_TEST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn hold_passes_for_test(graph_id: Option<&str>) {
     *PASS_HOLD_FOR_TEST
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = graph_id.map(str::to_string);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn hold_pass_for_test(graph_id: &str) {
     loop {
         let held = PASS_HOLD_FOR_TEST
@@ -716,7 +716,7 @@ async fn hold_pass_for_test(graph_id: &str) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn count_pass_start_for_test(graph_id: &str) {
     PASS_STARTS_FOR_TEST
         .lock()
@@ -724,7 +724,7 @@ fn count_pass_start_for_test(graph_id: &str) {
         .push(graph_id.to_string());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn pass_starts_for_test(graph_id: &str) -> usize {
     PASS_STARTS_FOR_TEST
         .lock()
@@ -734,13 +734,13 @@ pub fn pass_starts_for_test(graph_id: &str) -> usize {
         .count()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FENCE_COUNTS_FOR_TEST: std::sync::OnceLock<
     std::sync::Mutex<std::collections::BTreeMap<String, FenceCounts>>,
 > = std::sync::OnceLock::new();
 
 /// Test counter hook: the counts of the most recent fence for `graph_id`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_fence_counts_for_test(graph_id: &str, counts: FenceCounts) {
     FENCE_COUNTS_FOR_TEST
         .get_or_init(Default::default)
@@ -749,7 +749,7 @@ fn record_fence_counts_for_test(graph_id: &str, counts: FenceCounts) {
         .insert(graph_id.to_string(), counts);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn last_fence_counts_for_test(graph_id: &str) -> FenceCounts {
     FENCE_COUNTS_FOR_TEST
         .get_or_init(Default::default)
@@ -760,7 +760,7 @@ pub fn last_fence_counts_for_test(graph_id: &str) -> FenceCounts {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct FlushFailureInjection {
     graph_id: String,
@@ -768,11 +768,11 @@ struct FlushFailureInjection {
     attempts: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static FLUSH_FAILURE_INJECTION: std::sync::OnceLock<std::sync::Mutex<FlushFailureInjection>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_flush_attempts_for_test(graph_id: &str, attempts: usize) {
     *FLUSH_FAILURE_INJECTION
         .get_or_init(|| std::sync::Mutex::new(FlushFailureInjection::default()))
@@ -784,7 +784,7 @@ pub fn fail_next_flush_attempts_for_test(graph_id: &str, attempts: usize) {
     };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn flush_attempts_for_test(graph_id: &str) -> usize {
     let state = FLUSH_FAILURE_INJECTION
         .get_or_init(|| std::sync::Mutex::new(FlushFailureInjection::default()))
@@ -795,7 +795,7 @@ pub fn flush_attempts_for_test(graph_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn maybe_fail_flush_for_test(graph_id: &str) -> Result<(), String> {
     let mut state = FLUSH_FAILURE_INJECTION
         .get_or_init(|| std::sync::Mutex::new(FlushFailureInjection::default()))
@@ -984,7 +984,7 @@ pub async fn apply_classified(
     // sweep's own rooms are already evicted inline on success AND error.)
     let named_document_hydrated = hydrate_rooms && !named_document_was_live;
     let outcome: ApplyOperationResult<Value> = async {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         maybe_fail_flush_for_test(graph_id).map_err(classify_flush_text)?;
 
         // Desktop flushes the filesystem/workspace channel before document
@@ -1116,7 +1116,7 @@ pub async fn apply_classified(
 /// [`persisted_document_sidecars`] one room at a time (hydrate → flush →
 /// evict), because pre-hydrating every sidecar retained every document's
 /// decoded rewrite history in the registry at once — the recovered-flush OOM.
-async fn hydrate_workspace_and_named_document_room(
+pub async fn hydrate_workspace_and_named_document_room(
     registry: &RoomRegistry,
     graph_id: &str,
     graph_dir: &Path,
@@ -1151,7 +1151,7 @@ async fn hydrate_workspace_and_named_document_room(
 /// logged and skipped, tombstoned documents skipped (the durable delete
 /// marker is authoritative and may not be replayed into a room). Pure
 /// filesystem listing — decoding happens one room at a time in the caller.
-fn persisted_document_sidecars(
+pub fn persisted_document_sidecars(
     graph_id: &str,
     graph_dir: &Path,
 ) -> Result<Vec<(String, std::path::PathBuf)>, String> {
@@ -1409,7 +1409,7 @@ mod tests {
 
     #[test]
     fn automatic_flush_repairs_after_more_than_eight_failures_without_new_mutation() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1417,7 +1417,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "flush-beyond-eight";
                 create_graph_service(
                     &app,
@@ -1490,7 +1490,7 @@ mod tests {
 
     #[test]
     fn explicit_hydration_rejects_tombstoned_sidecar_and_graph_scan_skips_it() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -1498,7 +1498,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "flush-tombstoned-sidecar";
                 let document_id = "deleted-sidecar";
                 create_graph_service(
@@ -1575,463 +1575,8 @@ mod tests {
     }
 
     #[test]
-    fn flush_materializes_live_sync_rooms_for_stored_reads_search_and_rdf() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let profile = temp_profile();
-        std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-
-        let result = std::panic::catch_unwind(|| {
-            crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
-                let graph_id = "fid004-live-projection";
-                let document_id = "daily-note-2026-07-11";
-                let title = "Daily Note — 2026-07-11";
-                let sentinel = "A live websocket sentence for projection convergence.";
-                create_graph_service(
-                    &app,
-                    CreateGraphInput {
-                        title: "FID-004 Projection".to_string(),
-                        graph_id: Some(graph_id.to_string()),
-                        description: None,
-                        operation_id: None,
-                    },
-                )
-                .expect("create graph");
-                let graph_dir = crate::graph_paths::existing_graph_dir(&app, graph_id)
-                    .expect("existing graph dir");
-                let registry = app.state::<RoomRegistry>();
-
-                // Model the browser's workspace Y.Doc update arriving over
-                // y-websocket, not an API mutation that cold-persists eagerly.
-                let remote_workspace = Doc::new();
-                {
-                    let mut txn = remote_workspace.transact_mut();
-                    let documents = txn.get_or_insert_map("documents");
-                    let entry = documents.insert(&mut txn, document_id, MapPrelim::default());
-                    entry.insert(&mut txn, "title", title);
-                    entry.insert(&mut txn, "parentId", Any::Null);
-                    entry.insert(&mut txn, "section", "documents");
-                    entry.insert(&mut txn, "order", 1.0);
-                    entry.insert(&mut txn, "createdAt", 1.0);
-                    entry.insert(&mut txn, "updatedAt", 1.0);
-                    entry.insert(&mut txn, "readOnly", false);
-                }
-                let workspace_room = registry
-                    .get_or_create(
-                        &format!("workspace:{graph_id}"),
-                        crate::ydoc_paths::workspace_ydoc_state_path(&graph_dir),
-                    )
-                    .await
-                    .expect("workspace room");
-                assert!(workspace_room
-                    .apply_client_update(&full_update(&remote_workspace))
-                    .await
-                    .expect("apply workspace sync update"));
-
-                let remote_document = crate::crdt_engine::builder::ydoc_from_tiptap_json(&json!({
-                    "type": "doc",
-                    "content": [{
-                        "type": "paragraph",
-                        "attrs": { "data-block-id": "block-live-sync" },
-                        "content": [{ "type": "text", "text": sentinel }],
-                    }],
-                }));
-                let document_room = registry
-                    .get_or_create(
-                        &format!("doc:{graph_id}:{document_id}"),
-                        crate::ydoc_paths::document_ydoc_state_path(&graph_dir, document_id),
-                    )
-                    .await
-                    .expect("document room");
-                assert!(document_room
-                    .apply_client_update(&full_update(&remote_document))
-                    .await
-                    .expect("apply document sync update"));
-
-                // The live room has the edit, while cold readers reproduce
-                // FID-004 before crdt.flush.
-                assert!(crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    document_id.to_string(),
-                )
-                .is_err());
-                let before_search = crate::mcp_search_service::mcp_local_search_documents(
-                    app.clone(),
-                    &json!({ "graphId": graph_id, "query": "Daily Note" }),
-                )
-                .expect("search before flush");
-                assert_eq!(before_search["total"], 0);
-
-                let outcome = apply(
-                    &app,
-                    &CrdtOperation {
-                        operation_id: "fid004-flush-1".to_string(),
-                        kind: "crdt.flush".to_string(),
-                        graph_id: graph_id.to_string(),
-                        document_id: None,
-                        payload: json!({ "includeMaterialization": true }),
-                        enqueue_timestamp: "1".to_string(),
-                        trace_context: Default::default(),
-                    },
-                )
-                .await
-                .expect("flush live rooms");
-                assert_eq!(outcome["flushed"], true);
-                assert_eq!(outcome["workspaceFlushed"], true);
-                assert_eq!(outcome["documentsFlushed"], json!([document_id]));
-
-                let record = crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    document_id.to_string(),
-                )
-                .expect("stored document after flush");
-                assert_eq!(record.title, title);
-                assert!(record.body.contains(sentinel), "body: {:?}", record.body);
-                assert_eq!(record.blocks.len(), 1);
-                assert_eq!(record.blocks[0].id, "block-live-sync");
-                assert!(record.rdf_triple_count > 0);
-                let projection_iri =
-                    crate::rdf_authority::document_projection_graph_iri(graph_id, document_id);
-                let workspace_projection_iri =
-                    crate::rdf_authority::workspace_projection_graph_iri(graph_id);
-                let rdf_store = crate::rdf_service::open_graph_store(&graph_dir)
-                    .expect("open graph RDF after flush");
-                let projected = SparqlEvaluator::new()
-                    .parse_query(&format!(
-                        "ASK WHERE {{ GRAPH <{projection_iri}> {{ ?s ?p ?o }} \
-                         GRAPH <{workspace_projection_iri}> {{ ?ws ?wp ?wo }} }}"
-                    ))
-                    .expect("parse projection ASK")
-                    .on_store(&rdf_store)
-                    .execute()
-                    .expect("query document projection");
-                assert!(matches!(projected, QueryResults::Boolean(true)));
-                drop(rdf_store);
-
-                let document_search = crate::mcp_search_service::mcp_local_search_documents(
-                    app.clone(),
-                    &json!({ "graphId": graph_id, "query": "Daily Note" }),
-                )
-                .expect("document search after flush");
-                assert_eq!(document_search["total"], 1);
-                let block_search = crate::mcp_search_service::mcp_local_search_blocks(
-                    app.clone(),
-                    &json!({
-                        "graphId": graph_id,
-                        "query": "projection convergence",
-                        "mode": "lexical",
-                        "caseSensitive": false,
-                    }),
-                )
-                .expect("block search after flush");
-                assert_eq!(block_search["total"], 1);
-
-                let workspace: Value = crate::storage::read_json(
-                    &crate::ydoc_paths::workspace_snapshot_path(&graph_dir),
-                )
-                .expect("workspace snapshot after flush");
-                assert_eq!(workspace["counts"]["documents"], 1);
-                assert_eq!(workspace["documents"][0]["id"], document_id);
-
-                // Flush is dirty-aware: an unchanged second call performs no
-                // cold save and therefore cannot manufacture a revision.
-                let revision = record.revision;
-                let second = apply(
-                    &app,
-                    &CrdtOperation {
-                        operation_id: "fid004-flush-2".to_string(),
-                        kind: "crdt.flush".to_string(),
-                        graph_id: graph_id.to_string(),
-                        document_id: None,
-                        payload: json!({}),
-                        enqueue_timestamp: "2".to_string(),
-                        trace_context: Default::default(),
-                    },
-                )
-                .await
-                .expect("idempotent second flush");
-                assert_eq!(second["workspaceFlushed"], false);
-                assert_eq!(second["documentsFlushed"], json!([]));
-                let unchanged = crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    document_id.to_string(),
-                )
-                .expect("stored document after second flush");
-                assert_eq!(unchanged.revision, revision);
-
-                // A document-scoped flush must not drain sibling rooms. This
-                // mirrors ManagedCrdtChannel.flush(documentId) on desktop.
-                for (id, text) in [
-                    ("scoped-document", "Only this room should flush now."),
-                    ("sibling-document", "This room should remain live-only."),
-                ] {
-                    let remote = crate::crdt_engine::builder::ydoc_from_tiptap_json(&json!({
-                        "type": "doc",
-                        "content": [{
-                            "type": "paragraph",
-                            "attrs": { "data-block-id": format!("block-{id}") },
-                            "content": [{ "type": "text", "text": text }],
-                        }],
-                    }));
-                    let room = registry
-                        .get_or_create(
-                            &format!("doc:{graph_id}:{id}"),
-                            crate::ydoc_paths::document_ydoc_state_path(&graph_dir, id),
-                        )
-                        .await
-                        .expect("scoped test room");
-                    assert!(room
-                        .apply_client_update(&full_update(&remote))
-                        .await
-                        .expect("apply scoped test update"));
-                }
-                let scoped = apply(
-                    &app,
-                    &CrdtOperation {
-                        operation_id: "fid004-flush-scoped".to_string(),
-                        kind: "crdt.flush".to_string(),
-                        graph_id: graph_id.to_string(),
-                        document_id: Some("scoped-document".to_string()),
-                        payload: json!({}),
-                        enqueue_timestamp: "3".to_string(),
-                        trace_context: Default::default(),
-                    },
-                )
-                .await
-                .expect("document-scoped flush");
-                assert_eq!(scoped["documentsFlushed"], json!(["scoped-document"]));
-                assert!(crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    "scoped-document".to_string(),
-                )
-                .is_ok());
-                assert!(crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    "sibling-document".to_string(),
-                )
-                .is_err());
-
-                let remainder = apply(
-                    &app,
-                    &CrdtOperation {
-                        operation_id: "fid004-flush-remainder".to_string(),
-                        kind: "crdt.flush".to_string(),
-                        graph_id: graph_id.to_string(),
-                        document_id: None,
-                        payload: json!({}),
-                        enqueue_timestamp: "4".to_string(),
-                        trace_context: Default::default(),
-                    },
-                )
-                .await
-                .expect("graph flush drains remaining room");
-                assert_eq!(remainder["documentsFlushed"], json!(["sibling-document"]));
-            });
-        });
-
-        std::env::remove_var("GARDEN_PROFILE_DIR");
-        let _ = std::fs::remove_dir_all(&profile);
-        if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        }
-    }
-
-    #[test]
-    fn automatic_flush_coalesces_client_burst_and_explicit_flush_stays_idempotent() {
-        use tracing::instrument::WithSubscriber;
-
-        let _serial = crate::tauri_runtime::profile_env_serial()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let profile = temp_profile();
-        std::env::set_var("GARDEN_PROFILE_DIR", &profile);
-
-        let (provider, exporter, dispatch) = crate::telemetry::test_support::capture(true);
-        let projection_count = || {
-            provider.force_flush().unwrap();
-            exporter
-                .get_finished_spans()
-                .unwrap()
-                .iter()
-                .filter(|span| span.name == "document.materialize")
-                .count()
-        };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let work = async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
-                let graph_id = "fid004-auto-debounce";
-                let document_id = "daily-note-auto";
-                let title = "Automatically Flushed Daily Note";
-                create_graph_service(
-                    &app,
-                    CreateGraphInput {
-                        title: "FID-004 Auto Debounce".to_string(),
-                        graph_id: Some(graph_id.to_string()),
-                        description: None,
-                        operation_id: None,
-                    },
-                )
-                .expect("create graph");
-                let graph_dir = crate::graph_paths::existing_graph_dir(&app, graph_id)
-                    .expect("existing graph dir");
-                let registry = app.state::<RoomRegistry>();
-
-                let workspace_room = registry
-                    .get_or_create(
-                        &format!("workspace:{graph_id}"),
-                        crate::ydoc_paths::workspace_ydoc_state_path(&graph_dir),
-                    )
-                    .await
-                    .expect("workspace room");
-                workspace_room
-                    .configure_projection_flush(graph_id.to_string(), None)
-                    .expect("configure workspace auto flush");
-                assert!(workspace_room
-                    .apply_client_update(&workspace_update(document_id, title))
-                    .await
-                    .expect("workspace websocket update"));
-                workspace_room.schedule_projection_flush(app.clone());
-
-                let document_room = registry
-                    .get_or_create(
-                        &format!("doc:{graph_id}:{document_id}"),
-                        crate::ydoc_paths::document_ydoc_state_path(&graph_dir, document_id),
-                    )
-                    .await
-                    .expect("document room");
-                document_room
-                    .configure_projection_flush(graph_id.to_string(), Some(document_id.to_string()))
-                    .expect("configure document auto flush");
-
-                // Three independent sync clients land inside one 600ms window.
-                // Their Yjs structs merge, but only the last debounce generation
-                // may project the document.
-                for index in 1..=3 {
-                    assert!(document_room
-                        .apply_client_update(&document_update(
-                            &format!("auto-block-{index}"),
-                            &format!("automatic websocket burst sentinel {index}"),
-                        ))
-                        .await
-                        .expect("document websocket burst update"));
-                    document_room.schedule_projection_flush(app.clone());
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-                assert!(
-                    crate::document_service::read_document(
-                        app.clone(),
-                        graph_id.to_string(),
-                        document_id.to_string(),
-                    )
-                    .is_err(),
-                    "document cold projection ran before the 600ms debounce"
-                );
-
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
-                let record = loop {
-                    if !document_room.needs_projection_flush() {
-                        if let Ok(record) = crate::document_service::read_document(
-                            app.clone(),
-                            graph_id.to_string(),
-                            document_id.to_string(),
-                        ) {
-                            break record;
-                        }
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "automatic document projection flush timed out"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                };
-                assert_eq!(record.revision, 1, "burst must make one cold save");
-                assert_eq!(record.title, title);
-                assert_eq!(record.blocks.len(), 3);
-                assert!(record.rdf_triple_count > 0);
-
-                let workspace: Value = crate::storage::read_json(
-                    &crate::ydoc_paths::workspace_snapshot_path(&graph_dir),
-                )
-                .expect("workspace auto projection");
-                assert_eq!(workspace["documents"][0]["id"], document_id);
-                let search = crate::mcp_search_service::mcp_local_search_blocks(
-                    app.clone(),
-                    &json!({
-                        "graphId": graph_id,
-                        "query": "websocket burst sentinel",
-                        "mode": "lexical",
-                        "caseSensitive": false,
-                    }),
-                )
-                .expect("search automatic projection");
-                assert_eq!(search["total"], 3);
-
-                assert_eq!(
-                    projection_count(),
-                    1,
-                    "burst must coalesce into one projection"
-                );
-                assert!(
-                    !document_room.needs_projection_flush(),
-                    "projection tail completed"
-                );
-
-                // Stay past a second full debounce window: no trailing task
-                // may project again or bump the cold revision.
-                tokio::time::sleep(std::time::Duration::from_millis(750)).await;
-                assert_eq!(
-                    projection_count(),
-                    1,
-                    "burst left a redundant projection task"
-                );
-                let settled = crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    document_id.to_string(),
-                )
-                .expect("settled automatic projection");
-                assert_eq!(settled.revision, 1, "no trailing redundant save");
-
-                crate::crdt_projection_flush::flush_document_projection(
-                    app.clone(),
-                    graph_id,
-                    document_id,
-                )
-                .await
-                .expect("explicit flush after automatic flush");
-                let explicit = crate::document_service::read_document(
-                    app.clone(),
-                    graph_id.to_string(),
-                    document_id.to_string(),
-                )
-                .expect("projection after explicit flush");
-                assert_eq!(explicit.revision, 1, "explicit clean flush is idempotent");
-                assert_eq!(
-                    projection_count(),
-                    1,
-                    "explicit clean flush must not project again"
-                );
-            };
-            crate::app_runtime::async_runtime::block_on(work.with_subscriber(dispatch.clone()));
-        }));
-
-        std::env::remove_var("GARDEN_PROFILE_DIR");
-        let _ = std::fs::remove_dir_all(&profile);
-        if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        }
-    }
-
-    #[test]
     fn automatic_flush_stops_on_not_found_and_new_update_can_reschedule() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2039,7 +1584,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-auto-retry";
                 let document_id = "retry-document";
                 let graph_dir = profile.join("graphs").join(graph_id);
@@ -2148,7 +1693,7 @@ mod tests {
 
     #[test]
     fn graph_deletion_evicts_room_and_cancels_pending_automatic_flush() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2156,7 +1701,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-auto-teardown";
                 create_graph_service(
                     &app,
@@ -2226,7 +1771,7 @@ mod tests {
 
     #[test]
     fn stale_automatic_flush_generation_is_rejected_after_graph_id_recreation() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2234,7 +1779,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "fid004-generation-recreate";
                 create_graph_service(
                     &app,
@@ -2309,7 +1854,7 @@ mod tests {
     /// room projection path.
     #[test]
     fn first_flush_title_sweep_reconciles_cold_manifests_without_hydrating_rooms() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2317,7 +1862,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "title-sweep-oom";
                 const DOC_COUNT: usize = 40;
                 let doc_id = |index: usize| format!("sweep-doc-{index:03}");
@@ -2652,7 +2197,7 @@ mod tests {
     /// registry residency via `rooms_with_prefix` — no mocks.
     #[test]
     fn recovered_graph_flush_sweeps_cold_rooms_one_at_a_time_and_retains_only_prior_live() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2660,7 +2205,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "recovered-sweep-oom";
                 const DOC_COUNT: usize = 12;
                 let doc_id = |index: usize| format!("sweep-doc-{index:03}");
@@ -2899,7 +2444,7 @@ mod tests {
 
     #[test]
     fn flush_that_keeps_failing_stops_at_the_retry_ceiling_and_next_write_repairs_it() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile = temp_profile();
@@ -2908,7 +2453,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             crate::app_runtime::async_runtime::block_on(async {
-                let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+                let app = crate::test_support::build_mock_app_for_tests(true);
                 let graph_id = "flush-retry-ceiling";
                 create_graph_service(
                     &app,

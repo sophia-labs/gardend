@@ -60,7 +60,7 @@ pub fn traced_sync_with(
         Durability::Full => (force(file), SyncKind::Full),
         Durability::Ordered => force_ordered(file),
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     THREAD_SYNCS.with(|syncs| syncs.borrow_mut().push((what, kind)));
     if start.is_some() {
         let ms = crate::telemetry::elapsed_ms(start);
@@ -72,7 +72,7 @@ pub fn traced_sync_with(
 
 /// Syncs issued by THIS thread, by label and kind: a lib test that calls a writer on its own thread can assert that
 /// a path did, or did not, force the file. Per thread, so parallel tests cannot move each other's counts.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static THREAD_SYNCS: std::cell::RefCell<Vec<(&'static str, SyncKind)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Test override of "this platform has barriers": `None` is the native answer.
@@ -80,7 +80,7 @@ thread_local! {
 }
 
 /// Syncs of any kind labelled `what` on this thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn thread_sync_count(what: &str) -> usize {
     THREAD_SYNCS.with(|syncs| {
         syncs
@@ -92,7 +92,7 @@ pub fn thread_sync_count(what: &str) -> usize {
 }
 
 /// Syncs of one kind labelled `what` on this thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn thread_sync_count_kind(what: &str, kind: SyncKind) -> usize {
     THREAD_SYNCS.with(|syncs| {
         syncs
@@ -104,7 +104,7 @@ pub fn thread_sync_count_kind(what: &str, kind: SyncKind) -> usize {
 }
 
 /// Every full-strength sync on this thread, whatever its label.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn thread_full_sync_total() -> usize {
     THREAD_SYNCS.with(|syncs| {
         syncs
@@ -117,17 +117,17 @@ pub fn thread_full_sync_total() -> usize {
 
 /// Make this thread behave as if the platform has (or lacks) write barriers, so the macOS path is testable
 /// anywhere. The syscall under it is still a plain `fsync(2)`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_thread_barrier_model(has_barriers: bool) {
     BARRIER_MODEL.with(|model| model.set(Some(has_barriers)));
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn barrier_model() -> bool {
     cfg!(target_os = "macos")
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn barrier_model() -> bool {
     BARRIER_MODEL
         .with(|model| model.get())
@@ -146,7 +146,7 @@ fn force_ordered(file: &fs::File) -> (std::io::Result<()>, SyncKind) {
 
 /// `F_BARRIERFSYNC` (`fcntl(fd, 85)`): this file's writes reach the media before any later write does, with no
 /// drive-cache drain.
-#[cfg(all(not(test), target_os = "macos"))]
+#[cfg(all(not(any(test, feature = "test-support")), target_os = "macos"))]
 fn barrier(file: &fs::File) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     extern "C" {
@@ -162,7 +162,7 @@ fn barrier(file: &fs::File) -> std::io::Result<()> {
 }
 
 /// Where there is no barrier call (or in lib tests, which only keep the syscall and its ordering): a plain sync.
-#[cfg(not(all(not(test), target_os = "macos")))]
+#[cfg(not(all(not(any(test, feature = "test-support")), target_os = "macos")))]
 fn barrier(file: &fs::File) -> std::io::Result<()> {
     force(file)
 }
@@ -222,12 +222,12 @@ fn note_full_flush_owed(file: &fs::File) {
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn owed_generation() -> u64 {
     OWED_GEN.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn flushed_generation() -> u64 {
     FLUSHED_GEN.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -270,12 +270,12 @@ pub fn flush_now() -> std::io::Result<()> {
 /// The flush itself. Lib tests issue a plain `fsync(2)`: it keeps the syscall and its ordering but not the drive drain,
 /// which a test cannot observe. Every persist the battery runs used to pay 20 ms of F_FULLFSYNC at about 5% CPU, so the
 /// gate took an hour. Production keeps `sync_all` exactly.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn force(file: &fs::File) -> std::io::Result<()> {
     file.sync_all()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 fn force(file: &fs::File) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     extern "C" {
@@ -289,7 +289,7 @@ fn force(file: &fs::File) -> std::io::Result<()> {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(all(any(test, feature = "test-support"), not(unix)))]
 fn force(file: &fs::File) -> std::io::Result<()> {
     file.sync_all()
 }

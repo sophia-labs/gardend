@@ -1,12 +1,12 @@
 use crate::storage::{create_dir_all, read_json, write_json};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::fs;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use uuid::Uuid;
 
 const MEMORY_STORE_SCHEMA_VERSION: u32 = 1;

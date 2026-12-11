@@ -13,7 +13,7 @@ use yrs::{Any, Map, Out, ReadTxn, Transact, TransactionMut, WriteTxn};
 
 pub const MAX_CSS_BYTES: usize = 65_536;
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
-const STATE_MAP: &str = "customCss";
+pub const STATE_MAP: &str = "customCss";
 const RECEIPTS_MAP: &str = "customCssReceipts";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,7 +28,7 @@ pub struct CssMutation {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CssState {
+pub struct CssState {
     schema_version: u32,
     graph_incarnation: String,
     css_text: String,
@@ -37,7 +37,7 @@ struct CssState {
 fn conflict(message: impl Into<String>) -> AppError {
     AppError::conflict(message).with_code("custom_css_conflict")
 }
-fn validate(input: &CssMutation) -> Result<(), String> {
+pub fn validate(input: &CssMutation) -> Result<(), String> {
     crate::ids::validate_local_id(&input.operation_id, "operationId")?;
     if input.graph_incarnation.is_empty() || input.expected_revision > MAX_REVISION {
         return Err("custom CSS requires a graph incarnation and safe integer revision".into());
@@ -55,7 +55,7 @@ fn validate(input: &CssMutation) -> Result<(), String> {
     }
     Ok(())
 }
-fn read_state(txn: &impl ReadTxn, incarnation: &str) -> Result<CssState, String> {
+pub fn read_state(txn: &impl ReadTxn, incarnation: &str) -> Result<CssState, String> {
     let stored = txn.get_map(STATE_MAP).and_then(|map| map.get(txn, "state"));
     let state = match stored {
         None => CssState {
@@ -80,7 +80,7 @@ fn read_state(txn: &impl ReadTxn, incarnation: &str) -> Result<CssState, String>
     }
     Ok(state)
 }
-fn snapshot(graph: &str, state: &CssState) -> Value {
+pub fn snapshot(graph: &str, state: &CssState) -> Value {
     json!({"schemaVersion":1,"scope":"graph","graphId":graph,"graphIncarnation":state.graph_incarnation,"cssText":state.css_text,"contentHashSha256":crate::artifact_text_service::hash(state.css_text.as_bytes()),"revision":state.revision})
 }
 pub fn update(txn: &mut TransactionMut<'_>, graph: &str, payload: &Value) -> Result<Value, String> {
@@ -223,7 +223,3 @@ pub async fn mcp_write(app: AppHandle, args: &Value) -> AppResult<Value> {
         .map_err(|e| AppError::validation(format!("invalid CSS request: {e}")))?;
     submit(app, graph, input).await
 }
-
-#[cfg(test)]
-#[path = "custom_css_tests.rs"]
-mod tests;

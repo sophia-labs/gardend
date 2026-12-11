@@ -15,7 +15,7 @@ use yrs::{Doc, ReadTxn, StateVector, Transact};
 /// but they are not a Yjs update and cannot cross the blob/source-sync
 /// boundary: `Y.applyUpdate` correctly rejects them. Keep one canonical
 /// representation for new state and for compatibility reads of that sentinel.
-pub(super) fn empty_ydoc_update_v1() -> Vec<u8> {
+pub fn empty_ydoc_update_v1() -> Vec<u8> {
     let doc = Doc::new();
     let update = doc
         .transact()
@@ -27,7 +27,7 @@ pub(super) fn empty_ydoc_update_base64() -> String {
     BASE64_STANDARD.encode(empty_ydoc_update_v1())
 }
 
-pub(super) fn canonicalize_ydoc_update_bytes(bytes: Vec<u8>) -> Vec<u8> {
+pub fn canonicalize_ydoc_update_bytes(bytes: Vec<u8>) -> Vec<u8> {
     if bytes.is_empty() {
         empty_ydoc_update_v1()
     } else {

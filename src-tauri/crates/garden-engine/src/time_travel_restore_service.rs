@@ -976,7 +976,7 @@ mod tests {
     #[test]
     #[ignore = "known failure: the restored document's stale post-capture RDF is not reclaimed by the seed pass (time_travel_restore_service.rs:903); run with --include-ignored"]
     fn restored_documents_rematerialize_even_when_marker_floor_ran_ahead_of_wall_clock() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -987,7 +987,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "restore-floor-ahead";
             let doc_id = "restore-doc";
             create_graph_service(
@@ -1138,7 +1138,7 @@ mod tests {
     /// the failing document rather than succeed.
     #[test]
     fn restore_fails_when_a_document_reconcile_fails() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let nanos = std::time::SystemTime::now()
@@ -1149,7 +1149,7 @@ mod tests {
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
 
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "restore-reconcile-fail";
             let doc_id = "restore-doc";
             create_graph_service(
@@ -1226,7 +1226,7 @@ mod tests {
 
     /// A throwaway profile, a mock app and one graph; the body gets the app and the graph directory.
     fn with_restore_graph(graph_id: &str, test: impl FnOnce(&AppHandle, &Path)) {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = std::env::var_os("GARDEN_PROFILE_DIR");
@@ -1234,7 +1234,7 @@ mod tests {
             std::env::temp_dir().join(format!("garden-restore-forward-{}", uuid::Uuid::new_v4()));
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             create_graph_service(
                 &app,
                 CreateGraphInput {

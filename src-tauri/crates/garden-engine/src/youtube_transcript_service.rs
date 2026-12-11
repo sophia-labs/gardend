@@ -10,16 +10,16 @@ use crate::{
 };
 use serde::Deserialize;
 
-pub(super) use crate::youtube_transcript_format::YOUTUBE_NOTICE;
+pub use crate::youtube_transcript_format::YOUTUBE_NOTICE;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct YoutubeTranscriptRequest {
+pub struct YoutubeTranscriptRequest {
     pub(super) url: String,
     #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default, alias = "folder_id")]
-    pub(super) folder_id: Option<String>,
+    pub folder_id: Option<String>,
     #[serde(default)]
     pub(super) languages: Option<Vec<String>>,
     #[serde(default)]
@@ -41,7 +41,7 @@ fn trim_optional(value: Option<String>) -> Option<String> {
     })
 }
 
-pub(super) async fn fetch_youtube_transcript_markdown(
+pub async fn fetch_youtube_transcript_markdown(
     body: &YoutubeTranscriptRequest,
 ) -> Result<(String, String, String), String> {
     let video_id = extract_youtube_video_id(&body.url)

@@ -38,9 +38,11 @@ headless = [
 # Test helpers (the mock app handle, the process-wide profile mutex, and the `cfg(test)` switches that tests of the crates above
 # depend on: plain fsync instead of F_FULLFSYNC, fixtures). `garden-app`'s dev-dependency turns it on; no shipped build does
 # (scripts/check-test-support.sh).
-test-support = ["garden-base/test-support", "garden-store/test-support"]
+test-support = ["dep:rsa", "garden-base/test-support", "garden-store/test-support"]
 
 [dependencies]
+# Only for the test-support helper loopback_self_host::test_support (a real RSA key pair); never in a release build.
+rsa = { workspace = true, optional = true }
 # The bottom of the workspace (errors, ids, paths, runtime configuration, telemetry, the app-runtime seam) and the
 # durable layer (stores, storage, durability, the journal, the durable plane). Their modules are re-exported from
 # lib.rs under their old names.

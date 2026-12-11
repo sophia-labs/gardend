@@ -442,7 +442,7 @@ mod violations_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn env_serial() -> &'static Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile(name: &str) -> PathBuf {
@@ -454,7 +454,7 @@ mod violations_tests {
     }
 
     fn mock_app() -> AppHandle {
-        crate::tauri_runtime::build_mock_app_for_tests(true)
+        crate::test_support::build_mock_app_for_tests(true)
     }
 
     fn seed_graph(app: &AppHandle, graph_id: &str) {

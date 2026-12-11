@@ -522,7 +522,7 @@ pub fn survey_document_projection(
 /// with the SPARQL `FILTER` survey. The reconcile no longer uses it
 /// ([`survey_document_faces`] reads the graph once); it is kept as the oracle
 /// the one-pass survey is tested against.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn survey_face_span(
     store: &Store,
     graph_id: &str,
@@ -1843,7 +1843,7 @@ mod harness_tests {
     /// `GARDEN_PROFILE_DIR` is process-global; serialize the headless harness tests
     /// (across ALL modules) so they cannot stomp each other's profile/env.
     fn env_serial() -> &'static std::sync::Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile(name: &str) -> PathBuf {
@@ -1857,7 +1857,7 @@ mod harness_tests {
     /// Build a MockRuntime app handle with the CRDT queue + room registry managed,
     /// so `enqueue_crdt_operation` drains through the in-process headless executor.
     fn mock_app() -> AppHandle {
-        crate::tauri_runtime::build_mock_app_for_tests(true)
+        crate::test_support::build_mock_app_for_tests(true)
     }
 
     fn seed_graph(app: &AppHandle, graph_id: &str) {
@@ -2382,7 +2382,7 @@ mod faithfulness_oracle_tests {
     use crate::document_service::DocumentRecord;
 
     fn env_serial() -> &'static std::sync::Mutex<()> {
-        crate::tauri_runtime::profile_env_serial()
+        crate::test_support::profile_env_serial()
     }
 
     fn temp_profile(name: &str) -> PathBuf {
@@ -2394,7 +2394,7 @@ mod faithfulness_oracle_tests {
     }
 
     fn mock_app() -> AppHandle {
-        crate::tauri_runtime::build_mock_app_for_tests(true)
+        crate::test_support::build_mock_app_for_tests(true)
     }
 
     fn seed_graph(app: &AppHandle, graph_id: &str) {

@@ -41,36 +41,6 @@ use std::{
 
 const POLICY_JSON: &str = include_str!("cell_graph_boundary_policy.json");
 
-#[cfg(all(test, feature = "headless"))]
-#[path = "commit_routes_cell_tests.rs"]
-mod commit_routes_cell_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "create_document_refusal_cell_tests.rs"]
-mod create_document_refusal_cell_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "files_rudiments_tests.rs"]
-mod files_rudiments_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "idle_sleep_cell_tests.rs"]
-mod idle_sleep_cell_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "ledger_rooms_cell_tests.rs"]
-mod ledger_rooms_cell_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "loopback_manifest_secret_redaction_cell_tests.rs"]
-mod loopback_manifest_secret_redaction_cell_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "owned_restore_tests.rs"]
-mod owned_restore_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "source_authority_direct_writes_tests.rs"]
-mod source_authority_direct_writes_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
-#[path = "upload_ingest_refusal_cell_tests.rs"]
-mod upload_ingest_refusal_cell_tests;
-#[cfg(all(test, feature = "headless"))]
-#[path = "viewer_rooms_cell_tests.rs"]
-mod viewer_rooms_cell_tests;
 const MCP_CATALOG_JSON: &str = include_str!("mcp_tool_catalog.json");
 const EFFECT_REGISTRY_JSON: &str = include_str!("../../../../parity/local-loopback-surface.json");
 
@@ -311,7 +281,7 @@ impl CellGraphBoundary {
         )
     }
 
-    fn new_with_binding(
+    pub fn new_with_binding(
         owner_graph_id: Option<String>,
         owner_principal: Option<String>,
         graph_generation: Option<u64>,
@@ -376,12 +346,12 @@ impl CellGraphBoundary {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(owner_graph_id: Option<&str>) -> Self {
         Self::new(owner_graph_id.map(str::to_string)).expect("test cell graph boundary")
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_test_binding(
         owner_graph_id: &str,
         owner_principal: &str,
@@ -1804,7 +1774,7 @@ fn minimum_role_for_effect(effect: &EffectEntry) -> Option<CellRole> {
     Some(minimum)
 }
 
-fn bound_cell_id(owner: &str, graph_id: &str, generation: u64) -> String {
+pub fn bound_cell_id(owner: &str, graph_id: &str, generation: u64) -> String {
     let digest = Sha256::digest(format!("{owner}\0{graph_id}\0{generation}").as_bytes());
     let mut hex = String::with_capacity(40);
     for byte in digest.iter().take(20) {

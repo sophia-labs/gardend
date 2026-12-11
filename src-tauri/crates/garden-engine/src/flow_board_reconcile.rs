@@ -322,14 +322,14 @@ mod tests {
     /// can never silently regress out from under the flow lane.
     #[test]
     fn sparql_update_targeting_flow_lane_is_refused() {
-        let _serial = crate::tauri_runtime::profile_env_serial()
+        let _serial = crate::test_support::profile_env_serial()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let profile =
             std::env::temp_dir().join(format!("garden-flow-gs3-gate-{}", uuid::Uuid::new_v4()));
         std::env::set_var("GARDEN_PROFILE_DIR", &profile);
         let result = std::panic::catch_unwind(|| {
-            let app = crate::tauri_runtime::build_mock_app_for_tests(true);
+            let app = crate::test_support::build_mock_app_for_tests(true);
             let graph_id = "flow-gs3-gate";
             crate::graph_service::create_graph_service(
                 &app,
