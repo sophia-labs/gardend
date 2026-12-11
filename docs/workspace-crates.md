@@ -122,3 +122,23 @@ scripts/buildbox check --desktop         # once, after moving a Tauri command (o
 scripts/buildbox test -p <crate>         # that crate's lib tests alone (--workspace would silently override -p)
 scripts/buildbox gate                    # fmt --all, check, tripwires, every crate's lib tests, the build
 ```
+
+## garden-app: the layer that faces a caller (S3)
+
+`garden-app` holds every module that answers a caller: the loopback routes and server, the MCP services, the Tauri runtime,
+the observatory, `crdt_engine`'s executor side. It depends on `garden-engine` and re-exports every engine module
+(`#[doc(hidden)] pub use garden_engine::x;` in its `lib.rs`), so `crate::x` keeps working for the app's own code. The root
+`garden` package depends on both: the app for the facade, the engine for the 32 `#[tauri::command]`s that still live there
+(`tauri::generate_handler!` needs the command's own path, which a `pub use` does not carry).
+
+- **Dependency direction.** The engine never names an app module, not even through a re-export facade. `modgraph.py` resolves a
+  path through a `pub use` to where the item lives, so it cannot see such an edge; `check -p garden-engine` can.
+- **Tests that reach the app.** `cfg(test)` does not cross a crate, so an engine test that calls an app function lives in the
+  app, under the module path it had. The app has a file of the same layout as the engine module (`custom_css.rs`:
+  `pub use garden_engine::custom_css::*;` plus the original `#[cfg(test)] #[path = "custom_css_tests.rs"] mod tests;`), and
+  the engine items the test uses through `use super::*` are `pub` for that reason.
+- **A test that re-runs its own binary** (`local_service_host`, `loopback_service_routes::proxy_tests`) needs its child entry in
+  that binary: `local_service_host::child::child_main` exists in the engine's test binary and again in the app's, both calling
+  `run_child_role`.
+- **`loopback_self_host::test_support`** (a real RSA key pair) is in the engine behind `test-support`, which turns on the optional
+  dependency `rsa`; the engine's and the app's tests both use it. No release build enables it (tripwire 1).
