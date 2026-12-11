@@ -547,8 +547,6 @@ mod idless_blocks_tests;
 pub mod ingestion_approaches;
 #[cfg(test)]
 mod integrity_mcp_tests;
-#[cfg(test)]
-mod test_support_reach_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod json_text_face_store_tests;
 pub mod lme_recall_benchmark;
@@ -687,6 +685,8 @@ pub mod swarm_store;
 #[cfg(test)]
 mod swarm_store_tests;
 pub mod tauri_runtime;
+#[cfg(test)]
+mod test_support_reach_tests;
 pub mod time_travel_interval_scheduler;
 pub mod time_travel_mcp;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
