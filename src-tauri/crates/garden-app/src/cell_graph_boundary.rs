@@ -45,6 +45,9 @@ mod files_rudiments_tests;
 #[path = "idle_sleep_cell_tests.rs"]
 mod idle_sleep_cell_tests;
 #[cfg(all(test, feature = "headless"))]
+#[path = "lease_refusal_cell_tests.rs"]
+mod lease_refusal_cell_tests;
+#[cfg(all(test, feature = "headless"))]
 #[path = "ledger_rooms_cell_tests.rs"]
 mod ledger_rooms_cell_tests;
 #[cfg(all(test, feature = "headless"))]

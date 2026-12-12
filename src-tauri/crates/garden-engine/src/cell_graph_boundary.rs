@@ -130,6 +130,94 @@ struct CellLeaseClaims {
     exp: u64,
 }
 
+/// How far (seconds) the minting clock may run ahead of this engine's clock (`iat`), and how far past `exp` the
+/// engine still accepts a lease. The door mints with a 60 s lifetime; engines on VMs whose clock ran 6-8 s behind the
+/// Worker's refused every lease under the former 2 s allowance (2026-12-11).
+pub const CELL_LEASE_IAT_LEEWAY_SECS: u64 = 30;
+pub const CELL_LEASE_EXP_LEEWAY_SECS: u64 = 30;
+/// The body `code` of a refused lease: a gateway that sees it knows the lease, not the request, was refused, and may
+/// close this activation and start another.
+pub const CELL_LEASE_REFUSED_CODE: &str = "cell_lease_refused";
+
+/// Why a lease was refused: one reason per failed check. The coarse name goes in the response and the log; claim
+/// values go in the log only, and only for a clock refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseRefusalReason {
+    /// No `x-sophia-cell-lease` header.
+    Missing,
+    /// Not a three-part HS256 token, or its parts do not decode.
+    Malformed,
+    /// The signature does not verify under this cell's secret.
+    Signature,
+    /// `iss` or `aud` is not the gateway's.
+    Issuer,
+    /// owner, graph, generation or cell id is not this cell's.
+    Binding,
+    /// The lease's registry revision is below the one this cell booted with.
+    Revision,
+    /// `sub` or session blank, or policy revision 0.
+    Principal,
+    /// `iat` is more than the leeway ahead of this engine's clock.
+    ClockAhead,
+    /// `exp` is more than the leeway behind this engine's clock.
+    Expired,
+    /// This cell has no lease secret or no binding.
+    NotConfigured,
+}
+
+impl LeaseRefusalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Malformed => "malformed",
+            Self::Signature => "signature",
+            Self::Issuer => "issuer",
+            Self::Binding => "binding",
+            Self::Revision => "revision",
+            Self::Principal => "principal",
+            Self::ClockAhead => "clock_ahead",
+            Self::Expired => "expired",
+            Self::NotConfigured => "not_configured",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseRefusal {
+    pub reason: LeaseRefusalReason,
+    /// For the log only. Never sent to the client.
+    pub detail: String,
+}
+
+impl LeaseRefusal {
+    fn new(reason: LeaseRefusalReason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for LeaseRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.reason.as_str(), self.detail)
+    }
+}
+
+/// The 401 for a refused lease: a distinct `code` and the coarse reason, no claim values.
+pub fn cell_lease_refused_response(reason: LeaseRefusalReason) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "ok": false,
+            "error": "invalid cell authorization lease",
+            "code": CELL_LEASE_REFUSED_CODE,
+            "reason": reason.as_str(),
+        })),
+    )
+        .into_response()
+}
+
 #[derive(Debug, Clone)]
 pub struct VerifiedCellLease {
     pub principal: String,
@@ -531,68 +619,127 @@ impl CellGraphBoundary {
         }
     }
 
-    fn verify_cell_lease(&self, token: &str) -> Result<VerifiedCellLease, String> {
-        use base64::Engine as _;
-        use hmac::{Hmac, Mac};
-
-        let secret = self
-            .lease_secret
-            .as_deref()
-            .ok_or_else(|| "cell lease verification is not configured".to_string())?;
-        let mut parts = token.split('.');
-        let (Some(header), Some(payload), Some(signature), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err("malformed cell lease".into());
-        };
-        let header_json = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(header)
-            .map_err(|_| "invalid cell lease header encoding".to_string())?;
-        let header_value: serde_json::Value = serde_json::from_slice(&header_json)
-            .map_err(|_| "invalid cell lease header".to_string())?;
-        if header_value.get("alg").and_then(serde_json::Value::as_str) != Some("HS256") {
-            return Err("cell lease algorithm must be HS256".into());
-        }
-        let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(signature)
-            .map_err(|_| "invalid cell lease signature encoding".to_string())?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret)
-            .map_err(|_| "invalid cell lease verification secret".to_string())?;
-        mac.update(format!("{header}.{payload}").as_bytes());
-        mac.verify_slice(&signature)
-            .map_err(|_| "invalid cell lease signature".to_string())?;
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| "invalid cell lease payload encoding".to_string())?;
-        let claims: CellLeaseClaims = serde_json::from_slice(&payload)
-            .map_err(|_| "invalid cell lease claims".to_string())?;
+    fn verify_cell_lease(&self, token: &str) -> Result<VerifiedCellLease, LeaseRefusal> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        let owner = self.owner_principal().ok_or("cell has no owner binding")?;
-        let graph_id = self.owner_graph_id().ok_or("cell has no graph binding")?;
+        self.verify_cell_lease_at(token, now)
+    }
+
+    /// `verify_cell_lease` against a given clock (seconds since the epoch), so the clock checks can be tested.
+    fn verify_cell_lease_at(
+        &self,
+        token: &str,
+        now: u64,
+    ) -> Result<VerifiedCellLease, LeaseRefusal> {
+        use base64::Engine as _;
+        use hmac::{Hmac, Mac};
+        use LeaseRefusalReason as R;
+
+        let secret = self.lease_secret.as_deref().ok_or_else(|| {
+            LeaseRefusal::new(
+                R::NotConfigured,
+                "cell lease verification is not configured",
+            )
+        })?;
+        let mut parts = token.split('.');
+        let (Some(header), Some(payload), Some(signature), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(LeaseRefusal::new(R::Malformed, "malformed cell lease"));
+        };
+        let malformed = |what: &str| LeaseRefusal::new(R::Malformed, what.to_string());
+        let header_json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .map_err(|_| malformed("invalid cell lease header encoding"))?;
+        let header_value: serde_json::Value = serde_json::from_slice(&header_json)
+            .map_err(|_| malformed("invalid cell lease header"))?;
+        if header_value.get("alg").and_then(serde_json::Value::as_str) != Some("HS256") {
+            return Err(malformed("cell lease algorithm must be HS256"));
+        }
+        let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(signature)
+            .map_err(|_| malformed("invalid cell lease signature encoding"))?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|_| {
+            LeaseRefusal::new(R::NotConfigured, "invalid cell lease verification secret")
+        })?;
+        mac.update(format!("{header}.{payload}").as_bytes());
+        mac.verify_slice(&signature)
+            .map_err(|_| LeaseRefusal::new(R::Signature, "invalid cell lease signature"))?;
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .map_err(|_| malformed("invalid cell lease payload encoding"))?;
+        let claims: CellLeaseClaims =
+            serde_json::from_slice(&payload).map_err(|_| malformed("invalid cell lease claims"))?;
+        let unbound = |what: &str| LeaseRefusal::new(R::NotConfigured, what.to_string());
+        let owner = self
+            .owner_principal()
+            .ok_or_else(|| unbound("cell has no owner binding"))?;
+        let graph_id = self
+            .owner_graph_id()
+            .ok_or_else(|| unbound("cell has no graph binding"))?;
         let generation = self
             .graph_generation()
-            .ok_or("cell has no generation binding")?;
+            .ok_or_else(|| unbound("cell has no generation binding"))?;
         let registry_revision = self
             .registry_revision()
-            .ok_or("cell has no revision binding")?;
+            .ok_or_else(|| unbound("cell has no revision binding"))?;
         let expected_cell_id = bound_cell_id(owner, graph_id, generation);
-        if claims.iss != "pn-gateway"
-            || claims.aud != "gardend-cell"
-            || claims.owner != owner
+        if claims.iss != "pn-gateway" || claims.aud != "gardend-cell" {
+            return Err(LeaseRefusal::new(
+                R::Issuer,
+                "issuer or audience is not the gateway's",
+            ));
+        }
+        if claims.owner != owner
             || claims.graph_id != graph_id
             || claims.generation != generation
             || claims.cell_id != expected_cell_id
-            || claims.registry_revision < registry_revision
-            || claims.sub.trim().is_empty()
+        {
+            return Err(LeaseRefusal::new(R::Binding, "lease is for another cell"));
+        }
+        if claims.registry_revision < registry_revision {
+            return Err(LeaseRefusal::new(
+                R::Revision,
+                format!(
+                    "lease registry revision {} is below this cell's {registry_revision}",
+                    claims.registry_revision
+                ),
+            ));
+        }
+        if claims.sub.trim().is_empty()
             || claims.session_id.trim().is_empty()
             || claims.policy_revision == 0
-            || claims.iat > now.saturating_add(2)
-            || claims.exp.saturating_add(2) < now
         {
-            return Err("cell lease does not match this bound cell".into());
+            return Err(LeaseRefusal::new(
+                R::Principal,
+                "lease names no principal, session or policy",
+            ));
+        }
+        if claims.iat > now.saturating_add(CELL_LEASE_IAT_LEEWAY_SECS) {
+            return Err(LeaseRefusal::new(
+                R::ClockAhead,
+                format!(
+                    "engine_now={now} iat={} exp={} (iat is {}s ahead of this engine's clock; leeway {}s)",
+                    claims.iat,
+                    claims.exp,
+                    claims.iat - now,
+                    CELL_LEASE_IAT_LEEWAY_SECS
+                ),
+            ));
+        }
+        if claims.exp.saturating_add(CELL_LEASE_EXP_LEEWAY_SECS) < now {
+            return Err(LeaseRefusal::new(
+                R::Expired,
+                format!(
+                    "engine_now={now} iat={} exp={} (exp is {}s behind this engine's clock; leeway {}s)",
+                    claims.iat,
+                    claims.exp,
+                    now - claims.exp,
+                    CELL_LEASE_EXP_LEEWAY_SECS
+                ),
+            ));
         }
         Ok(VerifiedCellLease {
             principal: claims.sub,
@@ -1076,14 +1223,21 @@ pub async fn cell_graph_boundary_middleware(
     if !state.cell_graph.is_enabled() {
         return run_with_cell_lease(request, next).await;
     }
+    // On a bound cell the activity layer admits a request without moving the idle clock
+    // (`CellLifecycle::admit_request_deferred`): this layer moves it, once the lease is verified. A request whose lease
+    // is refused is not activity (2026-12-11: refused requests kept a refusing engine awake).
     // CORS preflight never dispatches a graph operation. Keep it independent
     // of the method-specific ownership catalog even if layer ordering changes.
     if request.method() == Method::OPTIONS {
+        state.lifecycle.note_external_request();
         return run_with_cell_lease(request, next).await;
     }
     let Some(matched_path) = request.extensions().get::<MatchedPath>() else {
         // A fallback/404 has no handler and therefore cannot touch graph
         // state. Preserve the router's ordinary not-found semantics.
+        if request.uri().path() != "/health" {
+            state.lifecycle.note_external_request();
+        }
         return run_with_cell_lease(request, next).await;
     };
     let matched_path = matched_path.as_str().to_string();
@@ -1094,18 +1248,16 @@ pub async fn cell_graph_boundary_middleware(
             .headers()
             .get("x-sophia-cell-lease")
             .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| "missing cell lease".to_string())
+            .ok_or_else(|| LeaseRefusal::new(LeaseRefusalReason::Missing, "missing cell lease"))
             .and_then(|token| state.cell_graph.verify_cell_lease(token));
         let verified = match verified {
             Ok(verified) => verified,
             Err(error) => {
                 log::warn!(target: "cell_lease", "request rejected: {error}");
-                return loopback_error(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid cell authorization lease",
-                );
+                return cell_lease_refused_response(error.reason);
             }
         };
+        state.lifecycle.note_external_request();
         let method = if request.method() == Method::HEAD {
             Method::GET
         } else {
@@ -1122,6 +1274,8 @@ pub async fn cell_graph_boundary_middleware(
             }
         }
         request.extensions_mut().insert(verified);
+    } else if anonymous_signed_image {
+        state.lifecycle.note_external_request();
     }
     // Enabled, so the owner graph is there.
     let owner_graph_id = state.cell_graph.owner_graph_id().unwrap_or_default();
@@ -2358,7 +2512,10 @@ mod tests {
             ("generation", serde_json::json!(4)),
             ("registryRevision", serde_json::json!(8)),
             ("cellId", serde_json::json!("c-wrong")),
-            ("exp", serde_json::json!(now.saturating_sub(10))),
+            (
+                "exp",
+                serde_json::json!(now.saturating_sub(CELL_LEASE_EXP_LEEWAY_SECS + 30)),
+            ),
         ] {
             let mut poisoned = claims.clone();
             poisoned[field] = wrong;
@@ -2371,6 +2528,138 @@ mod tests {
         let mut token = sign_test_lease(&secret, &claims);
         token.push('x');
         assert!(cell.verify_cell_lease(&token).is_err());
+    }
+
+    /// A bound cell (owner user:owner, graph-a, generation 3, registry revision 9) and a signer for it.
+    fn lease_fixture() -> (CellGraphBoundary, Vec<u8>, serde_json::Value) {
+        let secret = b"lease-refusal-unit-secret-at-least-32-bytes".to_vec();
+        let cell = CellGraphBoundary::new_with_binding(
+            Some("graph-a".into()),
+            Some("user:owner".into()),
+            Some(3),
+            Some(9),
+            Some(secret.clone()),
+        )
+        .unwrap();
+        let claims = serde_json::json!({"iss":"pn-gateway","aud":"gardend-cell","sub":"user:u","owner":"user:owner","graphId":"graph-a","generation":3,"cellId":bound_cell_id("user:owner","graph-a",3),"role":"editor","policyRevision":7,"registryRevision":9,"sessionId":"s-1","iat":1_000_000u64,"exp":1_000_060u64});
+        (cell, secret, claims)
+    }
+
+    fn refusal_of(
+        cell: &CellGraphBoundary,
+        secret: &[u8],
+        claims: &serde_json::Value,
+        now: u64,
+    ) -> Option<LeaseRefusalReason> {
+        cell.verify_cell_lease_at(&sign_test_lease(secret, claims), now)
+            .err()
+            .map(|refusal| refusal.reason)
+    }
+
+    #[test]
+    fn a_refused_lease_names_one_reason_per_failed_claim() {
+        use LeaseRefusalReason as R;
+        let (cell, secret, claims) = lease_fixture();
+        let now = 1_000_010;
+        assert_eq!(refusal_of(&cell, &secret, &claims, now), None);
+        let with = |field: &str, value: serde_json::Value| {
+            let mut c = claims.clone();
+            c[field] = value;
+            c
+        };
+        for (field, value, reason) in [
+            ("iss", serde_json::json!("other"), R::Issuer),
+            ("aud", serde_json::json!("other"), R::Issuer),
+            ("owner", serde_json::json!("user:other"), R::Binding),
+            ("graphId", serde_json::json!("graph-b"), R::Binding),
+            ("generation", serde_json::json!(4), R::Binding),
+            ("cellId", serde_json::json!("c-wrong"), R::Binding),
+            ("registryRevision", serde_json::json!(8), R::Revision),
+            ("sub", serde_json::json!(""), R::Principal),
+            ("sessionId", serde_json::json!(" "), R::Principal),
+            ("policyRevision", serde_json::json!(0), R::Principal),
+        ] {
+            assert_eq!(
+                refusal_of(&cell, &secret, &with(field, value), now),
+                Some(reason),
+                "{field}"
+            );
+        }
+        // a higher revision than the cell booted with is fine (the registry moved on)
+        assert_eq!(
+            refusal_of(
+                &cell,
+                &secret,
+                &with("registryRevision", serde_json::json!(10)),
+                now
+            ),
+            None
+        );
+        // not signed with this cell's secret, and not a token
+        assert_eq!(
+            refusal_of(
+                &cell,
+                b"another-secret-at-least-32-bytes-long",
+                &claims,
+                now
+            ),
+            Some(R::Signature)
+        );
+        assert_eq!(
+            cell.verify_cell_lease_at("x.y", now)
+                .err()
+                .map(|e| e.reason),
+            Some(R::Malformed)
+        );
+    }
+
+    #[test]
+    fn the_clock_allowances_are_30_seconds_each_way_and_a_clock_refusal_logs_both_clocks() {
+        use LeaseRefusalReason as R;
+        assert_eq!(CELL_LEASE_IAT_LEEWAY_SECS, 30);
+        assert_eq!(CELL_LEASE_EXP_LEEWAY_SECS, 30);
+        let (cell, secret, claims) = lease_fixture(); // iat 1_000_000, exp 1_000_060
+                                                      // the engine's clock behind the minting clock: iat ahead of it by 8 s (the incident), 30 s (the edge), 31 s
+        assert_eq!(refusal_of(&cell, &secret, &claims, 1_000_000 - 8), None);
+        assert_eq!(refusal_of(&cell, &secret, &claims, 1_000_000 - 30), None);
+        assert_eq!(
+            refusal_of(&cell, &secret, &claims, 1_000_000 - 31),
+            Some(R::ClockAhead)
+        );
+        // the engine's clock ahead: exp behind it by 30 s (the edge) and 31 s
+        assert_eq!(refusal_of(&cell, &secret, &claims, 1_000_060 + 30), None);
+        assert_eq!(
+            refusal_of(&cell, &secret, &claims, 1_000_060 + 31),
+            Some(R::Expired)
+        );
+        // the log line carries the engine's clock and the claim's iat and exp, the response carries neither
+        let refusal = cell
+            .verify_cell_lease_at(&sign_test_lease(&secret, &claims), 1_000_000 - 90)
+            .unwrap_err();
+        let line = refusal.to_string();
+        assert!(line.starts_with("clock_ahead:"), "{line}");
+        for part in ["engine_now=999910", "iat=1000000", "exp=1000060"] {
+            assert!(line.contains(part), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_lease_answers_401_with_the_distinct_code_and_only_the_coarse_reason() {
+        let response = cell_lease_refused_response(LeaseRefusalReason::ClockAhead);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], CELL_LEASE_REFUSED_CODE);
+        assert_eq!(body["code"], "cell_lease_refused");
+        assert_eq!(body["reason"], "clock_ahead");
+        assert_eq!(body["error"], "invalid cell authorization lease");
+        assert_eq!(
+            body.as_object().unwrap().len(),
+            4,
+            "ok, error, code, reason and nothing else"
+        );
     }
 
     #[test]

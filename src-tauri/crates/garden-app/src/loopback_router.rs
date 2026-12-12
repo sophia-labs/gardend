@@ -275,7 +275,14 @@ async fn cell_activity_middleware(
             .into_response();
     }
 
-    let request_lease = match state.lifecycle.admit_request() {
+    // A bound cell's lease layer moves the idle clock once the lease verifies (`cell_graph_boundary_middleware`): a
+    // request whose lease is refused is not activity.
+    let admitted = if state.cell_graph.is_enabled() {
+        state.lifecycle.admit_request_deferred()
+    } else {
+        state.lifecycle.admit_request()
+    };
+    let request_lease = match admitted {
         Ok(lease) => lease,
         Err(_) => {
             let mut response = (
