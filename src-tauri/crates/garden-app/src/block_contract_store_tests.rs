@@ -596,8 +596,8 @@ fn canonical_content_is_stored_verbatim_without_receipts() {
                 json!({"type": "listItem", "attrs": {"data-block-id": "l2", "listType": "task", "indent": 1, "checked": true},
                        "content": [para_id("l2p", "two")]}),
                 json!({"type": "table", "content": [{"type": "tableRow", "content": [
-                    {"type": "tableHeader", "content": [para_id("thp", "H")]},
-                    {"type": "tableCell", "content": [para_id("tcp", "C")]}]}]}),
+                    {"type": "tableHeader", "attrs": {"data-block-id": "th"}, "content": [para_id("thp", "H")]},
+                    {"type": "tableCell", "attrs": {"data-block-id": "tc"}, "content": [para_id("tcp", "C")]}]}]}),
                 json!({"type": "image", "attrs": {"data-block-id": "img", "src": "https://example.org/c.png"}}),
                 json!({"type": "mathBlock", "attrs": {"data-block-id": "m", "src": "x^2"}}),
                 json!({"type": "queryBlock", "attrs": {"data-block-id": "q", "query": "SELECT * WHERE {}"}}),
