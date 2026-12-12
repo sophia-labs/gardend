@@ -1215,6 +1215,14 @@ where
     }
 }
 
+/// The idle clock moves for this request, now and at its end (see `CellLifecycle::admit_request_deferred`).
+fn note_request_activity(state: &LoopbackState, request: &Request) {
+    state.lifecycle.note_external_request();
+    if let Some(verified) = request.extensions().get::<crate::cell_lifecycle::RequestVerified>() {
+        verified.set();
+    }
+}
+
 pub async fn cell_graph_boundary_middleware(
     State(state): State<Arc<LoopbackState>>,
     mut request: Request,
@@ -1229,14 +1237,14 @@ pub async fn cell_graph_boundary_middleware(
     // CORS preflight never dispatches a graph operation. Keep it independent
     // of the method-specific ownership catalog even if layer ordering changes.
     if request.method() == Method::OPTIONS {
-        state.lifecycle.note_external_request();
+        note_request_activity(&state, &request);
         return run_with_cell_lease(request, next).await;
     }
     let Some(matched_path) = request.extensions().get::<MatchedPath>() else {
         // A fallback/404 has no handler and therefore cannot touch graph
         // state. Preserve the router's ordinary not-found semantics.
         if request.uri().path() != "/health" {
-            state.lifecycle.note_external_request();
+            note_request_activity(&state, &request);
         }
         return run_with_cell_lease(request, next).await;
     };
@@ -1257,7 +1265,7 @@ pub async fn cell_graph_boundary_middleware(
                 return cell_lease_refused_response(error.reason);
             }
         };
-        state.lifecycle.note_external_request();
+        note_request_activity(&state, &request);
         let method = if request.method() == Method::HEAD {
             Method::GET
         } else {
@@ -1275,7 +1283,7 @@ pub async fn cell_graph_boundary_middleware(
         }
         request.extensions_mut().insert(verified);
     } else if anonymous_signed_image {
-        state.lifecycle.note_external_request();
+        note_request_activity(&state, &request);
     }
     // Enabled, so the owner graph is there.
     let owner_graph_id = state.cell_graph.owner_graph_id().unwrap_or_default();

@@ -248,7 +248,7 @@ async fn journal_reply_middleware(
 
 async fn cell_activity_middleware(
     State(state): State<Arc<LoopbackState>>,
-    request: Request<Body>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Response {
     // A readiness probe is evidence that the process is alive, not user
@@ -283,7 +283,12 @@ async fn cell_activity_middleware(
         state.lifecycle.admit_request()
     };
     let request_lease = match admitted {
-        Ok(lease) => lease,
+        Ok(lease) => {
+            if let Some(flag) = lease.verified_flag() {
+                request.extensions_mut().insert(crate::cell_lifecycle::RequestVerified(flag));
+            }
+            lease
+        }
         Err(_) => {
             let mut response = (
                 StatusCode::SERVICE_UNAVAILABLE,

@@ -21,7 +21,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock, Weak,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
@@ -207,6 +210,7 @@ impl CellLifecycle {
         self.changed.notify_waiters();
         Ok(RequestLease {
             lifecycle: Arc::clone(self),
+            touch_on_finish: None,
         })
     }
 
@@ -223,6 +227,7 @@ impl CellLifecycle {
         self.changed.notify_waiters();
         Ok(RequestLease {
             lifecycle: Arc::clone(self),
+            touch_on_finish: Some(Arc::new(AtomicBool::new(false))),
         })
     }
 
@@ -428,10 +433,12 @@ impl CellLifecycle {
         }
     }
 
-    fn request_finished(&self) {
+    fn request_finished(&self, touch: bool) {
         let mut state = self.lock();
         state.in_flight_requests = state.in_flight_requests.saturating_sub(1);
-        touch_external(&mut state);
+        if touch {
+            touch_external(&mut state);
+        }
         drop(state);
         self.changed.notify_waiters();
     }
@@ -458,11 +465,36 @@ impl CellLifecycle {
 #[must_use = "the request remains active until this lease is dropped"]
 pub struct RequestLease {
     lifecycle: Arc<CellLifecycle>,
+    /// `None`: an ordinary admission, whose end is activity. `Some`: a deferred admission, whose end is activity only
+    /// once its lease verified (the flag): a refused request leaves no trace on the idle clock.
+    touch_on_finish: Option<Arc<AtomicBool>>,
+}
+
+/// Carried in a deferred request's extensions: setting it makes the request's end activity too.
+#[derive(Clone)]
+pub struct RequestVerified(pub Arc<AtomicBool>);
+
+impl RequestVerified {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl RequestLease {
+    /// The flag a deferred admission's lease layer sets (through [`CellLifecycle::note_external_request`]'s caller)
+    /// when the lease verified; `None` for an ordinary admission.
+    pub fn verified_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.touch_on_finish.clone()
+    }
 }
 
 impl Drop for RequestLease {
     fn drop(&mut self) {
-        self.lifecycle.request_finished();
+        let touch = self
+            .touch_on_finish
+            .as_ref()
+            .is_none_or(|flag| flag.load(Ordering::SeqCst));
+        self.lifecycle.request_finished(touch);
     }
 }
 

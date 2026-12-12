@@ -563,7 +563,7 @@ pub mod headless {
     pub mod lifecycle {
         pub use crate::cell_lifecycle::{
             AdmissionClosed, BackgroundLease, CellActivitySnapshot, CellLifecycle, CellPhase,
-            RequestLease, SocketActivity, WebSocketLease,
+            RequestLease, RequestVerified, SocketActivity, WebSocketLease,
         };
 
         pub fn tracker(handle: &crate::app_runtime::AppHandle) -> std::sync::Arc<CellLifecycle> {
