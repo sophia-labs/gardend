@@ -680,7 +680,7 @@ async fn book(state: &Arc<LoopbackState>) -> String {
     )
     .await
     .unwrap();
-    ids["block_ids"][0]
+    ids["blockIds"][0]
         .as_str()
         .expect("a first block")
         .to_string()

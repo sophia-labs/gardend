@@ -86,6 +86,10 @@ pub(super) fn merge_workspace_document_counts(
             "rdfTripleCount".to_string(),
             serde_json::json!(record.rdf_triple_count),
         );
+        // The inventory knows the last content change; the workspace snapshot's own time is the
+        // time of the last move or rename (worklist B37).
+        object.insert("updatedAt".to_string(), serde_json::json!(record.updated_at));
+        object.insert("updated_at".to_string(), serde_json::json!(record.updated_at));
     }
 }
 

@@ -613,6 +613,7 @@ pub mod mcp_delete_service;
 pub mod mcp_dispatch_registry;
 pub mod mcp_graph_service;
 pub mod mcp_job_service;
+pub mod mcp_result_envelope;
 pub mod mcp_search_service;
 pub mod mcp_tool_dispatch;
 pub mod mcp_wire_payloads;

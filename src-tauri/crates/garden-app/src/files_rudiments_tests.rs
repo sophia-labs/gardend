@@ -2676,7 +2676,7 @@ fn search_finds_files_and_datasheets_beside_documents_in_a_cell() {
         for result in found["results"].as_array().unwrap() {
             assert_eq!(result["type"], "document", "{result}");
             assert!(
-                result["document_id"].is_string() && result["documentId"].is_string(),
+                result["documentId"].is_string() && result.get("document_id").is_none(),
                 "{result}"
             );
         }
@@ -2749,7 +2749,7 @@ fn search_finds_files_and_datasheets_beside_documents_in_a_cell() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|r| r["block_id"].is_string()),
+                .all(|r| r["blockId"].is_string()),
             "{blocks}"
         );
 
@@ -3139,9 +3139,9 @@ fn write_document_still_refuses_what_its_old_schema_refused() {
             .collect();
         assert_eq!(
             keys,
-            ["graph_id", "query", "queries", "mode", "results", "total"],
+            ["graphId", "query", "queries", "mode", "results", "total"],
             "{found}"
         );
-        assert_eq!(found["results"][0]["document_id"], "doc-flat", "{found}");
+        assert_eq!(found["results"][0]["documentId"], "doc-flat", "{found}");
     });
 }

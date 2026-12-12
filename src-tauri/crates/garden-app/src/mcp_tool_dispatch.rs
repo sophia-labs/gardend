@@ -135,7 +135,12 @@ async fn journal_reply_wait(app: &crate::app_runtime::AppHandle) -> Result<(), S
 /// `structuredContent`. Both stay: the server speaks MCP 2025-03-26, whose
 /// clients read `content[].text`, while Shrubbery's and Choreograph's newer
 /// paths read `structuredContent` first.
+///
+/// Every answer passes through [`crate::mcp_result_envelope::shape_result`] first, so all
+/// tools answer in one shape (camelCase keys, ISO times, W3C SPARQL JSON, `total` and
+/// `nextCursor` on lists); this is the only place that does it.
 pub fn tool_success_result(value: serde_json::Value) -> serde_json::Value {
+    let value = crate::mcp_result_envelope::shape_result(value);
     // Owned, so the structured copy is a move, not a deep clone.
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
     serde_json::json!({
@@ -261,5 +266,18 @@ mod tests {
             "the text is the answer as JSON, for clients that parse it"
         );
         assert_eq!(envelope["structuredContent"], value);
+    }
+
+    #[test]
+    fn success_envelope_shapes_the_answer_once_for_both_copies() {
+        let envelope = tool_success_result(serde_json::json!({
+            "document_id": "d", "documentId": "d", "updated_at": "1797034878223",
+        }));
+        let expected = serde_json::json!({
+            "documentId": "d", "updatedAt": "2026-12-12T00:21:18.223Z",
+        });
+        assert_eq!(envelope["structuredContent"], expected);
+        let text = envelope["content"][0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(text).unwrap(), expected);
     }
 }

@@ -43,7 +43,9 @@ pub async fn mcp_local_read_blocks(
             .position(|block| block.id == block_id)
             .ok_or_else(|| format!("block {block_id} not found in document {document_id}"))?
     } else {
-        let offset = mcp_arg_isize(arguments, &["offset"], 0);
+        // `cursor` is the `nextCursor` an earlier page answered (a block offset, as a string).
+        let cursor = mcp_arg_string(arguments, &["cursor"]).and_then(|c| c.parse::<isize>().ok());
+        let offset = cursor.unwrap_or_else(|| mcp_arg_isize(arguments, &["offset"], 0));
         if offset < 0 {
             total_blocks.saturating_sub(offset.unsigned_abs())
         } else {
@@ -167,34 +169,55 @@ pub async fn mcp_local_query_blocks(
             .unwrap_or_default()
     };
 
+    // `total` counts every match, not the ones kept: a caller that reads "5 of 5" when the limit was
+    // 5 would think the document had no more (worklist B12). In single-query mode a `cursor` (the
+    // `nextCursor` of an earlier answer: a block index) resumes the walk; a batch has one
+    // total per query and no cursor.
+    let batch = arguments.get("queries").is_some();
+    let resume = if batch {
+        0
+    } else {
+        mcp_arg_string(arguments, &["cursor"])
+            .and_then(|cursor| cursor.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
     let mut grouped = Vec::new();
     let mut total_matches = 0usize;
+    let mut next_cursor = serde_json::Value::Null;
     for (query_index, query) in queries.iter().enumerate() {
         let mut matches = Vec::new();
+        let mut group_total = 0usize;
+        let mut group_next = serde_json::Value::Null;
         for (index, block) in blocks.iter().enumerate() {
-            if !block_matches_query(block, query)? {
+            if index < resume || !block_matches_query(block, query)? {
                 continue;
             }
-            matches.push(block_json(block, index, &blocks));
-            total_matches += 1;
-            if matches.len() >= limit {
-                break;
+            group_total += 1;
+            if matches.len() < limit {
+                matches.push(block_json(block, index, &blocks));
+            } else if group_next.is_null() && !batch {
+                // The first match we could not keep: the next page starts at its block.
+                group_next = serde_json::json!(index.to_string());
             }
         }
+        if !batch {
+            next_cursor = group_next.clone();
+        }
+        total_matches += group_total;
         grouped.push(serde_json::json!({
-            "query_index": query_index,
             "queryIndex": query_index,
             "count": matches.len(),
+            "total": group_total,
             "blocks": matches,
         }));
     }
 
     Ok(serde_json::json!({
-        "graph_id": graph_id,
-        "document_id": document_id,
-        "mode": if arguments.get("queries").is_some() { "batch" } else { "single" },
+        "graphId": graph_id,
+        "documentId": document_id,
+        "mode": if batch { "batch" } else { "single" },
         "results": grouped,
-        "total_matches": total_matches,
-        "totalMatches": total_matches,
+        "total": total_matches,
+        "nextCursor": next_cursor,
     }))
 }

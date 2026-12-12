@@ -1192,12 +1192,11 @@ fn the_rooms_take_a_visitors_frames_only_for_its_own_documents() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|graph| graph["graph_id"] == GRAPH)
+                .find(|graph| graph["graphId"] == GRAPH)
                 .unwrap()
                 .clone();
-            let incarnation = graph["graph_incarnation"]
+            let incarnation = graph["graphIncarnation"]
                 .as_str()
-                .or_else(|| graph["graphIncarnation"].as_str())
                 .unwrap()
                 .to_string();
             let workspace_path =

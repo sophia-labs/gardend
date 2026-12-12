@@ -81,6 +81,7 @@ most of what an agent does, even via the WebView.
 | SPARQL (`/graphs/query`, `/graphs/update`, `/api/sparql/*`) | inline `200` result |
 | Navigation, time-travel | camelCase (`graphId`, `nextCursor`) |
 | `/graphs/{id}/summary` | mixed (`document_count` snake, but a `graphId` would be expected camel) |
+| MCP `tools/call` results | camelCase only, ISO 8601 times, `total`/`count`/`nextCursor` lists, W3C JSON for SPARQL ([mcp-contract.md](mcp-contract.md#result-envelope)); the REST rows above are unchanged |
 | Time travel | flat cloud-shape on the frontend, graph-segmented on the loopback (frontend-side adapter landed in commit `2c67cc81`) |
 
 Plus a missing-route footgun: `/graphs/stats` exists (account-wide,
@@ -104,7 +105,7 @@ In rough priority order, anchored on what each gap unblocks:
 | HTTP route for audit-events (`GET /loopback/audit-events`) | Small (mirror `list_loopback_audit_events`) | External callers can read their own audit trail |
 | Audit hooks on read paths and MCP tool dispatch | Medium (touch every loopback handler + MCP dispatch) | Audit log actually reflects what an agent did |
 | Audit hooks on `local-memory-store` writes | Small | `remember` and friends produce audit rows |
-| Casing normalization (pick one, sweep) | Medium-large (affects every adapter + every TS consumer) | First integrator doesn't burn a half-hour |
+| Casing normalization of the REST routes (MCP results are done: one camelCase envelope) | Medium-large (affects every adapter + every TS consumer) | First integrator doesn't burn a half-hour |
 | `/graphs/{id}/stats` route (mirror of summary) | Tiny | Path matches consumer expectations |
 | Normalize remaining `202 status:succeeded` envelopes to truthful inline or genuinely async contracts | Small-medium | Naive clients don't poll work that already finished |
 

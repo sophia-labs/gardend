@@ -562,7 +562,7 @@ fn each_mcp_read_fences_its_acknowledged_write() {
                 "read_document" => assert!(result["content"].as_str().unwrap().contains("immediate block")),
                 "read_blocks" => assert_eq!(result["blocks"][0]["block_id"], "new-block"),
                 "get_block" => assert_eq!(result["block"]["block_id"], "new-block"),
-                "query_blocks" => assert_eq!(result["total_matches"], 1),
+                "query_blocks" => assert_eq!(result["total"], 1),
                 "document_digest" => assert_eq!(result["size"]["block_count"], 1),
                 "get_document_history" => assert_eq!(result["snapshot_count"], 2),
                 "sparql_query" => assert_eq!(result["boolean"], true),
