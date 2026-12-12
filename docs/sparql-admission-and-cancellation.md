@@ -69,7 +69,7 @@ signed cursor (`sq1.<payload>.<HMAC-SHA256>`, `src/sparql_cursor.rs`) naming
 the graph, a fingerprint of the exact query text and of the caller's dataset,
 the next offset, the page size and the store revision. Send the same query
 with `cursor` (MCP argument, or the `cursor` field of the HTTP query body) for
-the next page, which also reports its `offset`; the last page has no `next`.
+the next page, which also reports its `offset`; the last page has no `next`. (The MCP tools `sparql_query` and `query_graph` answer W3C SPARQL JSON and name this key `nextCursor`; the HTTP routes keep `next`.)
 The page size is the cursor's, never above the caller's ceiling (a public
 visitor still gets 1,000 rows a page). A page is evaluated with the query as
 written, skipping the earlier solutions without materializing them; the

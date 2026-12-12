@@ -57,6 +57,44 @@ Read-only scopes are default-grantable in the UI. Mutating and delete scopes are
 consent-only for named tokens, even while the session compatibility token still
 exists.
 
+## Result envelope
+
+Every `tools/call` answer (`structuredContent` and the JSON text in
+`content[0].text`, which carry the same value) passes through one shaper,
+`src-tauri/crates/garden-app/src/mcp_result_envelope.rs`, called from
+`tool_success_result`. REST routes are not shaped by it: they keep their own
+casing and shapes, even where they share a tool's producer. The rules:
+
+1. **camelCase keys, one spelling.** The snake_case twin of a key is gone
+   (`blockId`, not `block_id` beside it); a snake_case key with no twin is
+   renamed (`job_id` becomes `jobId`, `snapshot_id` becomes `snapshotId`).
+   Subtrees that carry user data (`bindings`, `head`, `properties`, `metadata`,
+   `frontmatter`, `attributes`, `marks`, `extra`) keep their keys as written.
+   Tool arguments are not shaped: a tool still takes the names its input schema
+   declares.
+2. **ISO 8601 times.** Keys ending in `At`, and `timestamp`, `lastActive`,
+   `lastModified`, are UTC strings with milliseconds, such as
+   `2026-12-12T00:19:45.188Z` (they were epoch-millisecond strings or numbers).
+   Parse them with `Date.parse`.
+3. **Lists carry `total`, `count`, `nextCursor`.** `total` is every match,
+   ignoring the limit (`totalMatches`, `totalBlocks`, `totalDocs` are now
+   `total`); `count` is what this answer returns; `nextCursor` is an opaque
+   string to send back as `cursor`, or `null` at the end (`hasMore` is gone,
+   and a numeric `nextOffset` is now the string `nextCursor`). `query_blocks`
+   counts every match, so `total` is the true number; its results carry
+   `queryIndex` and `total` per query.
+4. **SPARQL answers are W3C SPARQL 1.1 Query Results JSON.** `sparql_query` and
+   `query_graph` answer SELECT as
+   `{resultType, head: {vars}, results: {bindings: [{var: {type, value, datatype?, "xml:lang"?}}]}}`
+   with `type` one of `uri`, `literal`, `bnode`; ASK as
+   `{resultType: "boolean", head: {}, boolean}`; CONSTRUCT and DESCRIBE keep
+   their N-Triples text in `graph`. `variables` and `rows` (N-Triples strings)
+   no longer exist. The answer's `next` is `nextCursor`; `warnings` and `offset`
+   stay.
+5. **`get_workspace` is flat by default**: `folders`, `documents` and
+   `artifacts` arrays whose rows carry `parentId`, and no `tree`. Pass
+   `shape: "tree"` for a nested `tree` alone (no flat arrays).
+
 ## Mutation Semantics
 
 MCP mutating document and workspace operations must route through the CRDT
