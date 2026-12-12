@@ -210,6 +210,30 @@ impl CellLifecycle {
         })
     }
 
+    /// Admit one non-probe HTTP request without moving the idle clock. A bound cell's activity layer uses this, and the
+    /// lease layer calls [`CellLifecycle::note_external_request`] once the lease has verified: a request whose lease is
+    /// refused is not activity, or retries against a refusing engine would keep it awake for ever.
+    pub fn admit_request_deferred(self: &Arc<Self>) -> Result<RequestLease, AdmissionClosed> {
+        let mut state = self.lock();
+        if state.phase == CellPhase::Draining {
+            return Err(AdmissionClosed);
+        }
+        state.in_flight_requests += 1;
+        drop(state);
+        self.changed.notify_waiters();
+        Ok(RequestLease {
+            lifecycle: Arc::clone(self),
+        })
+    }
+
+    /// The idle clock moves: an admitted request has passed the lease check (or needs none).
+    pub fn note_external_request(&self) {
+        let mut state = self.lock();
+        touch_external(&mut state);
+        drop(state);
+        self.changed.notify_waiters();
+    }
+
     /// Acquire the socket lease before returning a WebSocket upgrade response.
     /// The request lease is still held at that point, so there is no uncounted
     /// interval between HTTP admission and the upgraded connection.
@@ -682,6 +706,28 @@ mod tests {
         assert!(!lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
         std::thread::sleep(HALF);
         assert!(lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
+    }
+
+    #[test]
+    fn a_deferred_admission_does_not_move_the_idle_clock_until_it_is_noted() {
+        // a lease-refused request is admitted (it counts as in flight) but is not activity
+        let lifecycle = Arc::new(CellLifecycle::new());
+        std::thread::sleep(HALF);
+        drop(lifecycle.admit_request_deferred().unwrap());
+        std::thread::sleep(HALF);
+        assert!(
+            lifecycle.try_begin_idle_drain(Instant::now(), WINDOW),
+            "a refused request moved the idle clock: {:?}",
+            lifecycle.snapshot()
+        );
+        // once the lease has verified, it is activity
+        let lifecycle = Arc::new(CellLifecycle::new());
+        std::thread::sleep(HALF);
+        let request = lifecycle.admit_request_deferred().unwrap();
+        lifecycle.note_external_request();
+        drop(request);
+        std::thread::sleep(HALF);
+        assert!(!lifecycle.try_begin_idle_drain(Instant::now(), WINDOW));
     }
 
     #[test]
