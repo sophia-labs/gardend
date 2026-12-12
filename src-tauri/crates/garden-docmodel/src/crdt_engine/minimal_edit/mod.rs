@@ -62,3 +62,7 @@ pub const MAX_INLINE_EDIT_DISTANCE: usize = 4_096;
 pub const MAX_CHILDREN_EDIT_DISTANCE: usize = 2_048;
 /// Inline runs longer than this many units (both sides together) skip Myers and are replaced whole.
 pub const MAX_INLINE_UNITS: usize = 200_000;
+/// The lone-slot rule (W3 design §3.1 stage 8): a gap left with one current and one desired block of the same pair
+/// class pairs them whatever their text, so a block rewritten in place keeps its id, as in the editor. Vera ruled
+/// it on 2026-12-11. Set to `false` and only blocks that score `TAU_NEAR` or better keep an id in place.
+pub const LONE_SLOT_RULE: bool = true;

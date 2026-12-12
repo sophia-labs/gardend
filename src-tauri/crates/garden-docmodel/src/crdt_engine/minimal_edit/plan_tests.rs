@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 use yrs::{Doc, Transact};
 
 use super::model;
-use super::plan::{plan_fragment, plan_node};
+use super::plan::{align, plan_fragment, plan_node, CurSide, DesSide};
 use super::types::{
     CurrentChild, CurrentFragment, DesiredChild, DesiredFragment, FragmentPlan, IdPolicy, MarkSet,
-    NodePatch, RawMarks, SourceFormat, Step, TextOp, TextRun, WritePolicy,
+    NodePatch, Pair, RawMarks, SourceFormat, Step, TextOp, TextRun, WritePolicy,
 };
 use crate::crdt_engine::builder::ydoc_from_tiptap_json;
 
@@ -569,13 +569,10 @@ fn insert_at_top_is_one_insert() {
 #[test]
 fn move_is_remove_plus_insert() {
     let plan = plan_case("move");
-    // Yjs has no XmlFragment move: A leaves at the top and comes back at the bottom; B and C keep identity.
-    assert_eq!(kinds(&plan.steps), vec!["remove", "keep", "keep", "node"]);
-    assert_eq!(plan.steps[0], Step::Remove(1));
-    let Step::InsertNode(json) = &plan.steps[3] else {
-        panic!("{:?}", plan.steps[3]);
-    };
-    assert_eq!(json["attrs"]["data-block-id"], "A");
+    // Yjs has no XmlFragment move: C and B stay, A leaves at the top and arrives at the bottom. (A5 turns the
+    // arrival into a Rebuild that carries A's own node.)
+    assert_eq!(kinds(&plan.steps), vec!["keep", "keep", "node", "remove"]);
+    assert_eq!(plan.steps[3], Step::Remove(1));
 }
 
 #[test]
@@ -646,19 +643,29 @@ fn adopt_appended_blocks_keep_minted_ids() {
 #[test]
 fn adopt_shrink_keeps_prefix_ids() {
     let plan = plan_case("adopt-shrink");
-    assert_eq!(kinds(&plan.steps), vec!["patch", "remove"]);
-    assert!(id_keys(patch_at(&plan, 0)).is_empty());
-    assert_eq!(plan.steps[1], Step::Remove(3));
+    // "only one now" scores 0.35 against "one" (character bigrams), over TAU_NEAR: OLD1 keeps its place and its
+    // id. OLD0 before it and OLD2, OLD3 after it go. Nothing else is paired by position.
+    assert_eq!(kinds(&plan.steps), vec!["remove", "patch", "remove"]);
+    assert_eq!(plan.steps[0], Step::Remove(1));
+    assert!(id_keys(patch_at(&plan, 1)).is_empty());
+    assert_eq!(plan.steps[2], Step::Remove(2));
 }
 
 #[test]
-fn adopt_skips_non_block_types() {
+fn adopt_does_not_pair_unrelated_blocks_by_position() {
+    // Two current blocks, two unrelated desired blocks and a stray text node: nothing is similar and no gap
+    // holds a lone pair, so both old blocks end and the new ones arrive with their minted ids.
     let plan = plan_case("adopt-skip");
-    assert_eq!(kinds(&plan.steps), vec!["patch", "newtext", "patch"]);
-    assert!(id_keys(patch_at(&plan, 0)).is_empty());
-    assert!(id_keys(patch_at(&plan, 2)).is_empty());
-    let Step::InsertText(runs) = &plan.steps[1] else {
-        panic!("{:?}", plan.steps[1]);
+    assert_eq!(kinds(&plan.steps), vec!["remove", "node", "newtext", "node"]);
+    assert_eq!(plan.steps[0], Step::Remove(2));
+    for (index, id) in [(1, "fresh0"), (3, "fresh1")] {
+        let Step::InsertNode(json) = &plan.steps[index] else {
+            panic!("{:?}", plan.steps[index]);
+        };
+        assert_eq!(json["attrs"]["data-block-id"], id);
+    }
+    let Step::InsertText(runs) = &plan.steps[2] else {
+        panic!("{:?}", plan.steps[2]);
     };
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].text, "stray inline");
@@ -1081,4 +1088,284 @@ fn plan_is_deterministic() {
             assert_eq!(Step::Patch(alone), plan.steps[1]);
         },
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// W3 block identity: the matcher (design §3, step A4)
+// ---------------------------------------------------------------------------------------------
+
+fn align_of(cur: &[Value], des: &[Value], policy: &WritePolicy) -> Vec<Pair> {
+    with_plan(cur, des, policy, |current, desired, _| {
+        let cur_side = CurSide::new(&current.children, policy);
+        let des_side = DesSide::new(&desired.children, policy);
+        align(&cur_side, &des_side, policy)
+    })
+}
+
+fn minted_policy(ids: &[String]) -> WritePolicy {
+    WritePolicy {
+        format: SourceFormat::Markdown,
+        ids: IdPolicy::Adopt {
+            minted: ids.iter().cloned().collect(),
+        },
+    }
+}
+
+fn block_text(block: &Value) -> String {
+    block["content"][0]["text"].as_str().unwrap_or("").to_string()
+}
+
+/// Every pair that carries a current block to a desired one: (a, b).
+fn carried(pairs: &[Pair]) -> Vec<(usize, usize)> {
+    pairs
+        .iter()
+        .filter_map(|pair| match pair {
+            Pair::Equal(a, b) | Pair::Modified(a, b) | Pair::MovedTo { a, b } => Some((*a, *b)),
+            Pair::EqualImage { a, b, .. } => Some((*a, *b)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every pair's a indices are visited once each, in increasing order, and so are the b indices: the order the
+/// planner's step stream needs.
+fn assert_pairs_cover(pairs: &[Pair], na: usize, nb: usize) {
+    let mut a_seen = vec![false; na];
+    let mut b_seen = vec![false; nb];
+    let (mut last_a, mut last_b): (Option<usize>, Option<usize>) = (None, None);
+    let mut take_a = |i: usize, seen: &mut Vec<bool>, last: &mut Option<usize>| {
+        assert!(!seen[i], "current segment {i} covered twice: {pairs:?}");
+        seen[i] = true;
+        assert!(
+            last.map_or(true, |l| i > l),
+            "current segments out of order: {pairs:?}"
+        );
+        *last = Some(i);
+    };
+    let mut take_b = |range: std::ops::Range<usize>, seen: &mut Vec<bool>, last: &mut Option<usize>| {
+        for j in range {
+            assert!(!seen[j], "desired segment {j} covered twice: {pairs:?}");
+            seen[j] = true;
+            assert!(
+                last.map_or(true, |l| j > l),
+                "desired segments out of order: {pairs:?}"
+            );
+            *last = Some(j);
+        }
+    };
+    for pair in pairs {
+        match pair {
+            Pair::Equal(a, b) | Pair::Modified(a, b) => {
+                take_a(*a, &mut a_seen, &mut last_a);
+                take_b(*b..*b + 1, &mut b_seen, &mut last_b);
+            }
+            Pair::EqualImage { a, b, count } => {
+                take_a(*a, &mut a_seen, &mut last_a);
+                take_b(*b..*b + *count, &mut b_seen, &mut last_b);
+            }
+            Pair::Removed(a) | Pair::KeptUnstated(a) | Pair::MovedFrom(a) => {
+                take_a(*a, &mut a_seen, &mut last_a)
+            }
+            Pair::Added(b) => take_b(*b..*b + 1, &mut b_seen, &mut last_b),
+            Pair::MovedTo { b, .. } => take_b(*b..*b + 1, &mut b_seen, &mut last_b),
+        }
+    }
+    assert!(a_seen.iter().all(|seen| *seen), "a not covered: {pairs:?}");
+    assert!(b_seen.iter().all(|seen| *seen), "b not covered: {pairs:?}");
+}
+
+#[test]
+fn a1_the_live_b29_pair_keeps_ids_with_their_text() {
+    // Two paragraphs swapped and both reworded (design §3.2 worked check). Before the matcher, each id stayed
+    // at its position and named the other paragraph's text.
+    let cur = vec![
+        p("X", "Point two, about mountains, reworded."),
+        p("Y", "Point one, about rivers."),
+    ];
+    let des = vec![
+        p("m0", "Point one, about rivers, reworded."),
+        p("m1", "Point two, about mountains, reworded again."),
+    ];
+    let policy = minted_policy(&["m0".to_string(), "m1".to_string()]);
+    let pairs = align_of(&cur, &des, &policy);
+    assert_pairs_cover(&pairs, 2, 2);
+    // Y stays in place as the chain; X moves after it.
+    assert_eq!(
+        pairs,
+        vec![
+            Pair::MovedFrom(0),
+            Pair::Modified(1, 0),
+            Pair::MovedTo { a: 0, b: 1 },
+        ]
+    );
+}
+
+#[test]
+fn a2_template_paragraphs_reworded_and_shuffled_are_not_stolen() {
+    let n = 20;
+    let cur: Vec<Value> = (0..n)
+        .map(|i| {
+            p(
+                &format!("cur{i}"),
+                &format!("Point {i}, about topic{i} and some filler words"),
+            )
+        })
+        .collect();
+    // Reversed and reworded.
+    let des: Vec<Value> = (0..n)
+        .rev()
+        .map(|i| {
+            p(
+                &format!("m{i}"),
+                &format!("Point {i}, about topic{i} and some filler words reworded"),
+            )
+        })
+        .collect();
+    let minted: Vec<String> = (0..n).map(|i| format!("m{i}")).collect();
+    let pairs = align_of(&cur, &des, &minted_policy(&minted));
+    assert_pairs_cover(&pairs, n, n);
+    let carried = carried(&pairs);
+    assert_eq!(carried.len(), n, "every block keeps a mate: {pairs:?}");
+    for (a, b) in carried {
+        let cur_text = block_text(&cur[a]);
+        let des_text = block_text(&des[b]);
+        let number = |text: &str| text.split(|c: char| !c.is_ascii_digit()).find(|s| !s.is_empty()).map(str::to_string);
+        assert_eq!(number(&cur_text), number(&des_text), "{cur_text} paired with {des_text}");
+    }
+    assert!(pairs
+        .iter()
+        .all(|pair| !matches!(pair, Pair::Removed(_) | Pair::Added(_))));
+}
+
+#[test]
+fn a3_two_blocks_one_word_apart_swapped_follow_their_text() {
+    let cur = vec![
+        p("A", "the quick brown fox jumps over"),
+        p("B", "the quick brown dog jumps over"),
+    ];
+    let des = vec![
+        p("m0", "the quick brown dog jumps over"),
+        p("m1", "the quick brown fox jumps over"),
+    ];
+    let policy = minted_policy(&["m0".to_string(), "m1".to_string()]);
+    let pairs = align_of(&cur, &des, &policy);
+    assert_pairs_cover(&pairs, 2, 2);
+    for (a, b) in carried(&pairs) {
+        assert_eq!(block_text(&cur[a]), block_text(&des[b]));
+    }
+    assert_eq!(carried(&pairs).len(), 2);
+}
+
+#[test]
+fn a4_fifty_empty_paragraphs_with_one_text_paragraph_moved() {
+    let mut cur: Vec<Value> = (0..50).map(|i| p(&format!("e{i}"), "")).collect();
+    cur.push(p("T", "The one paragraph with words in it"));
+    let mut des = vec![p("m0", "The one paragraph with words in it")];
+    des.extend((0..50).map(|i| p(&format!("m{}", i + 1), "")));
+    let minted: Vec<String> = (0..51).map(|i| format!("m{i}")).collect();
+    let pairs = align_of(&cur, &des, &minted_policy(&minted));
+    assert_pairs_cover(&pairs, 51, 51);
+    // The empties keep their order; only the text paragraph moves.
+    let moves: Vec<&Pair> = pairs
+        .iter()
+        .filter(|pair| matches!(pair, Pair::MovedFrom(_) | Pair::MovedTo { .. }))
+        .collect();
+    assert_eq!(
+        moves,
+        vec![&Pair::MovedTo { a: 50, b: 0 }, &Pair::MovedFrom(50)]
+    );
+    assert!(pairs
+        .iter()
+        .all(|pair| !matches!(pair, Pair::Removed(_) | Pair::Added(_))));
+}
+
+#[test]
+fn a5_total_rewrite_of_ten_blocks_ends_every_id() {
+    let cur: Vec<Value> = (0..10)
+        .map(|i| p(&format!("c{i}"), &format!("xq{i} zv{i} kw{i} ub{i}")))
+        .collect();
+    let des: Vec<Value> = (0..10)
+        .map(|i| p(&format!("m{i}"), &format!("ml{i} pt{i} rj{i} hd{i}")))
+        .collect();
+    let minted: Vec<String> = (0..10).map(|i| format!("m{i}")).collect();
+    let pairs = align_of(&cur, &des, &minted_policy(&minted));
+    assert_pairs_cover(&pairs, 10, 10);
+    assert!(carried(&pairs).is_empty(), "{pairs:?}");
+    assert_eq!(
+        pairs.iter().filter(|pair| matches!(pair, Pair::Removed(_))).count(),
+        10
+    );
+    assert_eq!(
+        pairs.iter().filter(|pair| matches!(pair, Pair::Added(_))).count(),
+        10
+    );
+}
+
+#[test]
+fn a5b_a_lone_block_between_the_same_neighbours_keeps_its_id() {
+    // The lone-slot rule (LONE_SLOT_RULE): rewritten completely, but the only block between "first" and "last".
+    let cur = vec![
+        p("a", "first block stays"),
+        p("b", "TODO"),
+        p("c", "last block stays"),
+    ];
+    let des = vec![
+        p("m0", "first block stays"),
+        p("m1", "Done: shipped in 48e4d24 after review"),
+        p("m2", "last block stays"),
+    ];
+    let minted: Vec<String> = (0..3).map(|i| format!("m{i}")).collect();
+    let pairs = align_of(&cur, &des, &minted_policy(&minted));
+    assert_eq!(
+        pairs,
+        vec![Pair::Equal(0, 0), Pair::Modified(1, 1), Pair::Equal(2, 2)]
+    );
+}
+
+#[test]
+fn a7_bound_id_at_another_position_moves_with_its_content() {
+    let cur = vec![p("A", "alpha text here"), p("B", "beta text here")];
+    let des = vec![p("B", "beta text here, changed"), p("A", "alpha text here")];
+    let pairs = align_of(&cur, &des, &tiptap_policy());
+    assert_pairs_cover(&pairs, 2, 2);
+    assert_eq!(
+        pairs,
+        vec![
+            Pair::MovedFrom(0),
+            Pair::Modified(1, 0),
+            Pair::MovedTo { a: 0, b: 1 },
+        ]
+    );
+}
+
+#[test]
+fn duplicates_pair_in_order_and_the_original_keeps_its_place() {
+    let cur = vec![p("a", "dup"), p("b", "dup"), p("c", "unique one here")];
+    let des = vec![p("a", "dup"), p("b", "dup"), p("n", "dup"), p("c", "unique one here")];
+    let pairs = align_of(&cur, &des, &tiptap_policy());
+    assert_pairs_cover(&pairs, 3, 4);
+    assert_eq!(
+        pairs,
+        vec![
+            Pair::Equal(0, 0),
+            Pair::Equal(1, 1),
+            Pair::Added(2),
+            Pair::Equal(2, 3)
+        ]
+    );
+}
+
+#[test]
+fn a_segment_the_format_cannot_say_is_kept_not_paired() {
+    // Markdown has no query block; it stays between two paragraphs that are rewritten around it.
+    let cur = vec![
+        p("a", "alpha one two three"),
+        json!({"type": "queryBlock", "attrs": {"data-block-id": "q", "query": "SELECT 1"}}),
+        p("b", "beta one two three"),
+    ];
+    let des = vec![p_noid("alpha one two three four"), p_noid("beta one two three four")];
+    let pairs = align_of(&cur, &des, &markdown_policy(&[]));
+    assert_pairs_cover(&pairs, 3, 2);
+    assert!(pairs.contains(&Pair::KeptUnstated(1)), "{pairs:?}");
+    assert_eq!(carried(&pairs).len(), 2);
 }

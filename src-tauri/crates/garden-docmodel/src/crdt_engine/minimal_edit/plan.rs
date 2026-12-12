@@ -9,14 +9,14 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::seqdiff::{common_affixes, longest_increasing_pairs, myers_by, Edit};
-use super::similarity::{self, PairClass, Profile};
+use super::similarity::{self, pair_class, Candidates, Item, PairClass, Profile};
 use super::types::{
     AtomImage, CurrentChild, CurrentFragment, CurrentNode, DesiredChild, DesiredFragment,
     DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Seg, Side,
     SourceFormat, Step, TextOp, TextRun, Unit, UnitKey, UnitOrigin, WritePolicy,
 };
 use super::{
-    attrs, md_image, model, MARKDOWN_IMAGES, MAX_CHILDREN_EDIT_DISTANCE, MAX_INLINE_EDIT_DISTANCE,
+    attrs, md_image, model, LONE_SLOT_RULE, MARKDOWN_IMAGES, MAX_INLINE_EDIT_DISTANCE,
     MAX_INLINE_UNITS,
 };
 
@@ -234,14 +234,68 @@ fn image_hash_matches(side: &dyn Side, start: usize, count: usize, want: u64) ->
     folded.finish() == want
 }
 
-/// Align two segment lists (DESIGN §2.5). Pairs come in document order and cover every segment of both
-/// sides exactly once (`EqualImage` covers `count` b segments).
+/// Where the chain anchors cut the middle: gap `g` is the run between chain anchor `g - 1` and chain anchor `g`.
+struct Cuts {
+    /// `a` index of each chain anchor, increasing.
+    a: Vec<usize>,
+    /// `b` index (first segment) of each chain anchor, increasing.
+    b: Vec<usize>,
+}
+
+impl Cuts {
+    fn of(anchors: &[Anchor], chain: &[usize]) -> Cuts {
+        Cuts {
+            a: chain.iter().map(|&k| anchors[k].a).collect(),
+            b: chain.iter().map(|&k| anchors[k].b).collect(),
+        }
+    }
+    fn a_gap(&self, i: usize) -> usize {
+        self.a.partition_point(|&x| x < i)
+    }
+    fn b_gap(&self, j: usize) -> usize {
+        self.b.partition_point(|&x| x < j)
+    }
+}
+
+/// Indices into `anchors` of the longest chain increasing on both sides, in document order.
+fn chain_of(anchors: &[Anchor]) -> Vec<usize> {
+    let pairs: Vec<(usize, usize)> = anchors.iter().map(|anchor| (anchor.a, anchor.b)).collect();
+    let chain = longest_increasing_pairs(&pairs);
+    let by_a: BTreeMap<usize, usize> = anchors
+        .iter()
+        .enumerate()
+        .map(|(k, anchor)| (anchor.a, k))
+        .collect();
+    chain.iter().filter_map(|(i, _)| by_a.get(i).copied()).collect()
+}
+
+/// Can the current segment never be rewritten into something else (the format cannot say it)?
+fn fixed_in_place(a: &dyn Side, i: usize) -> bool {
+    a.unexpressible(i) || matches!(a.image(i), Some(Image::Unexpressible))
+}
+
+/// Align two segment lists (DESIGN §2.5; W3 design §3.1). Pairs come in document order and cover every segment
+/// of both sides exactly once (`EqualImage` covers `count` b segments). A moved block is a `MovedFrom` where it
+/// leaves and a `MovedTo` where it arrives, so the a indices and the b indices each increase through the list.
+///
+/// Stages: affixes; id anchors; unique content anchors; markdown images; a provisional chain whose anchors cut
+/// the middle into gaps; duplicate content anchors inside each gap; similarity anchors; the lone-slot rule; the
+/// final chain. Anchors outside the final chain are moves. Blocks are never paired by position alone.
 pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
     let na = a.len();
     let nb = b.len();
     let equal = |i: usize, j: usize| -> bool {
         a.tag(i) == b.tag(j) && a.hash(i) == b.hash(j) && id_ok(a.id(i), b.id(j), policy)
     };
+    let kind_of = |i: usize, j: usize| -> AnchorKind {
+        if equal(i, j) {
+            AnchorKind::Equal
+        } else {
+            AnchorKind::Modified
+        }
+    };
+    let class_a = |i: usize| pair_class(a.tag(i));
+    let class_b = |j: usize| pair_class(b.tag(j));
 
     // 1. Affixes: equal segments at both ends cost nothing.
     let all_a: Vec<usize> = (0..na).collect();
@@ -278,43 +332,46 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
         }
         a_used[i] = true;
         b_used[j] = true;
-        let kind = if equal(i, j) {
-            AnchorKind::Equal
-        } else {
-            AnchorKind::Modified
-        };
-        anchors.push(Anchor { a: i, b: j, kind });
+        anchors.push(Anchor {
+            a: i,
+            b: j,
+            kind: kind_of(i, j),
+        });
     }
 
-    // 3. Content anchors: the k-th occurrence of a (tag, hash) on one side with the k-th on the other.
-    let mut by_key: BTreeMap<(&str, u64), VecDeque<usize>> = BTreeMap::new();
-    for i in a_lo..a_hi {
-        if !a_used[i] {
-            by_key
-                .entry((a.tag(i), a.hash(i)))
-                .or_default()
-                .push_back(i);
+    // 3. Unique content anchors (patience): a (pair class, hash) that occurs exactly once on each side.
+    {
+        let mut a_keys: BTreeMap<(PairClass, u64), Vec<usize>> = BTreeMap::new();
+        let mut b_keys: BTreeMap<(PairClass, u64), Vec<usize>> = BTreeMap::new();
+        for i in a_lo..a_hi {
+            if !a_used[i] {
+                a_keys.entry((class_a(i), a.hash(i))).or_default().push(i);
+            }
         }
-    }
-    for j in b_lo..b_hi {
-        if b_used[j] {
-            continue;
+        for j in b_lo..b_hi {
+            if !b_used[j] {
+                b_keys.entry((class_b(j), b.hash(j))).or_default().push(j);
+            }
         }
-        let Some(queue) = by_key.get_mut(&(b.tag(j), b.hash(j))) else {
-            continue;
-        };
-        let Some(i) = queue.pop_front() else { continue };
-        a_used[i] = true;
-        b_used[j] = true;
-        let kind = if equal(i, j) {
-            AnchorKind::Equal
-        } else {
-            AnchorKind::Modified
-        };
-        anchors.push(Anchor { a: i, b: j, kind });
+        for (key, a_list) in &a_keys {
+            let Some(b_list) = b_keys.get(key) else {
+                continue;
+            };
+            if a_list.len() == 1 && b_list.len() == 1 {
+                let (i, j) = (a_list[0], b_list[0]);
+                a_used[i] = true;
+                b_used[j] = true;
+                anchors.push(Anchor {
+                    a: i,
+                    b: j,
+                    kind: kind_of(i, j),
+                });
+            }
+        }
     }
 
-    // 3b. Markdown images: a current node whose markdown image equals the next desired segments.
+    // 4. Markdown images: a current node whose markdown image equals the next desired segments. A node that is
+    // its own image (`Image::Same`) is matched by content above or below, never here.
     if policy.format == SourceFormat::Markdown && MARKDOWN_IMAGES {
         let mut search_from = b_lo;
         for i in a_lo..a_hi {
@@ -348,10 +405,197 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
         }
     }
 
-    // 4. Order: the longest chain increasing on both sides; the rest are moves (removed, re-inserted).
-    let pairs: Vec<(usize, usize)> = anchors.iter().map(|anchor| (anchor.a, anchor.b)).collect();
-    let chain = longest_increasing_pairs(&pairs);
-    let by_a: BTreeMap<usize, Anchor> = anchors.iter().map(|anchor| (anchor.a, *anchor)).collect();
+    // 5. Provisional chain: its anchors cut the middle into gaps.
+    let cuts = Cuts::of(&anchors, &chain_of(&anchors));
+
+    // 6. Duplicate content anchors: inside one gap, equal (pair class, hash) segments pair k-th with k-th.
+    {
+        let mut queues: BTreeMap<(usize, PairClass, u64), VecDeque<usize>> = BTreeMap::new();
+        for i in a_lo..a_hi {
+            if !a_used[i] {
+                queues
+                    .entry((cuts.a_gap(i), class_a(i), a.hash(i)))
+                    .or_default()
+                    .push_back(i);
+            }
+        }
+        for j in b_lo..b_hi {
+            if b_used[j] {
+                continue;
+            }
+            let Some(queue) = queues.get_mut(&(cuts.b_gap(j), class_b(j), b.hash(j))) else {
+                continue;
+            };
+            let Some(i) = queue.pop_front() else { continue };
+            a_used[i] = true;
+            b_used[j] = true;
+            anchors.push(Anchor {
+                a: i,
+                b: j,
+                kind: kind_of(i, j),
+            });
+        }
+    }
+
+    // 6b. What duplicates remain, pair k-th with k-th across gaps. Fifty empty paragraphs with one text
+    // paragraph moved among them must keep the empties in order and move the text, not the other way round.
+    {
+        let mut queues: BTreeMap<(PairClass, u64), VecDeque<usize>> = BTreeMap::new();
+        for i in a_lo..a_hi {
+            if !a_used[i] {
+                queues
+                    .entry((class_a(i), a.hash(i)))
+                    .or_default()
+                    .push_back(i);
+            }
+        }
+        for j in b_lo..b_hi {
+            if b_used[j] {
+                continue;
+            }
+            let Some(queue) = queues.get_mut(&(class_b(j), b.hash(j))) else {
+                continue;
+            };
+            let Some(i) = queue.pop_front() else { continue };
+            a_used[i] = true;
+            b_used[j] = true;
+            anchors.push(Anchor {
+                a: i,
+                b: j,
+                kind: kind_of(i, j),
+            });
+        }
+    }
+
+    // 7. Similarity anchors over everything still unpaired in the middle.
+    {
+        let a_free: Vec<usize> = (a_lo..a_hi)
+            .filter(|&i| {
+                !a_used[i] && a.tag(i) != "#inline" && !fixed_in_place(a, i) && a.profile(i).is_some()
+            })
+            .collect();
+        let b_free: Vec<usize> = (b_lo..b_hi)
+            .filter(|&j| !b_used[j] && b.tag(j) != "#inline" && b.profile(j).is_some())
+            .collect();
+        if !a_free.is_empty() && !b_free.is_empty() {
+            let mut a_items: Vec<Item<'_>> = Vec::with_capacity(a_free.len());
+            for &i in &a_free {
+                if let Some(profile) = a.profile(i) {
+                    a_items.push(Item {
+                        seg: i,
+                        gap: cuts.a_gap(i),
+                        class: class_a(i),
+                        profile,
+                    });
+                }
+            }
+            let mut b_items: Vec<Item<'_>> = Vec::with_capacity(b_free.len());
+            for &j in &b_free {
+                if let Some(profile) = b.profile(j) {
+                    b_items.push(Item {
+                        seg: j,
+                        gap: cuts.b_gap(j),
+                        class: class_b(j),
+                        profile,
+                    });
+                }
+            }
+            let candidates = Candidates::build(&a_items, &b_items);
+            for candidate in &candidates.0 {
+                if a_used[candidate.a] || b_used[candidate.b] {
+                    continue;
+                }
+                a_used[candidate.a] = true;
+                b_used[candidate.b] = true;
+                anchors.push(Anchor {
+                    a: candidate.a,
+                    b: candidate.b,
+                    kind: kind_of(candidate.a, candidate.b),
+                });
+            }
+        }
+    }
+
+    // 8. Lone slot: a gap left with exactly one current and one desired segment of the same pair class is a
+    // rewrite in place. The block keeps its id whatever its text now is (W3 design §2 rule 3). Inline runs pair
+    // this way always: they carry no identity.
+    {
+        let mut slots: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        for i in a_lo..a_hi {
+            if !a_used[i] && !fixed_in_place(a, i) {
+                slots.entry(cuts.a_gap(i)).or_default().0.push(i);
+            }
+        }
+        for j in b_lo..b_hi {
+            if !b_used[j] {
+                slots.entry(cuts.b_gap(j)).or_default().1.push(j);
+            }
+        }
+        for (a_list, b_list) in slots.values() {
+            if a_list.len() != 1 || b_list.len() != 1 {
+                continue;
+            }
+            let (i, j) = (a_list[0], b_list[0]);
+            let class = class_a(i);
+            if class != class_b(j) || (class != PairClass::Inline && !LONE_SLOT_RULE) {
+                continue;
+            }
+            a_used[i] = true;
+            b_used[j] = true;
+            anchors.push(Anchor {
+                a: i,
+                b: j,
+                kind: kind_of(i, j),
+            });
+        }
+    }
+
+    // 9. Final chain: anchors in it keep their place, the others are moves.
+    let chain = chain_of(&anchors);
+    let mut in_chain = vec![false; anchors.len()];
+    for &k in &chain {
+        in_chain[k] = true;
+    }
+    let mut a_anchor: Vec<Option<usize>> = vec![None; na];
+    let mut b_anchor: Vec<Option<usize>> = vec![None; nb];
+    for (k, anchor) in anchors.iter().enumerate() {
+        if !in_chain[k] {
+            a_anchor[anchor.a] = Some(k);
+            b_anchor[anchor.b] = Some(k);
+        }
+    }
+    // A move can be rebuilt only for a single block on each side. An inline run, or a markdown image that
+    // stands for several desired segments, is removed and inserted afresh.
+    let demoted = |k: usize| -> bool {
+        let anchor = &anchors[k];
+        matches!(anchor.kind, AnchorKind::Image(count) if count != 1)
+            || a.tag(anchor.a) == "#inline"
+            || b.tag(anchor.b) == "#inline"
+    };
+
+    // 10. Output. Within a gap the current side goes first (removals, move sources), then the desired side
+    // (insertions, move destinations).
+    let emit_gap = |a_range: Range<usize>, b_range: Range<usize>, out: &mut Vec<Pair>| {
+        for i in a_range {
+            match a_anchor[i] {
+                None => {
+                    out.push(if fixed_in_place(a, i) {
+                        Pair::KeptUnstated(i)
+                    } else {
+                        Pair::Removed(i)
+                    });
+                }
+                Some(k) if demoted(k) => out.push(Pair::Removed(i)),
+                Some(_) => out.push(Pair::MovedFrom(i)),
+            }
+        }
+        for j in b_range {
+            match b_anchor[j] {
+                Some(k) if !demoted(k) => out.push(Pair::MovedTo { a: anchors[k].a, b: j }),
+                _ => out.push(Pair::Added(j)),
+            }
+        }
+    };
 
     let mut out: Vec<Pair> = Vec::with_capacity(na.max(nb));
     for k in 0..prefix {
@@ -359,9 +603,9 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
     }
     let mut ai = a_lo;
     let mut bj = b_lo;
-    for (i, _) in &chain {
-        let Some(anchor) = by_a.get(i) else { continue };
-        align_gap(a, b, ai..anchor.a, bj..anchor.b, &a_used, &b_used, &mut out);
+    for &k in &chain {
+        let anchor = &anchors[k];
+        emit_gap(ai..anchor.a, bj..anchor.b, &mut out);
         match anchor.kind {
             AnchorKind::Equal => {
                 out.push(Pair::Equal(anchor.a, anchor.b));
@@ -382,83 +626,11 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
         }
         ai = anchor.a + 1;
     }
-    align_gap(a, b, ai..a_hi, bj..b_hi, &a_used, &b_used, &mut out);
+    emit_gap(ai..a_hi, bj..b_hi, &mut out);
     for k in 0..suffix {
         out.push(Pair::Equal(a_hi + k, b_hi + k));
     }
     out
-}
-
-/// Pair the segments between two anchors. Segments that were anchored but fell out of the chain (moves) never
-/// pair again; equal tags pair positionally through Myers over tags; a current segment the format cannot
-/// express and that nothing pairs with is kept.
-fn align_gap(
-    a: &dyn Side,
-    b: &dyn Side,
-    a_range: Range<usize>,
-    b_range: Range<usize>,
-    forced_a: &[bool],
-    forced_b: &[bool],
-    out: &mut Vec<Pair>,
-) {
-    let ai: Vec<usize> = a_range.collect();
-    let bj: Vec<usize> = b_range.collect();
-    if ai.is_empty() && bj.is_empty() {
-        return;
-    }
-    let removed_or_kept = |i: usize, out: &mut Vec<Pair>| {
-        let keep = !forced_a[i]
-            && (a.unexpressible(i) || matches!(a.image(i), Some(Image::Unexpressible)));
-        out.push(if keep {
-            Pair::KeptUnstated(i)
-        } else {
-            Pair::Removed(i)
-        });
-    };
-    let pairable = |i: usize, j: usize| -> bool {
-        !forced_a[i]
-            && !forced_b[j]
-            && !a.unexpressible(i)
-            && a.tag(i) == b.tag(j)
-            && !matches!(a.image(i), Some(Image::Unexpressible))
-    };
-    let script = myers_by(
-        &ai,
-        &bj,
-        |i: &usize, j: &usize| pairable(*i, *j),
-        MAX_CHILDREN_EDIT_DISTANCE,
-    );
-    match script {
-        Some(script) => {
-            for edit in script {
-                match edit {
-                    Edit::Equal { a: x, b: y, len } => {
-                        for t in 0..len {
-                            out.push(Pair::Modified(ai[x + t], bj[y + t]));
-                        }
-                    }
-                    Edit::Delete { a: x, len } => {
-                        for t in 0..len {
-                            removed_or_kept(ai[x + t], out);
-                        }
-                    }
-                    Edit::Insert { b: y, len } => {
-                        for t in 0..len {
-                            out.push(Pair::Added(bj[y + t]));
-                        }
-                    }
-                }
-            }
-        }
-        None => {
-            for &i in &ai {
-                removed_or_kept(i, out);
-            }
-            for &j in &bj {
-                out.push(Pair::Added(j));
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
