@@ -158,6 +158,7 @@ mod tests {
             blocks_modified: 1,
             created_at: "1000".to_string(),
             label: Some("keeper".to_string()),
+            agents: Vec::new(),
         };
 
         let entry = document_snapshot_hosted_json(&snapshot);

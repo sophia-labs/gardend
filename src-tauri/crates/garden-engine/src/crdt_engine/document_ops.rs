@@ -518,6 +518,7 @@ pub async fn document_write_classified(
     };
 
     let mut write_outcome: Option<DocumentWriteOutcome> = None;
+    let agent_stamped = crate::agent_claim::stamp_of(&payload).is_some();
     if revision_disposition == DocumentWriteRevisionDisposition::Apply {
         let outcome = room
             .update_doc_classified(|_doc, txn| {
@@ -527,6 +528,9 @@ pub async fn document_write_classified(
                 let read_started = std::time::Instant::now();
                 let current = minimal_edit::model::read_fragment(&*txn, &fragment, &policy);
                 let read_ms = elapsed_ms(read_started);
+                // Who wrote this (2026-12-11): the blocks this write changes are found by comparing their text
+                // before and after, so that the stamp does not depend on how the plan was made.
+                let before_texts = agent_stamped.then(|| block_texts(&*txn, &fragment));
 
                 let plan_started = std::time::Instant::now();
                 let (desired, live_edits) = match rebase_base.as_ref() {
@@ -562,6 +566,11 @@ pub async fn document_write_classified(
                                 claimed.as_ref(),
                                 stored.as_ref().and_then(Value::as_object),
                             );
+                            crate::agent_claim::sign_comment_agent(
+                                object,
+                                &payload,
+                                stored.as_ref().and_then(Value::as_object),
+                            );
                         }
                         // An unchanged comment is not written again: a write
                         // that sends back what is stored changes nothing.
@@ -576,6 +585,25 @@ pub async fn document_write_classified(
                     }
                 }
                 let emit_ms = elapsed_ms(emit_started);
+                if let Some(before) = &before_texts {
+                    let after = block_texts(&*txn, &fragment);
+                    let mut changed: Vec<String> = after
+                        .iter()
+                        .filter(|(id, text)| before.get(*id) != Some(*text))
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    changed.sort();
+                    if !changed.is_empty() || comments_written > 0 || !stats.counts.is_zero() {
+                        crate::agent_claim::record_write(
+                            txn,
+                            &operation.payload,
+                            &operation.operation_id,
+                            "document.write",
+                            &operation.enqueue_timestamp,
+                            &changed,
+                        );
+                    }
+                }
                 Ok(DocumentWriteOutcome {
                     stats,
                     summary: plan.summary,
@@ -731,6 +759,24 @@ struct DocumentWriteOutcome {
     read_ms: f64,
     plan_ms: f64,
     emit_ms: f64,
+}
+
+/// Block id -> its text, for the blocks that carry an id (the first of an id wins).
+fn block_texts<T: ReadTxn>(
+    txn: &T,
+    fragment: &yrs::XmlFragmentRef,
+) -> std::collections::HashMap<String, String> {
+    let mut texts = std::collections::HashMap::new();
+    for child in fragment.children(txn) {
+        if let XmlOut::Element(element) = child {
+            if let Some(id) = block_ops::read_block_id_from_element(txn, &element) {
+                texts
+                    .entry(id)
+                    .or_insert_with(|| read_block_text(txn, &element));
+            }
+        }
+    }
+    texts
 }
 
 fn elapsed_ms(started: std::time::Instant) -> f64 {
@@ -3056,6 +3102,7 @@ pub fn edit_comment_in_doc(
     crate::comment_reader_keys::apply(&mut data, payload);
     let stored = (!existing.is_empty()).then_some(&existing);
     crate::comment_authorship::sign_comment(&mut data, &author, payload.get("author"), stored);
+    crate::agent_claim::sign_comment_agent(&mut data, payload, stored);
     let block_id_entry = anchor_block_id
         .clone()
         .or_else(|| js_string_value(coalesce(&existing, &["blockId", "block_id"])));

@@ -33,6 +33,7 @@ pub use garden_base::cell_lifecycle;
 #[doc(hidden)]
 pub use garden_store::cell_lease;
 pub mod cell_registry_authority;
+pub mod agent_claim;
 #[doc(hidden)]
 pub use garden_base::clock;
 pub mod comment_authorship;

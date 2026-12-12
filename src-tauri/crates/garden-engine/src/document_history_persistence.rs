@@ -91,6 +91,7 @@ fn evict_history_snapshot_upward(
         store.snapshots[anchor_pos].snapshot_count = store.snapshots[anchor_pos]
             .snapshot_count
             .saturating_add(victim_count);
+        crate::agent_claim::merge_agents(&mut store.snapshots[anchor_pos].agents, &victim.agents);
         store.snapshots.remove(victim_pos);
         obsolete_payloads.push(snapshot_id.to_string());
         return 1;

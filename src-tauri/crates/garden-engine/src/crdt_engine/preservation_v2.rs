@@ -3081,6 +3081,7 @@ pub fn prepare_history_partition(
             blocks_modified: delta("blocks_modified")?,
             created_at: native_created.clone(),
             label,
+            agents: Vec::new(),
         };
         let (native_xml, blocks) = match interpret_history_body(&body, manifest, doc, id) {
             Ok(value) => value,

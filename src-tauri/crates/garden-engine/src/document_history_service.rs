@@ -280,6 +280,15 @@ fn capture_document_snapshot_locked(
     let (blocks_added, blocks_removed, blocks_modified, chars_added, chars_removed) =
         snapshot_diff_counts(&previous_blocks, &blocks);
     let created_at = timestamp();
+    // Who wrote since the previous snapshot (2026-12-11): the writers the document's own
+    // log names, claimed labels with the proven principal and app.
+    let since_ms = store
+        .snapshots
+        .iter()
+        .filter_map(|snapshot| snapshot.created_at.parse::<u128>().ok())
+        .max()
+        .unwrap_or(0);
+    let agents = crate::agent_claim::agents_since_for_document(graph_dir, document, since_ms);
     let snapshot_id = format!("snapshot-{created_at}-{}", Uuid::new_v4());
     let meta = LocalDocumentSnapshotMeta {
         snapshot_id: snapshot_id.clone(),
@@ -296,6 +305,7 @@ fn capture_document_snapshot_locked(
         blocks_modified,
         created_at: created_at.clone(),
         label: label.filter(|value| !value.trim().is_empty()),
+        agents,
     };
     let payload = LocalDocumentSnapshotPayload {
         snapshot_id: snapshot_id.clone(),
@@ -664,6 +674,7 @@ fn copy_document_snapshot_as_manual_with_lease(
         blocks_modified: 0,
         created_at: created_at.clone(),
         label: label.filter(|value| !value.trim().is_empty()),
+        agents: Vec::new(),
     };
     let payload = LocalDocumentSnapshotPayload {
         snapshot_id: new_snapshot_id.clone(),
@@ -802,6 +813,7 @@ mod tests {
             blocks_modified: 0,
             created_at: created_at.to_string(),
             label: None,
+            agents: Vec::new(),
         }
     }
 

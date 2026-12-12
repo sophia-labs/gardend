@@ -266,6 +266,22 @@ pub(super) async fn loopback_mcp(
             }
         }
     }
+    // Which agent is calling (2026-12-11): a label the caller claims, per call (`agentLabel`) or per
+    // session (`x-sophia-agent`), and, from a hosted door only, the connected app it proved
+    // (`x-pn-connected-app`, read only when the cell's lease verified). Recorded with the writes;
+    // nothing below decides access by it.
+    let claim = {
+        let call_label = (request.method == "tools/call")
+            .then(|| crate::agent_claim::take_call_label(&mut request.params))
+            .flatten();
+        let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        crate::agent_claim::claim_of(
+            call_label,
+            header("x-sophia-agent"),
+            header("x-pn-connected-app"),
+            lease.is_some(),
+        )
+    };
     let role = lease
         .map(|Extension(lease)| lease.role)
         .unwrap_or(crate::cell_graph_boundary::CellRole::Owner);
@@ -277,7 +293,7 @@ pub(super) async fn loopback_mcp(
             write_tool_named(&request).map(|tool| (tool, graph.clone(), actor.clone()))
         });
     let user_id = caller.actor.as_ref().map(|actor| actor.user_id.clone());
-    let handled = acting_for(
+    let handled = crate::agent_claim::claiming(claim, acting_for(
         caller.actor,
         handle_mcp_request(
             &state,
@@ -295,7 +311,7 @@ pub(super) async fn loopback_mcp(
                 narrow: caller.narrow,
             },
         ),
-    );
+    ));
     let response = match state.self_host.public() {
         // A service acting for a visitor: the visitor's SPARQL ceilings.
         Some(public) if caller.public_delegation => {

@@ -322,6 +322,11 @@ fn read_document_with_comments(
     } else {
         crate::document_comments_read::comments_for_read(&document)
     };
+    // `byAgent`: only the comments an agent (its claimed label, or its connected app) wrote.
+    let all_comments = match mcp_arg_string(arguments, &["byAgent", "by_agent"]) {
+        Some(wanted) => crate::document_comments_read::comments_by_agent(all_comments, &wanted),
+        None => all_comments,
+    };
     let comment_total = all_comments.len();
     let comments = if all_comments.is_empty() {
         all_comments

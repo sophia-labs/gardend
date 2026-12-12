@@ -12,12 +12,15 @@ use yrs::{types::ToJson, updates::decoder::Decode, Doc, ReadTxn, Transact, Updat
 
 /// What an entry shows an agent, in output order. `id` and `text` are always
 /// present; the rest only when the entry has them.
-const FIELDS: [(&str, &str); 10] = [
+const FIELDS: [(&str, &str); 13] = [
     ("id", "id"),
     ("text", "text"),
     ("quotedText", "quotedText"),
     ("author", "author"),
     ("claimedAuthor", "claimedAuthor"),
+    ("authorId", "authorId"),
+    ("agentLabel", "agentLabel"),
+    ("agentApp", "agentApp"),
     ("blockId", "blockId"),
     ("resolved", "resolved"),
     ("kind", "kind"),
@@ -81,6 +84,23 @@ pub fn comments_in_doc(doc: &Doc) -> Vec<Value> {
             .then_with(|| a.1.cmp(&b.1))
     });
     rows.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// Keep the comments written by `wanted`: an agent label or a connected app,
+/// ignoring case. A comment with neither never matches.
+pub fn comments_by_agent(comments: Vec<Value>, wanted: &str) -> Vec<Value> {
+    let wanted = wanted.trim();
+    comments
+        .into_iter()
+        .filter(|comment| {
+            ["agentLabel", "agentApp"].iter().any(|field| {
+                comment
+                    .get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| !wanted.is_empty() && name.eq_ignore_ascii_case(wanted))
+            })
+        })
+        .collect()
 }
 
 /// The comments that belong to one `read_document` page (R6). Paging through
@@ -160,6 +180,19 @@ fn compact(key: &str, entry: &Value) -> Value {
     if let Some(created) = entry.get("createdAt").filter(|v| !v.is_null()) {
         out.insert("createdAt".into(), created.clone());
     }
+    // An agent's own label, when it gave one, is what the comment shows as its
+    // author, marked as claimed. The name the server signed stays as
+    // `signedAuthor` and `authorId` is the proven principal (2026-12-11).
+    let label = out
+        .get("agentLabel")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(label) = label {
+        if let Some(signed) = out.get("author").cloned() {
+            out.insert("signedAuthor".into(), signed);
+        }
+        out.insert("author".into(), json!(format!("{label} (claimed)")));
+    }
     Value::Object(out)
 }
 
@@ -176,6 +209,28 @@ mod tests {
 
     fn ids(comments: &[Value]) -> Vec<&str> {
         comments.iter().map(|c| c["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn an_agent_label_shows_as_the_author_marked_claimed_and_filters() {
+        let entry = json!({
+            "id": "c1", "text": "note", "author": "Owner", "authorId": "user:u-1",
+            "agentLabel": "Reviewer-2", "agentApp": "Claude"
+        });
+        let shown = compact("c1", &entry);
+        assert_eq!(shown["author"], "Reviewer-2 (claimed)");
+        assert_eq!(shown["signedAuthor"], "Owner");
+        assert_eq!(shown["authorId"], "user:u-1");
+        assert_eq!(shown["agentApp"], "Claude");
+
+        let plain = compact("c2", &json!({"id": "c2", "text": "n", "author": "Owner"}));
+        assert_eq!(plain["author"], "Owner");
+        assert!(plain.get("signedAuthor").is_none());
+
+        let all = vec![shown, plain];
+        assert_eq!(ids(&comments_by_agent(all.clone(), "reviewer-2")), vec!["c1"]);
+        assert_eq!(ids(&comments_by_agent(all.clone(), "claude")), vec!["c1"]);
+        assert!(comments_by_agent(all, "nobody").is_empty());
     }
 
     #[test]

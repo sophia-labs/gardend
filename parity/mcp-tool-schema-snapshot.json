@@ -57,7 +57,7 @@
     },
     "get_document_history": {
       "required": ["documentId"],
-      "properties": ["documentId", "document_id", "graphId", "graph_id", "limit"]
+      "properties": ["byAgent", "documentId", "document_id", "graphId", "graph_id", "limit"]
     },
     "read_document_at_snapshot": {
       "required": ["documentId", "snapshotId"],
@@ -110,6 +110,7 @@
     "read_document": {
       "required": [],
       "properties": [
+        "byAgent",
         "cursor",
         "documentId",
         "document_id",
