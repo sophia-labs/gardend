@@ -377,10 +377,17 @@ mod organism {
             }),
         )
         .await;
-        result["rows"]
-            .as_array()
-            .unwrap_or_else(|| panic!("sparql rows array, got {result}"))
+        sparql_solutions(&result)
+            .unwrap_or_else(|| panic!("sparql solutions array, got {result}"))
             .clone()
+    }
+
+    /// The solutions of a SELECT answer: the W3C `results.bindings` the MCP envelope speaks since 2026-12-11
+    /// (`rows` was the engine's own shape before).
+    fn sparql_solutions(result: &Value) -> Option<&Vec<Value>> {
+        result["results"]["bindings"]
+            .as_array()
+            .or_else(|| result["rows"].as_array())
     }
 
     async fn distinct_lane_subjects(
@@ -402,7 +409,7 @@ mod organism {
             }),
         )
         .await;
-        result["rows"].as_array().map(Vec::len).unwrap_or(0)
+        sparql_solutions(&result).map(Vec::len).unwrap_or(0)
     }
 
     /// I1 evidence printer: base64 wrapped at 76 cols between BEGIN/END

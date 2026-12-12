@@ -961,7 +961,7 @@ fn read_document_hands_an_agent_the_notes() {
             assert_eq!(note["resolved"], false);
             assert!(
                 note["blockId"].is_string()
-                    && note["createdAt"].is_number()
+                    && note["createdAt"].is_string()
                     && note["author"].is_string(),
                 "{note}"
             );

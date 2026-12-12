@@ -1400,8 +1400,16 @@ pub async fn under_room_policy<F: std::future::Future>(policy: RoomPolicy, futur
 // ─── The content policy of a visitor's document ─────────────────────────────
 
 /// A document's parts: the text, its comments, and the server's own
-/// (`metadata`; `_operationLog`, the block operations' replay ledger).
-const ALLOWED_ROOTS: &[&str] = &["content", "comments", "metadata", "_operationLog"];
+/// (`metadata`; `_operationLog`, the block operations' replay ledger; `agentStamps` and `agentLog`, which agent
+/// writes leave for who wrote what).
+const ALLOWED_ROOTS: &[&str] = &[
+    "content",
+    "comments",
+    "metadata",
+    "_operationLog",
+    crate::agent_claim::STAMPS_MAP,
+    crate::agent_claim::LOG_MAP,
+];
 const ALLOWED_NODES: &[&str] = &[
     "doc",
     "paragraph",
@@ -1527,7 +1535,7 @@ fn comments_json<T: ReadTxn>(txn: &T) -> Map<String, Value> {
 }
 
 /// The parts of a document a visitor's room frame is compared on: its
-/// comments, and the server's own parts (`metadata`, `_operationLog`), which a
+/// comments, and the server's own parts (`metadata`, `_operationLog`, the agent stamps and log), which a
 /// frame must leave as they are (sealed exam, round 2).
 pub fn document_comments<T: ReadTxn>(txn: &T) -> Map<String, Value> {
     let mut parts = Map::new();
@@ -1540,7 +1548,12 @@ pub fn document_comments<T: ReadTxn>(txn: &T) -> Map<String, Value> {
 
 /// The parts of a document only the server writes (its operations do, under
 /// the fence; a visitor's own frame does not).
-const SERVER_ROOTS: &[&str] = &["metadata", "_operationLog"];
+const SERVER_ROOTS: &[&str] = &[
+    "metadata",
+    "_operationLog",
+    crate::agent_claim::STAMPS_MAP,
+    crate::agent_claim::LOG_MAP,
+];
 
 fn root_json<T: ReadTxn>(txn: &T, root: &str) -> Value {
     let Some(map) = txn.get_map(root) else {

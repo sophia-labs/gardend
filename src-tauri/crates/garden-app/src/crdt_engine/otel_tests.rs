@@ -417,13 +417,16 @@ fn document_projection_releases_hot_write_but_keeps_the_deletion_fence() {
             // Leave an observable gap between the hot commit and projection.
             tokio::time::sleep(Duration::from_millis(100)).await;
             drop(projection_guard);
+            let projecting_since = std::time::Instant::now();
             super::flush_ops::await_document_projections(
                 app.clone(),
                 GRAPH.to_string(),
                 Some("large".to_string()),
             )
             .await
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!("{kind}: {error} (waited {:?})", projecting_since.elapsed())
+            });
             assert!(!room.needs_projection_flush());
             assert_eq!(
                 std::fs::read(&state_path).unwrap(),

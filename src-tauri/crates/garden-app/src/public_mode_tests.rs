@@ -198,8 +198,10 @@ fn graph_ids(body: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|graph| {
+            // the envelope names the row's key graphId; the REST routes still say graph_id
             graph
-                .get("graph_id")
+                .get("graphId")
+                .or_else(|| graph.get("graph_id"))
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })

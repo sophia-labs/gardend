@@ -950,7 +950,7 @@ fn publish_places_a_runs_findings_in_one_write_per_document_and_twice_is_once() 
             "read_document",
             json!({ "document_id": "alpha", "format": "ids_only" }),
         );
-        let first_block = blocks["blockIds"][0].as_str().unwrap().to_string();
+        let first_block = blocks["block_ids"][0].as_str().unwrap().to_string();
         write_run(
             ctx,
             &workflow,
@@ -1016,7 +1016,7 @@ fn publish_places_a_runs_findings_in_one_write_per_document_and_twice_is_once() 
         assert_eq!(comments["wf-run_1-1"]["text"], "An animal.");
         assert_eq!(comments["wf-run_1-2"]["quotedText"], "lazy dog");
         assert_eq!(
-            comments["wf-run_1-2"]["blockId"], blocks["blockIds"][1],
+            comments["wf-run_1-2"]["blockId"], blocks["block_ids"][1],
             "anchored by search"
         );
         assert!(stored_comments(ctx, "beta").is_empty());
@@ -1130,7 +1130,7 @@ fn publish_anchors_quotes_as_the_clerks_copied_them() {
             ctx,
             "read_document",
             json!({ "document_id": "freud-ch1", "format": "ids_only" }),
-        )["blockIds"]
+        )["block_ids"]
             .clone();
         let block = |n: usize| ids[n].as_str().unwrap().to_string();
         let (id, _) = create(ctx, "Margins");

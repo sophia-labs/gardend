@@ -297,7 +297,9 @@ pub(super) async fn loopback_mcp(
         claim,
         acting_for(
             caller.actor,
-            handle_mcp_request(
+            // On the heap: the request's future is large, and the scopes around it each hold a copy (the
+            // agent claim made a debug build overflow a worker's stack in the visitor tests).
+            Box::pin(handle_mcp_request(
                 &state,
                 request,
                 &caller.scopes,
@@ -312,7 +314,7 @@ pub(super) async fn loopback_mcp(
                         .map(|Extension(crate::loopback_door::DoorGraph(graph))| graph.as_str()),
                     narrow: caller.narrow,
                 },
-            ),
+            )),
         ),
     );
     let response = match state.self_host.public() {

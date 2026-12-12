@@ -203,6 +203,7 @@ mod tests {
                 "id": "doc-a", "document_id": "doc-a", "documentId": "doc-a",
                 "title": "Workspace title", "parentId": "p", "order": 4, "readOnly": true,
                 "extra": {"custom": [1, 2]}, "blockCount": 2, "block_count": 2, "rdfTripleCount": 7,
+                "updatedAt": "2", "updated_at": "2",
             })
         );
         assert_eq!(rows[1]["blockCount"], 2);
