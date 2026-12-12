@@ -278,6 +278,9 @@ mod tests {
         });
         assert_eq!(envelope["structuredContent"], expected);
         let text = envelope["content"][0]["text"].as_str().unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(text).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap(),
+            expected
+        );
     }
 }

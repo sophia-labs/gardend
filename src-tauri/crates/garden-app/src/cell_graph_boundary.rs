@@ -57,6 +57,9 @@ mod loopback_manifest_secret_redaction_cell_tests;
 #[path = "owned_restore_tests.rs"]
 mod owned_restore_tests;
 #[cfg(all(test, feature = "headless"))]
+#[path = "read_document_paging_cell_tests.rs"]
+mod read_document_paging_cell_tests;
+#[cfg(all(test, feature = "headless"))]
 #[path = "source_authority_direct_writes_tests.rs"]
 mod source_authority_direct_writes_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]

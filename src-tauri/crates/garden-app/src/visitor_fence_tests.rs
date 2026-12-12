@@ -1195,10 +1195,7 @@ fn the_rooms_take_a_visitors_frames_only_for_its_own_documents() {
                 .find(|graph| graph["graphId"] == GRAPH)
                 .unwrap()
                 .clone();
-            let incarnation = graph["graphIncarnation"]
-                .as_str()
-                .unwrap()
-                .to_string();
+            let incarnation = graph["graphIncarnation"].as_str().unwrap().to_string();
             let workspace_path =
                 format!("/hocuspocus/workspace/{GRAPH}?graph_incarnation={incarnation}");
             let before = f.oracle().await;

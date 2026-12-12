@@ -1316,7 +1316,7 @@
     },
     {
       "name": "read_document",
-      "description": "Read a bounded character page from a local document projection. Use offset/nextOffset for continuation or read_blocks for structural pagination. When the document has comments (people's notes and highlights, yours too), the result carries them as `comments` (id, text, quotedText, author, claimedAuthor, authorId, agentLabel, agentApp, blockId, resolved, kind, color, anchor, createdAt) with `commentCount` (the document's total). `comments` holds those anchored in the blocks of the returned page, and the unanchored ones on the first page (offset 0), so page on to see the rest; pass includeComments:false to leave them out. A comment of kind \"highlight\" is a mark the reader made, usually with no note. When an agent gave a label, `author` is that label marked \"(claimed)\" and `signedAuthor` is the name the server signed; `authorId` is the proven user and `agentApp` the connected app.",
+      "description": "Read a bounded character page from a local document projection. Page on with `nextCursor` (pass it back as `cursor`, or as `offset`) until it is null, or use read_blocks for structural pagination. When the document has comments (people's notes and highlights, yours too), the result carries them as `comments` (id, text, quotedText, author, claimedAuthor, authorId, agentLabel, agentApp, blockId, resolved, kind, color, anchor, createdAt) with `commentCount` (the document's total). `comments` holds those anchored in the blocks of the returned page, and the unanchored ones on the first page (offset 0), so page on to see the rest; pass includeComments:false to leave them out. A comment of kind \"highlight\" is a mark the reader made, usually with no note. When an agent gave a label, `author` is that label marked \"(claimed)\" and `signedAuthor` is the name the server signed; `authorId` is the proven user and `agentApp` the connected app.",
       "inputSchema": {
         "type": "object",
         "required": [],
@@ -1359,7 +1359,7 @@
               "string",
               "integer"
             ],
-            "description": "Block offset used only by ids_only format."
+            "description": "Where to resume: pass the previous page's `nextCursor`. With format ids_only it is a block offset; otherwise a character offset (the same as `offset`, which wins when both are given)."
           },
           "limit": {
             "type": "integer",

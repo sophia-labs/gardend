@@ -418,7 +418,10 @@ mod tests {
             Some("Reviewer 2".to_string())
         );
         assert_eq!(sanitize_label(" \n\t "), None);
-        assert_eq!(sanitize_label(&"x".repeat(200)).unwrap().chars().count(), 80);
+        assert_eq!(
+            sanitize_label(&"x".repeat(200)).unwrap().chars().count(),
+            80
+        );
     }
 
     #[test]
@@ -471,11 +474,19 @@ mod tests {
             .cloned()
             .unwrap();
         let other = json!({ "__gardenAgent": { "label": "Other", "by": "user:u-1" } });
-        sign_comment_agent(&mut again, other.as_object().unwrap(), Some(&stored_with_author));
+        sign_comment_agent(
+            &mut again,
+            other.as_object().unwrap(),
+            Some(&stored_with_author),
+        );
         assert_eq!(again["agentLabel"], "Reviewer-2");
 
         let mut changed = json!({ "text": "rewritten" }).as_object().cloned().unwrap();
-        sign_comment_agent(&mut changed, other.as_object().unwrap(), Some(&stored_with_author));
+        sign_comment_agent(
+            &mut changed,
+            other.as_object().unwrap(),
+            Some(&stored_with_author),
+        );
         assert_eq!(changed["agentLabel"], "Other");
         assert!(changed.get("agentApp").is_none());
     }
@@ -497,7 +508,14 @@ mod tests {
         {
             let other = json!({ "__gardenAgent": { "label": "Writer-3", "by": "user:u-1" } });
             let mut txn = doc.transact_mut();
-            record_write(&mut txn, &other, "op-2", "block.editText", "2000", &["b2".to_string()]);
+            record_write(
+                &mut txn,
+                &other,
+                "op-2",
+                "block.editText",
+                "2000",
+                &["b2".to_string()],
+            );
         }
         let stamps = block_stamps_in_doc(&doc);
         assert_eq!(stamps["b1"]["label"], "Reviewer-2");
@@ -522,7 +540,14 @@ mod tests {
         let doc = Doc::new();
         {
             let mut txn = doc.transact_mut();
-            record_write(&mut txn, &json!({ "text": "x" }), "op-1", "block.update", "1", &["b1".to_string()]);
+            record_write(
+                &mut txn,
+                &json!({ "text": "x" }),
+                "op-1",
+                "block.update",
+                "1",
+                &["b1".to_string()],
+            );
         }
         assert!(agents_since_in_doc(&doc, 0).is_empty());
         assert!(block_stamps_in_doc(&doc).is_empty());

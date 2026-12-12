@@ -293,25 +293,28 @@ pub(super) async fn loopback_mcp(
             write_tool_named(&request).map(|tool| (tool, graph.clone(), actor.clone()))
         });
     let user_id = caller.actor.as_ref().map(|actor| actor.user_id.clone());
-    let handled = crate::agent_claim::claiming(claim, acting_for(
-        caller.actor,
-        handle_mcp_request(
-            &state,
-            request,
-            &caller.scopes,
-            role,
-            caller.graph.as_ref(),
-            caller.public.then_some(caller.home_graph.as_deref()),
-            user_id.as_deref(),
-            caller.visitor.as_ref(),
-            McpView {
-                door_graph: door
-                    .as_ref()
-                    .map(|Extension(crate::loopback_door::DoorGraph(graph))| graph.as_str()),
-                narrow: caller.narrow,
-            },
+    let handled = crate::agent_claim::claiming(
+        claim,
+        acting_for(
+            caller.actor,
+            handle_mcp_request(
+                &state,
+                request,
+                &caller.scopes,
+                role,
+                caller.graph.as_ref(),
+                caller.public.then_some(caller.home_graph.as_deref()),
+                user_id.as_deref(),
+                caller.visitor.as_ref(),
+                McpView {
+                    door_graph: door
+                        .as_ref()
+                        .map(|Extension(crate::loopback_door::DoorGraph(graph))| graph.as_str()),
+                    narrow: caller.narrow,
+                },
+            ),
         ),
-    ));
+    );
     let response = match state.self_host.public() {
         // A service acting for a visitor: the visitor's SPARQL ceilings.
         Some(public) if caller.public_delegation => {

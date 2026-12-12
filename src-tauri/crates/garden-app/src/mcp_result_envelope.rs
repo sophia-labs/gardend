@@ -68,11 +68,8 @@ fn shape_object(map: Map<String, Value>) -> Value {
     let mut out = Map::with_capacity(map.len());
     // Pass 1: keys that are already camelCase (or neither), so a twin is known before a snake
     // key is considered.
-    let twins: std::collections::HashSet<String> = map
-        .keys()
-        .filter(|key| !is_snake(key))
-        .cloned()
-        .collect();
+    let twins: std::collections::HashSet<String> =
+        map.keys().filter(|key| !is_snake(key)).cloned().collect();
     for (key, value) in map {
         let name = if is_snake(&key) {
             let camel = to_camel(&key);
@@ -267,9 +264,7 @@ pub fn term_to_json(raw: &str) -> Value {
             } else if c == '"' {
                 let lexical = unescape(&body[..at]);
                 let rest = body[at + 1..].trim();
-                if let Some(datatype) = rest
-                    .strip_prefix("^^<")
-                    .and_then(|dt| dt.strip_suffix('>'))
+                if let Some(datatype) = rest.strip_prefix("^^<").and_then(|dt| dt.strip_suffix('>'))
                 {
                     return serde_json::json!({
                         "type": "literal", "value": lexical, "datatype": datatype
@@ -411,7 +406,10 @@ mod tests {
                    "datatype": "http://www.w3.org/2001/XMLSchema#integer"})
         );
         assert_eq!(first["t"]["value"], "say \"hi\"\n\u{e9}");
-        assert_eq!(first["l"], json!({"type": "literal", "value": "hola", "xml:lang": "es"}));
+        assert_eq!(
+            first["l"],
+            json!({"type": "literal", "value": "hola", "xml:lang": "es"})
+        );
         assert_eq!(
             shaped["results"]["bindings"][1]["s"],
             json!({"type": "bnode", "value": "b0"})
@@ -466,8 +464,14 @@ mod tests {
 
     #[test]
     fn term_parser_handles_each_kind() {
-        assert_eq!(term_to_json("<urn:a>"), json!({"type": "uri", "value": "urn:a"}));
-        assert_eq!(term_to_json("\"plain\""), json!({"type": "literal", "value": "plain"}));
+        assert_eq!(
+            term_to_json("<urn:a>"),
+            json!({"type": "uri", "value": "urn:a"})
+        );
+        assert_eq!(
+            term_to_json("\"plain\""),
+            json!({"type": "literal", "value": "plain"})
+        );
         assert_eq!(term_to_json("_:b1")["type"], "bnode");
         assert_eq!(term_to_json("<<a b c>>")["type"], "triple");
         assert_eq!(term_to_json("bare")["value"], "bare");

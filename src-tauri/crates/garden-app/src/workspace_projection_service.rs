@@ -260,7 +260,10 @@ fn nest_by_parent(entries: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
     let mut children: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
     let mut roots = Vec::new();
     for entry in entries {
-        match entry["parentId"].as_str().filter(|parent| ids.contains(*parent)) {
+        match entry["parentId"]
+            .as_str()
+            .filter(|parent| ids.contains(*parent))
+        {
             Some(parent) => children.entry(parent.to_string()).or_default().push(entry),
             None => roots.push(entry),
         }
@@ -287,7 +290,6 @@ fn nest_by_parent(entries: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
         .map(|entry| attach(entry, &mut children, 0))
         .collect()
 }
-
 
 pub fn snapshot_array<'a>(
     snapshot: Option<&'a serde_json::Value>,

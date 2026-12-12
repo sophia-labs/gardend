@@ -299,7 +299,14 @@ fn read_document_with_comments(
     };
 
     let total_chars = content.chars().count();
-    let offset = mcp_arg_usize(arguments, &["offset"], 0).min(total_chars);
+    // A page's `nextCursor` (the shaped answer's name for `nextOffset`) comes back as `cursor`, for every tool that
+    // answers one; `offset` stays the explicit name. Block-offset `cursor` is for `ids_only`, handled above.
+    let offset = if arguments.get("offset").is_some() {
+        mcp_arg_usize(arguments, &["offset"], 0)
+    } else {
+        decimal_cursor(arguments, "document")?
+    }
+    .min(total_chars);
     let max_chars = mcp_arg_usize(arguments, &["maxChars", "max_chars"], DEFAULT_READ_CHARS)
         .clamp(1, MAX_READ_CHARS);
     let visible_content = content

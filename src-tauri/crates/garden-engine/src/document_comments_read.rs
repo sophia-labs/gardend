@@ -228,7 +228,10 @@ mod tests {
         assert!(plain.get("signedAuthor").is_none());
 
         let all = vec![shown, plain];
-        assert_eq!(ids(&comments_by_agent(all.clone(), "reviewer-2")), vec!["c1"]);
+        assert_eq!(
+            ids(&comments_by_agent(all.clone(), "reviewer-2")),
+            vec!["c1"]
+        );
         assert_eq!(ids(&comments_by_agent(all.clone(), "claude")), vec!["c1"]);
         assert!(comments_by_agent(all, "nobody").is_empty());
     }

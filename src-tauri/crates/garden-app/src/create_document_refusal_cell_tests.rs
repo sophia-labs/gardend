@@ -365,17 +365,32 @@ fn a_hosted_cell_records_the_claimed_agent_beside_the_proven_user() {
             drop(app);
             let state = state_for(&profile);
             let door = [("x-pn-connected-app", "Claude")];
-            let session = [("x-pn-connected-app", "Claude"), ("x-sophia-agent", "Session-Agent")];
+            let session = [
+                ("x-pn-connected-app", "Claude"),
+                ("x-sophia-agent", "Session-Agent"),
+            ];
 
-            let reply = send_with_headers(&state, OWNER, &door, tool_call(
-                "create_document",
-                json!({"graphId": GRAPH, "documentId": "shared", "title": "Shared"}),
-            )).await;
+            let reply = send_with_headers(
+                &state,
+                OWNER,
+                &door,
+                tool_call(
+                    "create_document",
+                    json!({"graphId": GRAPH, "documentId": "shared", "title": "Shared"}),
+                ),
+            )
+            .await;
             assert!(reply["error"].is_null(), "{reply}");
-            let reply = send_with_headers(&state, OWNER, &door, tool_call(
-                "write_document",
-                json!({"graphId": GRAPH, "documentId": "shared", "content": "Hello world."}),
-            )).await;
+            let reply = send_with_headers(
+                &state,
+                OWNER,
+                &door,
+                tool_call(
+                    "write_document",
+                    json!({"graphId": GRAPH, "documentId": "shared", "content": "Hello world."}),
+                ),
+            )
+            .await;
             assert!(reply["error"].is_null(), "{reply}");
 
             // per call
@@ -393,12 +408,18 @@ fn a_hosted_cell_records_the_claimed_agent_beside_the_proven_user() {
                 "graphId": GRAPH, "documentId": "shared", "commentId": "c-2", "action": "set",
                 "text": "from the session",
             }))).await;
-            assert_eq!(reply["result"]["structuredContent"]["comment"]["agentLabel"], "Session-Agent", "{reply}");
+            assert_eq!(
+                reply["result"]["structuredContent"]["comment"]["agentLabel"], "Session-Agent",
+                "{reply}"
+            );
             let reply = send_with_headers(&state, OWNER, &session, tool_call("edit_comment", json!({
                 "graphId": GRAPH, "documentId": "shared", "commentId": "c-3", "action": "set",
                 "text": "call wins", "agentLabel": "Call-Agent",
             }))).await;
-            assert_eq!(reply["result"]["structuredContent"]["comment"]["agentLabel"], "Call-Agent", "{reply}");
+            assert_eq!(
+                reply["result"]["structuredContent"]["comment"]["agentLabel"], "Call-Agent",
+                "{reply}"
+            );
             // no label: the signed name, as before
             let reply = send_with_headers(&state, OWNER, &[], tool_call("edit_comment", json!({
                 "graphId": GRAPH, "documentId": "shared", "commentId": "c-4", "action": "set",
@@ -406,35 +427,74 @@ fn a_hosted_cell_records_the_claimed_agent_beside_the_proven_user() {
             }))).await;
             let plain = &reply["result"]["structuredContent"]["comment"];
             assert_eq!(plain["author"], "Owner", "{reply}");
-            assert!(plain.get("agentLabel").is_none() && plain.get("agentApp").is_none(), "{reply}");
+            assert!(
+                plain.get("agentLabel").is_none() && plain.get("agentApp").is_none(),
+                "{reply}"
+            );
             // a caller cannot pass the app: without the door it is not recorded
             let reply = send_with_headers(&state, OWNER, &[], tool_call("edit_comment", json!({
                 "graphId": GRAPH, "documentId": "shared", "commentId": "c-5", "action": "set",
                 "text": "forged app", "agentLabel": "Forger", "agentApp": "Claude",
             }))).await;
-            assert!(reply["result"]["structuredContent"]["comment"].get("agentApp").is_none(), "{reply}");
+            assert!(
+                reply["result"]["structuredContent"]["comment"]
+                    .get("agentApp")
+                    .is_none(),
+                "{reply}"
+            );
 
             // reads show the label as claimed, and filter by it
-            let read = send_with_headers(&state, OWNER, &[], tool_call(
-                "read_document",
-                json!({"graphId": GRAPH, "documentId": "shared"}),
-            )).await;
-            let comments = read["result"]["structuredContent"]["comments"].as_array().unwrap().clone();
+            let read = send_with_headers(
+                &state,
+                OWNER,
+                &[],
+                tool_call(
+                    "read_document",
+                    json!({"graphId": GRAPH, "documentId": "shared"}),
+                ),
+            )
+            .await;
+            let comments = read["result"]["structuredContent"]["comments"]
+                .as_array()
+                .unwrap()
+                .clone();
             let first = comments.iter().find(|c| c["id"] == "c-1").unwrap();
             assert_eq!(first["author"], "Reviewer-2 (claimed)", "{first}");
             assert_eq!(first["signedAuthor"], "Owner", "{first}");
-            let read = send_with_headers(&state, OWNER, &[], tool_call(
-                "read_document",
-                json!({"graphId": GRAPH, "documentId": "shared", "byAgent": "reviewer-2"}),
-            )).await;
-            let only = read["result"]["structuredContent"]["comments"].as_array().unwrap().clone();
+            let read = send_with_headers(
+                &state,
+                OWNER,
+                &[],
+                tool_call(
+                    "read_document",
+                    json!({"graphId": GRAPH, "documentId": "shared", "byAgent": "reviewer-2"}),
+                ),
+            )
+            .await;
+            let only = read["result"]["structuredContent"]["comments"]
+                .as_array()
+                .unwrap()
+                .clone();
             assert_eq!(only.len(), 1, "{read}");
             assert_eq!(only[0]["id"], "c-1");
-            let read = send_with_headers(&state, OWNER, &[], tool_call(
-                "read_document",
-                json!({"graphId": GRAPH, "documentId": "shared", "byAgent": "Claude"}),
-            )).await;
-            assert_eq!(read["result"]["structuredContent"]["comments"].as_array().unwrap().len(), 3, "{read}");
+            let read = send_with_headers(
+                &state,
+                OWNER,
+                &[],
+                tool_call(
+                    "read_document",
+                    json!({"graphId": GRAPH, "documentId": "shared", "byAgent": "Claude"}),
+                ),
+            )
+            .await;
+            assert_eq!(
+                read["result"]["structuredContent"]["comments"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                3,
+                "{read}"
+            );
         })
     }));
     std::env::remove_var("GARDEN_PROFILE_DIR");
