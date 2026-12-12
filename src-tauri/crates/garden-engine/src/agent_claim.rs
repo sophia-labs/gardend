@@ -15,9 +15,12 @@
 //!   are stamped into the operation payload under [`AGENT_PAYLOAD_KEY`] (a caller
 //!   copy is dropped first), so a journaled operation keeps them.
 //! - Y.Doc `agentStamps` map: block id to the last writer of that block.
-//! - Y.Doc `agentLog` map: operation id to one entry per write (`at`, `kind`,
-//!   `label`, `app`, `by`), the newest [`LOG_MAX_ENTRIES`] kept. History
-//!   snapshots read it to say who wrote since the previous snapshot.
+//! - The write log, `documents/<id>/agent-log.json` beside the document (not in its
+//!   Y.Doc, which every editor syncs): one entry per write (`operationId`, `at`, `kind`,
+//!   `label`, `app`, `by`), the newest [`LOG_MAX_ENTRIES`] kept. It is a graph file the
+//!   durable plane journals and checkpoints with the document, so it survives a restart
+//!   and follows the document to the cold tier. History snapshots read it to say who
+//!   wrote since the previous snapshot.
 //! - Comments: `agentLabel` and `agentApp` next to `authorId`.
 //! - History snapshot meta: `agents`.
 
@@ -26,17 +29,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use yrs::types::ToJson;
-use yrs::updates::decoder::Decode;
-use yrs::{Any, Doc, Map as YMap, MapRef, ReadTxn, RootRef, Transact, TransactionMut, Update};
+use yrs::{Any, Doc, Map as YMap, MapRef, ReadTxn, RootRef, Transact, TransactionMut};
 
 /// Server-only payload key; stripped from every caller payload at enqueue.
 pub const AGENT_PAYLOAD_KEY: &str = "__gardenAgent";
 /// Y.Doc root map: block id -> the last writer of that block.
 pub const STAMPS_MAP: &str = "agentStamps";
-/// Y.Doc root map: operation id -> one entry per write.
-pub const LOG_MAP: &str = "agentLog";
+/// The file, in a document's folder, that holds its write log.
+pub const LOG_FILE: &str = "agent-log.json";
+const LOG_SCHEMA_VERSION: u32 = 1;
 const LOG_MAX_ENTRIES: usize = 500;
 const LABEL_MAX_CHARS: usize = 80;
 
@@ -247,11 +251,114 @@ fn any_map(entries: Vec<(&str, Option<&str>)>) -> Any {
     Any::Map(Arc::new(map))
 }
 
-/// Inside the transaction of a write that changed something: log the write and
-/// stamp the blocks it created or changed. Does nothing when the payload has no
-/// stamp. Never refuses: a record of authorship cannot fail a write.
+/// Where a document's write log lives: `documents/<id>/agent-log.json` in its graph folder.
+#[derive(Debug, Clone)]
+pub struct LogSite {
+    pub graph_dir: PathBuf,
+    pub document_id: String,
+}
+
+impl LogSite {
+    pub fn new(graph_dir: &Path, document_id: &str) -> Self {
+        Self {
+            graph_dir: graph_dir.to_path_buf(),
+            document_id: document_id.to_string(),
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        agent_log_path(&self.graph_dir, &self.document_id)
+    }
+}
+
+pub fn agent_log_path(graph_dir: &Path, document_id: &str) -> PathBuf {
+    crate::paths::documents_dir(graph_dir)
+        .join(document_id)
+        .join(LOG_FILE)
+}
+
+/// One write in a document's log.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub operation_id: String,
+    pub at: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    pub by: String,
+}
+
+impl LogEntry {
+    fn at_ms(&self) -> u128 {
+        self.at.parse::<u128>().unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogFile {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    entries: Vec<LogEntry>,
+}
+
+/// One writer at a time per process: the log is read, extended and written back whole.
+static LOG_WRITE: Mutex<()> = Mutex::new(());
+
+fn read_log(path: &Path) -> Vec<LogEntry> {
+    if !path.is_file() {
+        return Vec::new();
+    }
+    crate::storage::read_json::<LogFile>(path)
+        .map(|file| file.entries)
+        .unwrap_or_default()
+}
+
+/// Add one entry to a log and keep the newest [`LOG_MAX_ENTRIES`]. An entry with the same operation id replaces the
+/// earlier one (a replayed operation does not count twice).
+fn extend_log(entries: &mut Vec<LogEntry>, entry: LogEntry) {
+    entries.retain(|existing| existing.operation_id != entry.operation_id);
+    entries.push(entry);
+    if entries.len() > LOG_MAX_ENTRIES {
+        // Stable sort: entries with the same time stay in the order they were written.
+        entries.sort_by_key(LogEntry::at_ms);
+        let overflow = entries.len() - LOG_MAX_ENTRIES;
+        entries.drain(..overflow);
+    }
+}
+
+fn append_log(site: &LogSite, entry: LogEntry) {
+    let _guard = LOG_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = site.path();
+    let mut entries = read_log(&path);
+    extend_log(&mut entries, entry);
+    let file = LogFile {
+        schema_version: LOG_SCHEMA_VERSION,
+        entries,
+    };
+    let written = path
+        .parent()
+        .map(|dir| crate::storage::create_dir_all(dir).map_err(|error| error.to_string()))
+        .unwrap_or(Ok(()))
+        .and_then(|()| crate::storage::write_json(&path, &file).map_err(|error| error.to_string()));
+    if let Err(error) = written {
+        // A record of authorship cannot fail a write.
+        log::warn!("agent log: could not write {}: {error}", path.display());
+    }
+}
+
+/// Inside the transaction of a write that changed something: log the write in the document's log file (beside the
+/// document, not in its Y.Doc) and stamp the blocks it created or changed (in the Y.Doc). Does nothing when the payload
+/// has no stamp. Never refuses: a record of authorship cannot fail a write.
 pub fn record_write(
     txn: &mut TransactionMut<'_>,
+    site: &LogSite,
     payload: &Value,
     operation_id: &str,
     kind: &str,
@@ -261,19 +368,17 @@ pub fn record_write(
     let Some(stamp) = payload.as_object().and_then(stamp_of) else {
         return;
     };
-    let log = MapRef::root(LOG_MAP).get_or_create(txn);
-    log.insert(
-        txn,
-        operation_id,
-        any_map(vec![
-            ("at", Some(at)),
-            ("kind", Some(kind)),
-            ("label", stamp.label.as_deref()),
-            ("app", stamp.app.as_deref()),
-            ("by", Some(stamp.by.as_str())),
-        ]),
+    append_log(
+        site,
+        LogEntry {
+            operation_id: operation_id.to_string(),
+            at: at.to_string(),
+            kind: kind.to_string(),
+            label: stamp.label.clone(),
+            app: stamp.app.clone(),
+            by: stamp.by.clone(),
+        },
     );
-    prune_log(txn, &log);
     if block_ids.is_empty() {
         return;
     }
@@ -293,37 +398,6 @@ pub fn record_write(
     }
 }
 
-fn at_ms(entry: &Value) -> u128 {
-    entry
-        .get("at")
-        .and_then(Value::as_str)
-        .and_then(|at| at.parse::<u128>().ok())
-        .unwrap_or(0)
-}
-
-fn prune_log(txn: &mut TransactionMut<'_>, log: &MapRef) {
-    let mut text = String::new();
-    log.to_json(&*txn).to_json(&mut text);
-    let Some(entries) = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-    else {
-        return;
-    };
-    if entries.len() <= LOG_MAX_ENTRIES {
-        return;
-    }
-    let mut keyed: Vec<(u128, String)> = entries
-        .iter()
-        .map(|(key, entry)| (at_ms(entry), key.clone()))
-        .collect();
-    keyed.sort();
-    let overflow = keyed.len() - LOG_MAX_ENTRIES;
-    for (_, key) in keyed.into_iter().take(overflow) {
-        log.remove(txn, key.as_str());
-    }
-}
-
 fn root_map_json<T: ReadTxn>(txn: &T, name: &str) -> Map<String, Value> {
     let Some(map) = txn.get_map(name) else {
         return Map::new();
@@ -336,62 +410,39 @@ fn root_map_json<T: ReadTxn>(txn: &T, name: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn doc_from_bytes(bytes: &[u8]) -> Option<Doc> {
-    let update = Update::decode_v1(bytes).ok()?;
-    let doc = Doc::new();
-    doc.transact_mut().apply_update(update).ok()?;
-    Some(doc)
-}
-
-/// The writers logged in a Y.Doc strictly after `since_ms` (epoch ms), oldest
-/// first, each once.
-pub fn agents_since_in_doc(doc: &Doc, since_ms: u128) -> Vec<SnapshotAgent> {
-    let txn = doc.transact();
-    let entries = root_map_json(&txn, LOG_MAP);
-    let mut rows: Vec<&Value> = entries
-        .values()
-        .filter(|entry| at_ms(entry) > since_ms)
+/// The logged writers strictly after `since_ms` (epoch ms), oldest first, each once.
+fn agents_since_in_entries(entries: &[LogEntry], since_ms: u128) -> Vec<SnapshotAgent> {
+    let mut rows: Vec<&LogEntry> = entries
+        .iter()
+        .filter(|entry| entry.at_ms() > since_ms)
         .collect();
-    rows.sort_by_key(|entry| at_ms(entry));
+    rows.sort_by_key(|entry| entry.at_ms());
     let mut out = Vec::new();
     for entry in rows {
-        let text = |key: &str| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-        };
-        let Some(by) = text("by") else { continue };
+        if entry.by.is_empty() {
+            continue;
+        }
+        let clean = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
         merge_agents(
             &mut out,
             &[SnapshotAgent {
-                label: text("label"),
-                app: text("app"),
-                by,
+                label: clean(&entry.label),
+                app: clean(&entry.app),
+                by: entry.by.clone(),
             }],
         );
     }
     out
 }
 
-/// The writers of a document since `since_ms`, read from its stored Y.Doc.
+/// The writers of a document since `since_ms`, read from its log file.
 pub fn agents_since_for_document(
-    graph_dir: &std::path::Path,
+    graph_dir: &Path,
     document: &crate::document_types::DocumentRecord,
     since_ms: u128,
 ) -> Vec<SnapshotAgent> {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-    let state_path = crate::paths::document_ydoc_state_path(graph_dir, &document.document_id);
-    let bytes = crate::document_sidecar_store::read_ydoc_update_bytes(&state_path)
-        .ok()
-        .flatten()
-        .or_else(|| BASE64_STANDARD.decode(&document.ydoc_update_base64).ok());
-    bytes
-        .as_deref()
-        .and_then(doc_from_bytes)
-        .map(|doc| agents_since_in_doc(&doc, since_ms))
-        .unwrap_or_default()
+    let path = agent_log_path(graph_dir, &document.document_id);
+    agents_since_in_entries(&read_log(&path), since_ms)
 }
 
 /// The last writer of each block: block id -> {label, app, by, at}.
@@ -491,13 +542,31 @@ mod tests {
         assert!(changed.get("agentApp").is_none());
     }
 
+    fn temp_site(document_id: &str) -> (PathBuf, LogSite) {
+        let graph_dir =
+            std::env::temp_dir().join(format!("sophia-agent-log-{}", uuid::Uuid::new_v4()));
+        let site = LogSite::new(&graph_dir, document_id);
+        (graph_dir, site)
+    }
+
+    fn document_record(document_id: &str) -> crate::document_types::DocumentRecord {
+        serde_json::from_value(json!({
+            "documentId": document_id, "graphId": "g", "title": "T", "revision": 1,
+            "body": "", "origin": "test", "providerId": "test", "localPath": "",
+            "rdfSubject": "", "createdAt": "0", "updatedAt": "0", "capabilities": []
+        }))
+        .expect("a minimal document record")
+    }
+
     #[test]
-    fn a_write_is_logged_and_its_blocks_stamped_and_history_reads_the_log() {
+    fn a_write_is_logged_beside_the_document_and_not_in_the_ydoc_and_history_reads_the_log() {
+        let (graph_dir, site) = temp_site("doc-1");
         let doc = Doc::new();
         {
             let mut txn = doc.transact_mut();
             record_write(
                 &mut txn,
+                &site,
                 &stamped_payload(),
                 "op-1",
                 "block.update",
@@ -510,6 +579,7 @@ mod tests {
             let mut txn = doc.transact_mut();
             record_write(
                 &mut txn,
+                &site,
                 &other,
                 "op-2",
                 "block.editText",
@@ -517,31 +587,103 @@ mod tests {
                 &["b2".to_string()],
             );
         }
+        // The Y.Doc carries the block stamps and no log.
         let stamps = block_stamps_in_doc(&doc);
         assert_eq!(stamps["b1"]["label"], "Reviewer-2");
         assert_eq!(stamps["b2"]["label"], "Writer-3");
         assert!(stamps["b2"].get("app").is_none());
+        {
+            let txn = doc.transact();
+            assert!(
+                txn.get_map("agentLog").is_none(),
+                "no agentLog root in the Y.Doc"
+            );
+            assert!(txn.get_map(STAMPS_MAP).is_some());
+        }
+        // The log is in the file beside the document.
+        assert!(site.path().is_file());
+        assert_eq!(
+            site.path(),
+            graph_dir.join("documents/doc-1/agent-log.json")
+        );
+        let entries = read_log(&site.path());
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].operation_id, "op-1");
 
-        let all = agents_since_in_doc(&doc, 0);
+        // History reads it.
+        let record = document_record("doc-1");
+        let all = agents_since_for_document(&graph_dir, &record, 0);
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].label.as_deref(), Some("Reviewer-2"));
         assert_eq!(all[0].app.as_deref(), Some("Claude"));
         assert_eq!(all[0].by, "user:u-1");
-        let later = agents_since_in_doc(&doc, 1000);
+        let later = agents_since_for_document(&graph_dir, &record, 1000);
         assert_eq!(later.len(), 1);
         assert_eq!(later[0].label.as_deref(), Some("Writer-3"));
+        // byAgent's matcher over what history read.
         assert!(all[0].matches("reviewer-2"));
         assert!(all[0].matches("CLAUDE"));
         assert!(!all[0].matches("Writer-3"));
+        let _ = std::fs::remove_dir_all(&graph_dir);
+    }
+
+    #[test]
+    fn the_log_survives_a_restart() {
+        let (graph_dir, site) = temp_site("doc-1");
+        {
+            let doc = Doc::new();
+            let mut txn = doc.transact_mut();
+            record_write(
+                &mut txn,
+                &site,
+                &stamped_payload(),
+                "op-1",
+                "block.update",
+                "1000",
+                &[],
+            );
+        }
+        // A new process knows only the folder.
+        let reopened = LogSite::new(&graph_dir, "doc-1");
+        let entries = read_log(&reopened.path());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].label.as_deref(), Some("Reviewer-2"));
+        // A write after the restart extends the same log; a replayed operation id counts once.
+        {
+            let doc = Doc::new();
+            let mut txn = doc.transact_mut();
+            record_write(
+                &mut txn,
+                &reopened,
+                &stamped_payload(),
+                "op-1",
+                "block.update",
+                "1000",
+                &[],
+            );
+            record_write(
+                &mut txn,
+                &reopened,
+                &stamped_payload(),
+                "op-2",
+                "block.update",
+                "2000",
+                &[],
+            );
+        }
+        assert_eq!(read_log(&reopened.path()).len(), 2);
+        let _ = std::fs::remove_dir_all(&graph_dir);
     }
 
     #[test]
     fn a_payload_without_a_stamp_records_nothing() {
+        let (graph_dir, site) = temp_site("doc-1");
         let doc = Doc::new();
         {
             let mut txn = doc.transact_mut();
             record_write(
                 &mut txn,
+                &site,
                 &json!({ "text": "x" }),
                 "op-1",
                 "block.update",
@@ -549,17 +691,20 @@ mod tests {
                 &["b1".to_string()],
             );
         }
-        assert!(agents_since_in_doc(&doc, 0).is_empty());
+        assert!(!site.path().exists());
         assert!(block_stamps_in_doc(&doc).is_empty());
+        let _ = std::fs::remove_dir_all(&graph_dir);
     }
 
     #[test]
     fn the_log_keeps_the_newest_entries() {
+        let (graph_dir, site) = temp_site("doc-1");
         let doc = Doc::new();
         for index in 0..(LOG_MAX_ENTRIES + 5) {
             let mut txn = doc.transact_mut();
             record_write(
                 &mut txn,
+                &site,
                 &stamped_payload(),
                 &format!("op-{index}"),
                 "block.update",
@@ -567,10 +712,14 @@ mod tests {
                 &[],
             );
         }
-        let txn = doc.transact();
-        let log = root_map_json(&txn, LOG_MAP);
-        assert_eq!(log.len(), LOG_MAX_ENTRIES);
-        assert!(!log.contains_key("op-0"));
-        assert!(log.contains_key(&format!("op-{}", LOG_MAX_ENTRIES + 4)));
+        let entries = read_log(&site.path());
+        assert_eq!(entries.len(), LOG_MAX_ENTRIES);
+        assert!(!entries.iter().any(|entry| entry.operation_id == "op-0"));
+        assert!(!entries.iter().any(|entry| entry.operation_id == "op-4"));
+        assert!(entries.iter().any(|entry| entry.operation_id == "op-5"));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.operation_id == format!("op-{}", LOG_MAX_ENTRIES + 4)));
+        let _ = std::fs::remove_dir_all(&graph_dir);
     }
 }

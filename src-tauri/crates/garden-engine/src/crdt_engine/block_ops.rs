@@ -1578,6 +1578,7 @@ async fn block_insert(
     let ctx = document_context(app, operation, &document_id).await?;
     let operation_id = operation.operation_id.clone();
     let enqueue_timestamp = operation.enqueue_timestamp.clone();
+    let log_site = crate::agent_claim::LogSite::new(&ctx.graph_dir, &document_id);
     let payload_value = Value::Object(payload);
 
     let outcome = ctx
@@ -1662,6 +1663,7 @@ async fn block_insert(
 
             crate::agent_claim::record_write(
                 txn,
+                &log_site,
                 &payload_value,
                 &operation_id,
                 "block.insert",
@@ -1714,6 +1716,7 @@ async fn block_update(
     let ctx = document_context(app, operation, &document_id).await?;
     let operation_id = operation.operation_id.clone();
     let enqueue_timestamp = operation.enqueue_timestamp.clone();
+    let log_site = crate::agent_claim::LogSite::new(&ctx.graph_dir, &document_id);
     let payload_value = Value::Object(payload);
     let outcome = ctx
         .room
@@ -1780,6 +1783,7 @@ async fn block_update(
             };
             crate::agent_claim::record_write(
                 txn,
+                &log_site,
                 &payload_value,
                 &operation_id,
                 "block.update",
@@ -1826,6 +1830,7 @@ async fn block_edit_text(
     let ctx = document_context(app, operation, &document_id).await?;
     let operation_id = operation.operation_id.clone();
     let enqueue_timestamp = operation.enqueue_timestamp.clone();
+    let log_site = crate::agent_claim::LogSite::new(&ctx.graph_dir, &document_id);
     let payload_value = Value::Object(payload);
 
     let outcome = ctx
@@ -1846,6 +1851,7 @@ async fn block_edit_text(
             let preview = block_preview_from_element(txn, &element, &block_id);
             crate::agent_claim::record_write(
                 txn,
+                &log_site,
                 &payload_value,
                 &operation_id,
                 "block.editText",

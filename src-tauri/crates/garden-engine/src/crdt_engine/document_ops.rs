@@ -519,6 +519,7 @@ pub async fn document_write_classified(
 
     let mut write_outcome: Option<DocumentWriteOutcome> = None;
     let agent_stamped = crate::agent_claim::stamp_of(&payload).is_some();
+    let log_site = crate::agent_claim::LogSite::new(&graph_dir, &document_id);
     if revision_disposition == DocumentWriteRevisionDisposition::Apply {
         let outcome = room
             .update_doc_classified(|_doc, txn| {
@@ -596,6 +597,7 @@ pub async fn document_write_classified(
                     if !changed.is_empty() || comments_written > 0 || !stats.counts.is_zero() {
                         crate::agent_claim::record_write(
                             txn,
+                            &log_site,
                             &operation.payload,
                             &operation.operation_id,
                             "document.write",
