@@ -445,7 +445,7 @@ pub fn plan_fragment(
         match step {
             Step::Keep => summary.kept += 1,
             Step::Patch(_) | Step::Text(_) => summary.patched += 1,
-            Step::InsertNode(_) | Step::InsertText(_) => summary.inserted += 1,
+            Step::InsertNode(_) | Step::InsertText(_) | Step::Rebuild(_) => summary.inserted += 1,
             Step::Remove(count) => summary.removed += *count,
         }
     }
@@ -507,6 +507,15 @@ pub fn plan_children(
                 steps.push(Step::Remove(count as u32));
             }
             Pair::Added(b) => {
+                steps.extend(insert_steps(desired, seg_children(&des_side.segs[b])));
+            }
+            // A1 scaffolding: `align` does not produce moves yet (A4 does), and A5 turns `MovedTo` into a
+            // `Rebuild`. Until then a move is what it always was: remove here, insert the desired JSON there.
+            Pair::MovedFrom(a) => {
+                let count = seg_children(&cur_side.segs[a]).len();
+                steps.push(Step::Remove(count as u32));
+            }
+            Pair::MovedTo { b, .. } => {
                 steps.extend(insert_steps(desired, seg_children(&des_side.segs[b])));
             }
             Pair::Modified(a, b) => {

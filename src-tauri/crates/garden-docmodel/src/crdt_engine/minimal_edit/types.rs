@@ -60,7 +60,7 @@ pub enum IdPolicy {
     Adopt { minted: BTreeSet<String> },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WritePolicy {
     pub format: SourceFormat,
     pub ids: IdPolicy,
@@ -103,7 +103,7 @@ pub struct TextRun {
 }
 
 /// A desired element (from TipTap JSON).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DesiredNode {
     pub tag: String,
     /// Raw attrs exactly as the JSON states them (nulls kept; the emitter skips nulls like builder.rs:57-62).
@@ -117,7 +117,7 @@ pub struct DesiredNode {
     pub json: Value,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DesiredChild {
     Element(DesiredNode),
     /// A maximal run of consecutive TipTap text nodes (y-tiptap's `normalizePNodeContent` grouping).
@@ -243,6 +243,19 @@ pub enum Step {
     InsertNode(Value),
     /// Insert a new Y.XmlText holding these runs at the cursor.
     InsertText(Vec<TextRun>),
+    /// Insert a copy of a current node (so its id and marks survive a move or a retag), read the copy back and
+    /// patch it toward the desired node, all in the emitting transaction. Consumes no current child.
+    Rebuild(Box<Rebuild>),
+}
+
+/// The payload of `Step::Rebuild` (W3 design §3.4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rebuild {
+    /// A copy of a current node (retagged when the tags differ), in the builder's JSON shape.
+    pub json: Value,
+    /// What the copy must become: the emitter plans the read-back copy against it under `policy`.
+    pub desired: DesiredNode,
+    pub policy: Arc<WritePolicy>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,6 +322,10 @@ pub enum Pair {
     Added(usize),
     /// a is unexpressible in the write's format and absent from b: keep a.
     KeptUnstated(usize),
+    /// The source of a move: a leaves this place. Always paired with a `MovedTo` for the same a.
+    MovedFrom(usize),
+    /// The destination of a move (with or without edits): a's content, id and marks arrive at b's place.
+    MovedTo { a: usize, b: usize },
 }
 
 /// What one side of an alignment exposes to `plan::align`.
@@ -371,6 +388,9 @@ pub struct EmitStats {
     pub client_id: u64,
     pub clock_before: u32,
     pub clock_after: u32,
+    /// Final indices, in the fragment, of the top-level children the plan did not `Keep` (patched, inserted or
+    /// rebuilt). Removed children have no final index.
+    pub touched_top_level: Vec<u32>,
 }
 
 /// Top-level blocks where a three-way rebase kept a person's live edit (DESIGN §2.8). `conflicts`: blocks both the

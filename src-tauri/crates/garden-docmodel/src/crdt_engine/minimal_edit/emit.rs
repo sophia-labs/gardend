@@ -43,6 +43,7 @@ pub fn emit_fragment(
         client_id: client.get(),
         clock_before,
         clock_after,
+        touched_top_level: Vec::new(),
     })
 }
 
@@ -92,6 +93,15 @@ fn validate_steps(children: &[CurrentChild], steps: &[Step], at: &str) -> Result
                 }
             }
             Step::InsertText(_) => {}
+            Step::Rebuild(rebuild) => {
+                if !rebuild.json.is_object()
+                    || rebuild.json.get("type").and_then(Value::as_str).is_none()
+                {
+                    return Err(format!(
+                        "{at} step {n}: Rebuild json is not an object with a type"
+                    ));
+                }
+            }
         }
     }
     if idx != children.len() {
@@ -207,6 +217,12 @@ fn emit_steps<P: XmlFragment>(
                 if emit_insert_text(txn, parent, at, runs, counts) {
                     at += 1;
                 }
+            }
+            Step::Rebuild(rebuild) => {
+                insert_node_at(txn, parent, at, &rebuild.json);
+                let created = count_json_nodes(&rebuild.json, counts);
+                counts.nodes_inserted += created;
+                at += 1;
             }
         }
     }

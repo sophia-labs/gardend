@@ -230,7 +230,26 @@ pub fn rebase_on_live(
                     }
                 }
             }
-            Pair::Modified(a, b) => match live_of(*a) {
+            // The source of a move leaves no trace: its `MovedTo` carries the block.
+            Pair::MovedFrom(_) => {}
+            // A move the agent made without editing the block: the live block moves, whatever the person did to it.
+            Pair::MovedTo { a, b } if base_side.hash(*a) == des_side.hash(*b) => {
+                match live_of(*a) {
+                    Some(live) => {
+                        if let Some(at) = live.at {
+                            push_current(&mut out, at);
+                            if live.changed {
+                                note(&mut edits.kept, &live.id);
+                            }
+                        } else {
+                            note(&mut edits.kept, &live.id);
+                        }
+                    }
+                    None => push_desired(&mut out, *b, 1, None),
+                }
+            }
+            // A move with edits is judged like an edit in place.
+            Pair::Modified(a, b) | Pair::MovedTo { a, b } => match live_of(*a) {
                 Some(live) => match (live.at, live.changed) {
                     (Some(at), true) => {
                         push_current(&mut out, at);

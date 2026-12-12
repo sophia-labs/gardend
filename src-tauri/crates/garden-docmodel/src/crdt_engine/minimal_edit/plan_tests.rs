@@ -95,6 +95,7 @@ fn kinds(steps: &[Step]) -> Vec<&'static str> {
             Step::Remove(_) => "remove",
             Step::InsertNode(_) => "node",
             Step::InsertText(_) => "newtext",
+            Step::Rebuild(_) => "rebuild",
         })
         .collect()
 }
@@ -166,7 +167,7 @@ fn consumed(steps: &[Step]) -> usize {
         .map(|step| match step {
             Step::Keep | Step::Patch(_) | Step::Text(_) => 1,
             Step::Remove(count) => *count as usize,
-            Step::InsertNode(_) | Step::InsertText(_) => 0,
+            Step::InsertNode(_) | Step::InsertText(_) | Step::Rebuild(_) => 0,
         })
         .sum()
 }
@@ -215,7 +216,7 @@ fn assert_conserves(current: &[CurrentChild], steps: &[Step]) {
                 cursor += 1;
             }
             Step::Remove(count) => cursor += *count as usize,
-            Step::InsertNode(_) | Step::InsertText(_) => {}
+            Step::InsertNode(_) | Step::InsertText(_) | Step::Rebuild(_) => {}
         }
     }
 }
