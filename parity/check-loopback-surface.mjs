@@ -658,18 +658,35 @@ async function callTool(name, arguments_ = {}) {
   return text ? JSON.parse(text) : response.result?.structuredContent ?? response.result
 }
 
+// Result envelope: MCP answers carry W3C SPARQL JSON, ISO times and camelCase keys only.
+// bindingTerm(row, 'x') is the typed term {type, value, datatype?, 'xml:lang'?} (undefined if unbound);
+// bindingValue(row, 'x') is its plain string value ('' if unbound).
+function sparqlBindings(result) {
+  return Array.isArray(result?.results?.bindings) ? result.results.bindings : []
+}
+
+function bindingTerm(row, name) {
+  return row?.[name]
+}
+
+function bindingValue(row, name) {
+  const term = row?.[name]
+  return term && typeof term.value === 'string' ? term.value : ''
+}
+
+// ISO 8601 UTC string (MCP envelope time) to epoch ms; NaN when it is not one.
+function isoMs(value) {
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN
+}
+
 function mcpJobId(envelope) {
-  return typeof envelope?.job_id === 'string'
-    ? envelope.job_id
-    : typeof envelope?.jobId === 'string'
-      ? envelope.jobId
-      : ''
+  return typeof envelope?.jobId === 'string' ? envelope.jobId : ''
 }
 
 async function callToolJobResult(envelope, attempts = 120, delayMs = 500) {
   const jobId = mcpJobId(envelope)
   if (!jobId) {
-    throw new Error(`MCP job envelope missing job_id: ${JSON.stringify(envelope)}`)
+    throw new Error(`MCP job envelope missing jobId: ${JSON.stringify(envelope)}`)
   }
   let last
   for (let index = 0; index < attempts; index += 1) {
@@ -784,7 +801,7 @@ const mcpCreatedGraph = await timedStep('mcpCreateGraphMs', () => callTool('crea
   description: mcpGraphDescription,
 }))
 if (
-  mcpCreatedGraph.graph_id !== mcpGraphId
+  mcpCreatedGraph.graphId !== mcpGraphId
   || mcpCreatedGraph.title !== mcpGraphTitle
   || mcpCreatedGraph.description !== mcpGraphDescription
 ) {
@@ -798,7 +815,7 @@ const mcpUpdatedGraph = await timedStep('mcpUpdateGraphMs', () => callTool('upda
   description: mcpUpdatedGraphDescription,
 }))
 if (
-  mcpUpdatedGraph.graph_id !== mcpGraphId
+  mcpUpdatedGraph.graphId !== mcpGraphId
   || mcpUpdatedGraph.title !== mcpUpdatedGraphTitle
   || mcpUpdatedGraph.description !== mcpUpdatedGraphDescription
 ) {
@@ -809,7 +826,7 @@ const mcpManagedGraphRead = await timedStep('mcpManageGraphReadMs', () => callTo
   action: 'read',
 }))
 if (
-  mcpManagedGraphRead.graph_id !== mcpGraphId
+  mcpManagedGraphRead.graphId !== mcpGraphId
   || mcpManagedGraphRead.title !== mcpUpdatedGraphTitle
   || mcpManagedGraphRead.description !== mcpUpdatedGraphDescription
 ) {
@@ -837,16 +854,16 @@ const mcpDuplicatedGraph = await timedStep('mcpDuplicateGraphMs', () => callTool
 }))
 if (
   !mcpDuplicatedGraph.success
-  || mcpDuplicatedGraph.source_graph_id !== mcpGraphId
-  || mcpDuplicatedGraph.new_graph_id !== mcpDuplicateGraphId
+  || mcpDuplicatedGraph.sourceGraphId !== mcpGraphId
+  || mcpDuplicatedGraph.newGraphId !== mcpDuplicateGraphId
   || mcpDuplicatedGraph.title !== mcpDuplicateGraphTitle
-  || mcpDuplicatedGraph.document_count < 1
+  || mcpDuplicatedGraph.documentCount < 1
 ) {
   throw new Error('MCP duplicate_graph returned an invalid duplicate graph envelope')
 }
 const mcpDuplicateWorkspace = await callTool('get_workspace', { graphId: mcpDuplicateGraphId, depth: 1 })
 if (!mcpDuplicateWorkspace.documents?.some((document) =>
-  (document.documentId ?? document.document_id ?? document.id) === mcpGraphSourceDocumentId
+  (document.documentId ?? document.id) === mcpGraphSourceDocumentId
 )) {
   throw new Error('MCP duplicate_graph did not preserve the source document in workspace')
 }
@@ -864,7 +881,7 @@ const mcpDuplicateDelete = await timedStep('mcpManageGraphDeleteMs', () => callT
 }))
 if (
   mcpDuplicateDelete.status !== 'deleted'
-  || mcpDuplicateDelete.graph_id !== mcpDuplicateGraphId
+  || mcpDuplicateDelete.graphId !== mcpDuplicateGraphId
 ) {
   throw new Error('MCP manage_graph delete did not return a deleted graph envelope')
 }
@@ -880,9 +897,10 @@ const mcpGraphQuery = await timedStep('mcpQueryGraphMs', () => callTool('query_g
   query: 'SELECT (COUNT(*) AS ?count) WHERE { ?s ?p ?o . }',
 }))
 if (
-  mcpGraphQuery.graph_id !== mcpGraphId
-  || !Array.isArray(mcpGraphQuery.rows)
-  || !(mcpGraphQuery.quadCount === null || typeof mcpGraphQuery.quadCount === 'number')
+  mcpGraphQuery.graphId !== mcpGraphId
+  || mcpGraphQuery.resultType !== 'solutions'
+  || !Array.isArray(mcpGraphQuery.head?.vars)
+  || !Array.isArray(mcpGraphQuery.results?.bindings)
 ) {
   throw new Error('MCP query_graph returned an invalid SPARQL result envelope')
 }
@@ -891,10 +909,10 @@ const mcpGraphStats = await timedStep('mcpManageGraphStatsMs', () => callTool('m
   action: 'stats',
 }))
 if (
-  mcpGraphStats.graph_id !== mcpGraphId
+  mcpGraphStats.graphId !== mcpGraphId
   || mcpGraphStats.status !== 'ok'
-  || typeof mcpGraphStats.document_count !== 'number'
-  || typeof mcpGraphStats.triple_count !== 'number'
+  || typeof mcpGraphStats.documentCount !== 'number'
+  || typeof mcpGraphStats.tripleCount !== 'number'
 ) {
   throw new Error('MCP manage_graph stats returned an invalid graph stats envelope')
 }
@@ -1012,8 +1030,8 @@ const mcpReindex = await timedStep('mcpReindexGraphMs', () => callTool('reindex_
   graph_id: mcpGraphId,
 }))
 if (
-  mcpReindex.graph_id !== mcpGraphId
-  || typeof mcpReindex.total_docs !== 'number'
+  mcpReindex.graphId !== mcpGraphId
+  || typeof mcpReindex.total !== 'number'
   || typeof mcpReindex.queued !== 'number'
 ) {
   throw new Error('MCP reindex_graph returned an invalid reindex envelope')
@@ -1032,9 +1050,9 @@ const mcpCancelJob = await timedStep('mcpCancelJobMs', () => callTool('cancel_jo
   job_id: mcpGraphDelete.job_id,
 }))
 if (
-  mcpCancelJob.job_id !== mcpGraphDelete.job_id
+  mcpCancelJob.jobId !== mcpGraphDelete.job_id
   || typeof mcpCancelJob.cancelled !== 'boolean'
-  || !mcpCancelJob.previous_status
+  || !mcpCancelJob.previousStatus
 ) {
   throw new Error('MCP cancel_job returned an invalid cancellation envelope')
 }
@@ -1042,11 +1060,11 @@ mcpGraphJobs = {
   checked: true,
   graphId: mcpGraphId,
   duplicateGraphId: mcpDuplicateGraphId,
-  duplicateDocuments: mcpDuplicatedGraph.document_count,
-  manageStatsDocuments: mcpGraphStats.document_count,
+  duplicateDocuments: mcpDuplicatedGraph.documentCount,
+  manageStatsDocuments: mcpGraphStats.documentCount,
   reindexSkipped: Boolean(mcpReindex.skipped),
-  queryRows: mcpGraphQuery.rows.length,
-  cancelPreviousStatus: mcpCancelJob.previous_status,
+  queryRows: mcpGraphQuery.results.bindings.length,
+  cancelPreviousStatus: mcpCancelJob.previousStatus,
 }
 
 function literalCount(value) {
@@ -1293,7 +1311,7 @@ let artifactImageUpload = { checked: false }
     title: 'Parity Loopback Live Surface',
     description: 'Fresh graph created by parity:loopback to isolate live route state.',
   })
-  const graphId = mainGraph.graph_id ?? mainGraph.graphId ?? mainGraphId
+  const graphId = mainGraph.graphId ?? mainGraphId
   const seededDocumentId = `parity-loopback-source-${Date.now()}`
   await callTool('create_document', {
     graphId,
@@ -1313,10 +1331,10 @@ let artifactImageUpload = { checked: false }
     recall_limit: 3,
   }))
   if (
-    quickOrient.location?.graph_id !== graphId
+    quickOrient.location?.graphId !== graphId
     || !Array.isArray(quickOrient.recall?.memories)
-    || typeof quickOrient.song?.verse_count !== 'number'
-    || quickOrient.workspace?.graph_id !== graphId
+    || typeof quickOrient.song?.verseCount !== 'number'
+    || quickOrient.workspace?.graphId !== graphId
   ) {
     throw new Error('MCP quick_orient returned an invalid local orientation envelope')
   }
@@ -1327,10 +1345,10 @@ let artifactImageUpload = { checked: false }
     workspace_depth: 2,
   }))
   if (
-    contextBundle.location?.graph_id !== graphId
-    || contextBundle.workspace?.graph_id !== graphId
+    contextBundle.location?.graphId !== graphId
+    || contextBundle.workspace?.graphId !== graphId
     || !Array.isArray(contextBundle.recall?.memories)
-    || !Array.isArray(contextBundle.important_blocks?.blocks)
+    || !Array.isArray(contextBundle.importantBlocks?.blocks)
   ) {
     throw new Error('MCP context_bundle returned an invalid local context envelope')
   }
@@ -1339,7 +1357,7 @@ let artifactImageUpload = { checked: false }
     graphId,
     quickRecall: quickOrient.recall.memories.length,
     contextRecall: contextBundle.recall.memories.length,
-    importantBlocks: contextBundle.important_blocks.blocks.length,
+    importantBlocks: contextBundle.importantBlocks.blocks.length,
     workspaceDocuments: contextBundle.workspace.counts?.documents ?? null,
   }
 
@@ -1382,7 +1400,7 @@ let artifactImageUpload = { checked: false }
       entity_id: workspaceChildFolderId,
       new_name: workspaceChildRenamed,
     })
-    if (!renamedFolder.success || renamedFolder.new_name !== workspaceChildRenamed) {
+    if (!renamedFolder.success || renamedFolder.newName !== workspaceChildRenamed) {
       throw new Error('MCP rename did not return the expected folder rename envelope')
     }
     const renamedDocument = await callTool('rename', {
@@ -1391,7 +1409,7 @@ let artifactImageUpload = { checked: false }
       entity_id: workspaceDocumentId,
       new_name: workspaceDocumentRenamed,
     })
-    if (!renamedDocument.success || renamedDocument.new_name !== workspaceDocumentRenamed) {
+    if (!renamedDocument.success || renamedDocument.newName !== workspaceDocumentRenamed) {
       throw new Error('MCP rename did not return the expected document rename envelope')
     }
   })
@@ -1409,7 +1427,7 @@ let artifactImageUpload = { checked: false }
     throw new Error('MCP workspace management did not persist moved/renamed folder state')
   }
   const managedDocument = (workspaceAfterManagement.documents ?? [])
-    .find((document) => (document.documentId ?? document.document_id ?? document.id) === workspaceDocumentId)
+    .find((document) => (document.documentId ?? document.id) === workspaceDocumentId)
   if (!managedDocument || managedDocument.title !== workspaceDocumentRenamed) {
     throw new Error('MCP workspace management did not persist renamed document state')
   }
@@ -1419,7 +1437,7 @@ let artifactImageUpload = { checked: false }
       type: 'documents',
       document_id: workspaceDocumentId,
     })
-    if (!deletedDocument.success || deletedDocument.deleted_count !== 1) {
+    if (!deletedDocument.success || deletedDocument.deletedCount !== 1) {
       throw new Error('MCP delete did not delete the managed document')
     }
     const deletedChildFolder = await callTool('delete', {
@@ -1450,12 +1468,12 @@ let artifactImageUpload = { checked: false }
   }
 
   const wireDocuments = (workspace.documents ?? [])
-    .filter((document) => document.documentId || document.document_id || document.id)
+    .filter((document) => document.documentId || document.id)
   const temporaryWireDocumentIds = []
-  let mcpWireSourceDocumentId = wireDocuments[0]?.documentId ?? wireDocuments[0]?.document_id ?? wireDocuments[0]?.id
+  let mcpWireSourceDocumentId = wireDocuments[0]?.documentId ?? wireDocuments[0]?.id
   let mcpWireTargetDocumentId = wireDocuments
     .slice(1)
-    .map((document) => document.documentId ?? document.document_id ?? document.id)
+    .map((document) => document.documentId ?? document.id)
     .find((documentId) => documentId && documentId !== mcpWireSourceDocumentId)
 
   if (!mcpWireSourceDocumentId) {
@@ -1487,11 +1505,11 @@ let artifactImageUpload = { checked: false }
   const mcpCreatedWire = mcpCreatedWires.wires?.[0]
   if (
     !mcpCreatedWires.success
-    || mcpCreatedWires.created_count !== 1
+    || mcpCreatedWires.createdCount !== 1
     || !mcpCreatedWire?.id
-    || mcpCreatedWire.source_document_id !== mcpWireSourceDocumentId
-    || mcpCreatedWire.target_document_id !== mcpWireTargetDocumentId
-    || mcpCreatedWire.predicate_label !== 'supports'
+    || mcpCreatedWire.sourceDocumentId !== mcpWireSourceDocumentId
+    || mcpCreatedWire.targetDocumentId !== mcpWireTargetDocumentId
+    || mcpCreatedWire.predicateLabel !== 'supports'
   ) {
     throw new Error('MCP create_wires returned an invalid wire creation envelope')
   }
@@ -1516,7 +1534,7 @@ let artifactImageUpload = { checked: false }
     predicate: 'supports',
   }))
   if (
-    mcpWireTraversal.document_id !== mcpWireSourceDocumentId
+    mcpWireTraversal.documentId !== mcpWireSourceDocumentId
     || !mcpWireTraversal.documents?.some((document) => document.documentId === mcpWireTargetDocumentId)
     || !mcpWireTraversal.paths?.some((path) => path.hops?.some((hop) => hop.wireId === mcpCreatedWire.id))
   ) {
@@ -1527,7 +1545,7 @@ let artifactImageUpload = { checked: false }
     type: 'wires',
     wire_id: mcpCreatedWire.id,
   })
-  if (!mcpDeletedWire.success || mcpDeletedWire.deleted_count !== 1) {
+  if (!mcpDeletedWire.success || mcpDeletedWire.deletedCount !== 1) {
     throw new Error('MCP delete did not delete the created MCP wire')
   }
   // A2 item B4 deferred projection flush off the request path; the wire delete
@@ -2362,7 +2380,7 @@ GROUP BY ?kind`,
     rememberedAlpha.number < 1
     || rememberedBeta.number !== rememberedAlpha.number + 1
     || rememberedGamma.number !== rememberedBeta.number + 1
-    || !rememberedAlpha.block_id
+    || !rememberedAlpha.blockId
   ) {
     throw new Error('remember did not assign sequential memory numbers')
   }
@@ -2411,7 +2429,7 @@ GROUP BY ?kind`,
   if (
     archivedMemories.kept !== 2
     || archivedMemories.archived !== 1
-    || !archivedMemories.archive_doc_id
+    || !archivedMemories.archiveDocId
   ) {
     throw new Error('archive_memories did not archive the oldest memory and keep two active records')
   }
@@ -2434,11 +2452,11 @@ GROUP BY ?kind`,
   // settled. Force a flush before reading the archive document and RDF counts.
   await callTool('flush_crdt', { graphId: memoryGraphId })
   const archiveDocument = await fetchJson(
-    `${manifest.apiUrl}/documents/${encodeURIComponent(memoryGraphId)}/${encodeURIComponent(archivedMemories.archive_doc_id)}`,
+    `${manifest.apiUrl}/documents/${encodeURIComponent(memoryGraphId)}/${encodeURIComponent(archivedMemories.archiveDocId)}`,
     { headers: authHeaders },
   )
   if (
-    archiveDocument.id !== archivedMemories.archive_doc_id
+    archiveDocument.id !== archivedMemories.archiveDocId
     || !(archiveDocument.blocks ?? []).some((block) => String(block.content ?? '').includes('Archived 1 memories'))
   ) {
     throw new Error('archive_memories did not create a readable archive document')
@@ -2464,7 +2482,7 @@ SELECT ?memory ?number WHERE {
     firstNumber: rememberedAlpha.number,
     liveCount: recallRemaining.count,
     archived: archivedMemories.archived,
-    archiveDocumentId: archivedMemories.archive_doc_id,
+    archiveDocumentId: archivedMemories.archiveDocId,
     rdfRows: memoryRdf.rows.length,
   }
 
@@ -2477,7 +2495,7 @@ SELECT ?memory ?number WHERE {
   if (
     initialSong.source !== 'local-song-store'
     || !Array.isArray(initialSong.verses)
-    || initialSong.active_verse_count < 1
+    || initialSong.activeVerseCount < 1
   ) {
     throw new Error('music did not return the local Song narrative')
   }
@@ -2487,7 +2505,7 @@ SELECT ?memory ?number WHERE {
     mode: 'coda',
     verse: codaText,
   }))
-  if (codaResult.coda_set !== true || codaResult.ejections_remaining !== 8) {
+  if (codaResult.codaSet !== true || codaResult.ejectionsRemaining !== 8) {
     throw new Error('sing coda did not install an eight-ejection coda')
   }
   const verseOne = `Parity verse one ${Date.now()}\nline two /`
@@ -2500,24 +2518,24 @@ SELECT ?memory ?number WHERE {
     verse_index: 0,
     verse: `Parity counterpoint ${Date.now()}`,
   })
-  if (counterpointResult.total_voices !== 2 || counterpointResult.verse_index !== 0) {
+  if (counterpointResult.totalVoices !== 2 || counterpointResult.verseIndex !== 0) {
     throw new Error('sing counterpoint did not add a second voice to verse 0')
   }
   await callTool('sing', { graphId: songGraphId, mode: 'verse', verse: verseTwo })
   const ejectedVerse = await callTool('sing', { graphId: songGraphId, mode: 'verse', verse: verseThree })
   if (
-    ejectedVerse.verse_count !== 3
+    ejectedVerse.verseCount !== 3
     || ejectedVerse.ejected !== 1
-    || ejectedVerse.coda_ejections_remaining !== 7
-    || ejectedVerse.archive_doc_id !== 'geist-past-songs'
+    || ejectedVerse.codaEjectionsRemaining !== 7
+    || ejectedVerse.archiveDocId !== 'geist-past-songs'
   ) {
     throw new Error('sing did not keep a three-verse rolling window with coda ejection accounting')
   }
   const songAfterSing = await callTool('music', { graph_id: songGraphId })
   if (
-    songAfterSing.active_verse_count !== 3
+    songAfterSing.activeVerseCount !== 3
     || songAfterSing.coda !== codaText
-    || !(songAfterSing.counterpoint_parts ?? []).includes(1)
+    || !(songAfterSing.counterpointParts ?? []).includes(1)
     || !(songAfterSing.verses ?? []).some((verse) => String(verse).includes(verseThree))
   ) {
     throw new Error('music did not reflect verses, counterpoints, and coda after sing')
@@ -2546,7 +2564,7 @@ SELECT ?memory ?number WHERE {
   if (
     surfaceResult.type !== 'surface'
     || surfaceResult.actions?.[0]?.title !== 'The Song'
-    || surfaceResult.actions?.[0]?.block_id !== 'song-verse-0'
+    || surfaceResult.actions?.[0]?.blockId !== 'song-verse-0'
     || surfaceResult.actions?.[1]?.title !== 'missing-document-for-surface'
   ) {
     throw new Error('surface did not resolve local document titles and block references')
@@ -2569,10 +2587,10 @@ SELECT ?verse ?voiceCount WHERE {
   mcpNarrativeSurface = {
     checked: true,
     graphId: songGraphId,
-    initialActiveVerses: initialSong.active_verse_count,
-    activeVerses: songAfterSing.active_verse_count,
-    codaRemaining: songAfterSing.coda_ejections_remaining,
-    archiveDocumentId: ejectedVerse.archive_doc_id,
+    initialActiveVerses: initialSong.activeVerseCount,
+    activeVerses: songAfterSing.activeVerseCount,
+    codaRemaining: songAfterSing.codaEjectionsRemaining,
+    archiveDocumentId: ejectedVerse.archiveDocId,
     surfaceActions: surfaceResult.actions.length,
     rdfRows: songRdf.rows.length,
   }
@@ -2878,27 +2896,27 @@ SELECT ?verse ?voiceCount WHERE {
   }
 
   const firstDocument = (workspace.documents ?? [])
-    .find((document) => document.documentId || document.document_id || document.id)
+    .find((document) => document.documentId || document.id)
   if (firstDocument) {
-    const documentId = firstDocument.documentId ?? firstDocument.document_id ?? firstDocument.id
+    const documentId = firstDocument.documentId ?? firstDocument.id
     const digest = await callTool('document_digest', { graphId, documentId })
-    if (digest.metadata?.documentId !== documentId && digest.metadata?.document_id !== documentId) {
+    if (digest.metadata?.documentId !== documentId) {
       throw new Error(`document_digest returned wrong document id for ${documentId}`)
     }
 
     const blocks = await callTool('read_blocks', { graphId, documentId, limit: 1, includeIds: true })
     const firstBlock = blocks.blocks?.[0]
-    if (firstBlock?.blockId || firstBlock?.block_id) {
-      const blockId = firstBlock.blockId ?? firstBlock.block_id
+    if (firstBlock?.blockId) {
+      const blockId = firstBlock.blockId
       const block = await callTool('get_block', { graphId, documentId, blockId, format: 'text' })
-      const returnedBlockId = block.block?.blockId ?? block.block?.block_id
+      const returnedBlockId = block.block?.blockId
       if (returnedBlockId !== blockId) {
         throw new Error(`get_block returned wrong block id: expected ${blockId}, got ${returnedBlockId}`)
       }
       await callTool('query_blocks', {
         graphId,
         documentId,
-        blockType: block.block?.blockType ?? block.block?.block_type ?? firstBlock.blockType ?? firstBlock.block_type,
+        blockType: block.block?.blockType ?? firstBlock.blockType,
         limit: 1,
       })
     }
@@ -3250,7 +3268,7 @@ MCP write_document should roundtrip through TipTap XML, Y.Doc, RDF materializati
     if (
       !Array.isArray(mcpSearch.results)
       || !mcpSearch.results.some((result) =>
-        (result.documentId ?? result.document_id) === mcpWriteDocumentId
+        result.documentId === mcpWriteDocumentId
         && String(result.content ?? '').includes(mcpToken),
       )
     ) {
@@ -3275,10 +3293,10 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
       limit: 5,
     }))
     if (
-      documentHistory.snapshot_count < 2
+      documentHistory.snapshotCount < 2
       || !Array.isArray(documentHistory.snapshots)
-      || !documentHistory.snapshots[0]?.snapshot_id
-      || documentHistory.snapshots[0]?.tier_label !== '20 min'
+      || !documentHistory.snapshots[0]?.snapshotId
+      || documentHistory.snapshots[0]?.tierLabel !== '20 min'
     ) {
       throw new Error('get_document_history did not return local snapshots newest first')
     }
@@ -3286,10 +3304,10 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
     const firstSnapshotContent = await timedStep('mcpReadSnapshotMs', () => callTool('read_document_at_snapshot', {
       graphId,
       documentId: mcpWriteDocumentId,
-      snapshotId: oldestSnapshot.snapshot_id,
+      snapshotId: oldestSnapshot.snapshotId,
     }))
     if (
-      firstSnapshotContent.snapshot_id !== oldestSnapshot.snapshot_id
+      firstSnapshotContent.snapshotId !== oldestSnapshot.snapshotId
       || !String(firstSnapshotContent.content ?? '').includes(mcpToken)
       || String(firstSnapshotContent.content ?? '').includes(mcpHistoryToken)
     ) {
@@ -3299,8 +3317,8 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
       checked: true,
       graphId,
       documentId: mcpWriteDocumentId,
-      snapshotCount: documentHistory.snapshot_count,
-      oldestSnapshotId: oldestSnapshot.snapshot_id,
+      snapshotCount: documentHistory.snapshotCount,
+      oldestSnapshotId: oldestSnapshot.snapshotId,
       latestTier: documentHistory.snapshots[0].tier,
     }
     const historyBase = `${manifest.apiUrl}/v1/documents/${encodeURIComponent(graphId)}/${encodeURIComponent(mcpWriteDocumentId)}/snapshots`
@@ -3308,7 +3326,7 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
     if (
       !Array.isArray(apiHistory.snapshots)
       || apiHistory.snapshots.length < 2
-      || apiHistory.snapshots[0]?.snapshot_id !== documentHistory.snapshots[0].snapshot_id
+      || apiHistory.snapshots[0]?.snapshot_id !== documentHistory.snapshots[0].snapshotId
       || apiHistory.snapshots[0]?.doc_id !== mcpWriteDocumentId
       || apiHistory.snapshots[0]?.tier !== '20min'
     ) {
@@ -3319,7 +3337,7 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
       throw new Error('GET /v1/documents/{graph_id}/{doc_id}/snapshots/count returned an invalid count')
     }
     const apiSnapshotText = await timedStep('documentSnapshotTextMs', () => fetchTextResponse(
-      `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshot_id)}/text`,
+      `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshotId)}/text`,
       { headers: authHeaders },
     ))
     if (
@@ -3329,7 +3347,7 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
       throw new Error('GET /v1 document snapshot text did not return the requested historical content')
     }
     const apiSnapshotHtml = await timedStep('documentSnapshotHtmlMs', () => fetchTextResponse(
-      `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshot_id)}/html`,
+      `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshotId)}/html`,
       { headers: authHeaders },
     ))
     if (
@@ -3355,7 +3373,7 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
         throw new Error('POST /v1 document snapshots did not create a manual snapshot')
       }
       const autoDeleteAttempt = await fetchJsonAnyStatus(
-        `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshot_id)}`,
+        `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshotId)}`,
         { method: 'DELETE', headers: authHeaders },
       )
       if (autoDeleteAttempt.status !== 403) {
@@ -3369,7 +3387,7 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
         throw new Error('DELETE /v1 document snapshot did not delete a manual snapshot')
       }
       const copied = await fetchJsonResponse(
-        `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshot_id)}/copy`,
+        `${historyBase}/${encodeURIComponent(oldestSnapshot.snapshotId)}/copy`,
         {
           method: 'POST',
           headers: { ...authHeaders, 'Content-Type': 'application/json' },
@@ -3399,7 +3417,7 @@ MCP write_document second revision creates a local history snapshot. ${mcpHistor
       documentId: mcpWriteDocumentId,
       snapshotCount: apiHistory.snapshots.length,
       totalCount: apiHistoryCount.count,
-      oldestSnapshotId: oldestSnapshot.snapshot_id,
+      oldestSnapshotId: oldestSnapshot.snapshotId,
       manualSnapshotId: manualMutationResult.manualSnapshotId,
       copiedSnapshotId: manualMutationResult.copiedSnapshotId,
     }
@@ -3448,7 +3466,7 @@ Trailing paragraph for stability.`,
     if (!paragraphBlock) {
       throw new Error('block-smoke seed could not find paragraph block to edit')
     }
-    const paragraphBlockId = paragraphBlock.blockId ?? paragraphBlock.block_id
+    const paragraphBlockId = paragraphBlock.blockId
 
     const inserted = await timedStep('blockInsertMs', () => callTool('insert_blocks', {
       graphId,
@@ -3458,10 +3476,10 @@ Trailing paragraph for stability.`,
       blockId: paragraphBlockId,
       position: 'after',
     }))
-    if (!inserted.success || !Array.isArray(inserted.block_ids) || inserted.block_ids.length < 1) {
+    if (!inserted.success || !Array.isArray(inserted.blockIds) || inserted.blockIds.length < 1) {
       throw new Error('insert_blocks did not return new block ids')
     }
-    const insertedBlockId = inserted.block_ids[0]
+    const insertedBlockId = inserted.blockIds[0]
 
     const afterInsert = await callTool('read_blocks', {
       graphId,
@@ -3473,7 +3491,7 @@ Trailing paragraph for stability.`,
     if ((afterInsert.blocks ?? []).length !== seededBlockList.length + 1) {
       throw new Error('insert_blocks did not increase the block count by 1')
     }
-    if (!(afterInsert.blocks ?? []).some((block) => (block.blockId ?? block.block_id) === insertedBlockId)) {
+    if (!(afterInsert.blocks ?? []).some((block) => block.blockId === insertedBlockId)) {
       throw new Error('insert_blocks new block id not visible in read_blocks projection')
     }
 
@@ -3495,7 +3513,7 @@ Trailing paragraph for stability.`,
         { type: 'insert', offset: 19, text: 'er' },
       ],
     }))
-    if (!edited.success || edited.length_after !== edited.length_before + 2) {
+    if (!edited.success || edited.lengthAfter !== edited.lengthBefore + 2) {
       throw new Error('edit_block_text did not grow the block text by inserted-character count')
     }
     const afterEdit = await callTool('read_blocks', {
@@ -3506,7 +3524,7 @@ Trailing paragraph for stability.`,
       format: 'text',
     })
     const editedParagraph = (afterEdit.blocks ?? []).find(
-      (block) => (block.blockId ?? block.block_id) === paragraphBlockId,
+      (block) => block.blockId === paragraphBlockId,
     )
     if (!editedParagraph || !/quick brown foxer\./.test(String(editedParagraph.content ?? ''))) {
       throw new Error(
@@ -3591,21 +3609,21 @@ Trailing paragraph for stability.`,
       tags: ['Decision', '#parity'],
     }))
     if (
-      (valuedBlock.document_id ?? valuedBlock.documentId) !== blockSmokeDocumentId
-      || (valuedBlock.block_id ?? valuedBlock.blockId) !== paragraphBlockId
+      valuedBlock.documentId !== blockSmokeDocumentId
+      || (valuedBlock.blockId) !== paragraphBlockId
       || !(valuedBlock.tags ?? []).includes('decision')
       || !(valuedBlock.tags ?? []).includes('parity')
     ) {
       throw new Error('value did not return a valid cumulative block valuation')
     }
-    assertApprox('value raw_importance_sum', valuedBlock.raw_importance_sum ?? valuedBlock.rawImportanceSum, 4)
-    assertApprox('value cumulative_importance', valuedBlock.cumulative_importance ?? valuedBlock.cumulativeImportance, Math.log2(5))
-    assertApprox('value raw_valence_sum', valuedBlock.raw_valence_sum ?? valuedBlock.rawValenceSum, 2)
-    assertApprox('value cumulative_valence', valuedBlock.cumulative_valence ?? valuedBlock.cumulativeValence, Math.log2(3))
+    assertApprox('value raw_importance_sum', valuedBlock.rawImportanceSum, 4)
+    assertApprox('value cumulative_importance', valuedBlock.cumulativeImportance, Math.log2(5))
+    assertApprox('value raw_valence_sum', valuedBlock.rawValenceSum, 2)
+    assertApprox('value cumulative_valence', valuedBlock.cumulativeValence, Math.log2(3))
     if (
-      Number(valuedBlock.importance_count ?? valuedBlock.importanceCount ?? 0) !== 1
-      || Number(valuedBlock.valence_count ?? valuedBlock.valenceCount ?? 0) !== 1
-      || Number(valuedBlock.valuation_count ?? valuedBlock.valuationCount ?? 0) !== 2
+      Number(valuedBlock.importanceCount ?? 0) !== 1
+      || Number(valuedBlock.valenceCount ?? 0) !== 1
+      || Number(valuedBlock.valuationCount ?? 0) !== 2
     ) {
       throw new Error('value did not track per-field valuation counts')
     }
@@ -3613,9 +3631,9 @@ Trailing paragraph for stability.`,
     const valuesConfig = await timedStep('mcpGetValuesMs', () => callTool('get_values', { graphId }))
     if (
       valuesConfig.source !== 'local-value-store'
-      || !valuesConfig.importance_prompt
-      || typeof valuesConfig.weights?.importance_weight !== 'number'
-      || typeof valuesConfig.weights?.half_life_days !== 'number'
+      || !valuesConfig.importancePrompt
+      || typeof valuesConfig.weights?.importanceWeight !== 'number'
+      || typeof valuesConfig.weights?.halfLifeDays !== 'number'
     ) {
       throw new Error('get_values did not return the local valuation config')
     }
@@ -3628,15 +3646,15 @@ Trailing paragraph for stability.`,
       limit: 5,
     }))
     const valuedRow = (blockValues.blocks ?? []).find(
-      (block) => (block.block_id ?? block.blockId) === paragraphBlockId,
+      (block) => block.blockId === paragraphBlockId,
     )
-    if (!valuedRow || Number(valuedRow.composite_score ?? valuedRow.compositeScore ?? 0) <= 0) {
+    if (!valuedRow || Number(valuedRow.compositeScore ?? 0) <= 0) {
       throw new Error('get_block_values did not return the valued block')
     }
-    assertApprox('get_block_values raw_importance_sum', valuedRow.raw_importance_sum ?? valuedRow.rawImportanceSum, 4)
-    assertApprox('get_block_values cumulative_importance', valuedRow.cumulative_importance ?? valuedRow.cumulativeImportance, Math.log2(5))
-    assertApprox('get_block_values raw_valence_sum', valuedRow.raw_valence_sum ?? valuedRow.rawValenceSum, 2)
-    assertApprox('get_block_values cumulative_valence', valuedRow.cumulative_valence ?? valuedRow.cumulativeValence, Math.log2(3))
+    assertApprox('get_block_values raw_importance_sum', valuedRow.rawImportanceSum, 4)
+    assertApprox('get_block_values cumulative_importance', valuedRow.cumulativeImportance, Math.log2(5))
+    assertApprox('get_block_values raw_valence_sum', valuedRow.rawValenceSum, 2)
+    assertApprox('get_block_values cumulative_valence', valuedRow.cumulativeValence, Math.log2(3))
 
     const importantBlocks = await timedStep('mcpGetImportantBlocksMs', () => callTool('get_important_blocks', {
       graphId,
@@ -3645,7 +3663,7 @@ Trailing paragraph for stability.`,
       limit: 5,
     }))
     const importantRow = (importantBlocks.blocks ?? []).find(
-      (block) => (block.block_id ?? block.blockId) === paragraphBlockId,
+      (block) => block.blockId === paragraphBlockId,
     )
     if (
       !importantRow
@@ -3733,7 +3751,7 @@ Trailing paragraph for stability.`,
       || Number(userValuedRow.user_importance ?? userValuedRow.userImportance ?? -1) !== 5
       || Number(userValuedRow.user_valence ?? userValuedRow.userValence ?? -1) !== 4
       || Number(userValuedRow.composite_score ?? userValuedRow.compositeScore ?? 0)
-        <= Number(valuedRow.composite_score ?? valuedRow.compositeScore ?? 0)
+        <= Number(valuedRow.compositeScore ?? 0)
     ) {
       throw new Error('PUT /salience/{graph_id}/blocks/user-value did not apply the user overlay')
     }
@@ -3759,9 +3777,9 @@ Trailing paragraph for stability.`,
       workspace_depth: 1,
     })
     if (
-      valuedContextBundle.important_blocks?.source !== 'local-value-store'
-      || !(valuedContextBundle.important_blocks?.blocks ?? []).some((block) =>
-        (block.block_id ?? block.blockId) === paragraphBlockId
+      valuedContextBundle.importantBlocks?.source !== 'local-value-store'
+      || !(valuedContextBundle.importantBlocks?.blocks ?? []).some((block) =>
+        block.blockId === paragraphBlockId
         && String(block.content ?? block.text ?? '').includes('quick brown foxer'),
       )
     ) {
@@ -3774,15 +3792,15 @@ Trailing paragraph for stability.`,
       topValued: 3,
     })
     if (
-      !(valuedDigest.valuation_summary?.top_valued ?? []).some((block) =>
-        (block.block_id ?? block.blockId) === paragraphBlockId
+      !(valuedDigest.valuationSummary?.topValued ?? []).some((block) =>
+        block.blockId === paragraphBlockId
         && String(block.content ?? '').includes('quick brown foxer'),
       )
     ) {
       throw new Error('document_digest did not expose top valued local blocks')
     }
 
-    const historyCountBeforeRevaluate = Number(valuesConfig.history_count ?? valuesConfig.historyCount ?? 0)
+    const historyCountBeforeRevaluate = Number(valuesConfig.historyCount ?? 0)
     const revaluated = await timedStep('mcpRevaluateMs', () => callTool('revaluate', {
       graphId,
       importancePrompt: 'Parity harness importance prompt.',
@@ -3794,9 +3812,9 @@ Trailing paragraph for stability.`,
       || !(revaluated.updated ?? []).includes('importance_prompt')
       || !(revaluated.updated ?? []).includes('valence_prompt')
       || !(revaluated.updated ?? []).includes('weights')
-      || Number(revaluated.config?.history_count ?? revaluated.config?.historyCount ?? 0) !== historyCountBeforeRevaluate + 1
-      || Number(revaluated.config?.weights?.importance_weight ?? 0) !== 0.5
-      || Number(revaluated.config?.weights?.half_life_days ?? 0) !== 14
+      || Number(revaluated.config?.historyCount ?? 0) !== historyCountBeforeRevaluate + 1
+      || Number(revaluated.config?.weights?.importanceWeight ?? 0) !== 0.5
+      || Number(revaluated.config?.weights?.halfLifeDays ?? 0) !== 14
     ) {
       throw new Error('revaluate did not archive and update the valuation configuration')
     }
@@ -3847,11 +3865,11 @@ SELECT ?value ?rawImportance ?cumulativeImportance ?rawValence ?userImportance W
       graphId,
       documentId: blockSmokeDocumentId,
       blockId: paragraphBlockId,
-      rawImportanceSum: valuedRow.raw_importance_sum ?? valuedRow.rawImportanceSum,
-      cumulativeImportance: valuedRow.cumulative_importance ?? valuedRow.cumulativeImportance,
+      rawImportanceSum: valuedRow.rawImportanceSum,
+      cumulativeImportance: valuedRow.cumulativeImportance,
       compositeScore: userValuedRow.composite_score ?? userValuedRow.compositeScore,
       activeForgottenRawImportance: activeForgetRow.raw_importance_sum ?? activeForgetRow.rawImportanceSum,
-      historyCount: revaluated.config?.history_count ?? revaluated.config?.historyCount,
+      historyCount: revaluated.config?.historyCount,
       importantCount: (importantBlocks.blocks ?? []).length,
       salienceCount: salienceParagraphValues.count,
       rdfRows: valuationRdf.rows.length,
@@ -3872,7 +3890,7 @@ SELECT ?value ?rawImportance ?cumulativeImportance ?rawValence ?userImportance W
       includeIds: true,
       format: 'text',
     })
-    if ((afterDelete.blocks ?? []).some((block) => (block.blockId ?? block.block_id) === insertedBlockId)) {
+    if ((afterDelete.blocks ?? []).some((block) => block.blockId === insertedBlockId)) {
       throw new Error('delete_blocks left the inserted block visible in read_blocks')
     }
 
@@ -3885,7 +3903,7 @@ SELECT ?value ?rawImportance ?cumulativeImportance ?rawValence ?userImportance W
       seededBlocks: seededBlockList.length,
       insertedBlockId,
       paragraphBlockId,
-      finalLengthDelta: edited.length_after - edited.length_before,
+      finalLengthDelta: edited.lengthAfter - edited.lengthBefore,
     }
 
     const hostedBlocks = await fetchJson(
@@ -5402,7 +5420,7 @@ const batch = true
         }),
       },
     )
-    const sourceBlockId = firstBlock?.blockId ?? firstBlock?.block_id ?? null
+    const sourceBlockId = firstBlock?.blockId ?? null
     const createdWire = await fetchJson(
       `${manifest.apiUrl}/wires/${encodeURIComponent(graphId)}/document/${encodeURIComponent(documentId)}`,
       {
@@ -5507,7 +5525,7 @@ const batch = true
       checked: true,
       graphId,
       documentId,
-      blockCount: blocks.total_blocks ?? blocks.totalBlocks ?? 0,
+      blockCount: blocks.total ?? 0,
       predicateCount: predicates.count ?? predicates.predicates.length,
       wireCount: wires.count ?? wires.wires.length,
     }
