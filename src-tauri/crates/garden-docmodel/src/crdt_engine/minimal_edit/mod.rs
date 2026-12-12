@@ -20,6 +20,7 @@ pub mod attrs;
 pub mod emit;
 pub mod ids;
 pub mod md_image;
+pub mod merge;
 pub mod model;
 pub mod plan;
 pub mod rebase;
@@ -36,6 +37,8 @@ mod emit_tests;
 mod ids_tests;
 #[cfg(test)]
 mod md_image_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

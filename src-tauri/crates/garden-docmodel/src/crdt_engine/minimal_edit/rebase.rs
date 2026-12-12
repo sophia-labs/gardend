@@ -21,20 +21,28 @@ use super::{md_image, MARKDOWN_IMAGES};
 
 /// The base side of the base<->desired alignment: a `DesSide` that also knows the markdown image of its
 /// nodes, so a markdown write that sends back "> ⧉ Class — Title <iri>" for a base objectEmbed matches it.
-struct BaseSide<'a> {
+pub(super) struct BaseSide<'a> {
     inner: DesSide<'a>,
     policy: &'a WritePolicy,
     images: Vec<OnceCell<Image>>,
 }
 
 impl<'a> BaseSide<'a> {
-    fn new(children: &'a [DesiredChild], policy: &'a WritePolicy) -> Self {
+    pub(super) fn new(children: &'a [DesiredChild], policy: &'a WritePolicy) -> Self {
         let inner = DesSide::new(children, policy);
         let images = (0..inner.segs.len()).map(|_| OnceCell::new()).collect();
         BaseSide {
             inner,
             policy,
             images,
+        }
+    }
+
+    /// The index in the base children list of a Node segment.
+    pub(super) fn child_index(&self, seg: usize) -> Option<usize> {
+        match self.inner.segs.get(seg) {
+            Some(Seg::Node(index)) => Some(*index),
+            _ => None,
         }
     }
 
@@ -82,7 +90,7 @@ impl Side for BaseSide<'_> {
 
 /// Where each top-level child of `base` lives in `current` (same lineage: block id; an id-less base block
 /// falls back to the first unclaimed current block with the same tag and hash).
-fn lineage(base: &[DesiredChild], current: &[CurrentChild]) -> (Vec<Option<usize>>, Vec<bool>) {
+pub(super) fn lineage(base: &[DesiredChild], current: &[CurrentChild]) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, child) in current.iter().enumerate() {
         if let CurrentChild::Element(node) = child {
