@@ -386,6 +386,9 @@ const GAP_SCAN_LIMIT: usize = 4 * MAX_CANDIDATES;
 fn signature(profile: &Profile, df: &BTreeMap<u64, u32>) -> Vec<u64> {
     let mut distinct: Vec<u64> = profile.tokens().to_vec();
     distinct.dedup();
+    // A token held by one block only can never lead to another block: the signature is drawn from the tokens
+    // that two or more unmatched blocks share, rarest first (the changed words are the rare ones).
+    distinct.retain(|token| df.get(token).copied().unwrap_or(0) >= 2);
     distinct.sort_by_key(|token| (df.get(token).copied().unwrap_or(0), *token));
     distinct.truncate(SIGNATURE_TOKENS);
     distinct
@@ -398,7 +401,7 @@ fn distance(a: usize, b: usize) -> usize {
 impl Candidates {
     /// Score the plausible pairs between `a_items` and `b_items` (same class only).
     ///
-    /// A desired item is offered the current items that share one of its rarest tokens (the most shared
+    /// A desired item is offered the current items that share one of its rarest shared tokens (the most shared
     /// first), then the nearest current items in its own gap, at most `MAX_CANDIDATES` in all.
     pub fn build(a_items: &[Item<'_>], b_items: &[Item<'_>]) -> Candidates {
         let mut a_order: Vec<usize> = (0..a_items.len()).collect();

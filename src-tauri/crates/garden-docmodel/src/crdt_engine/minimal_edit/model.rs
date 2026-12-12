@@ -282,7 +282,7 @@ pub fn read_children<T: ReadTxn, P: XmlFragment>(
     out
 }
 
-fn read_element<T: ReadTxn>(
+pub fn read_element<T: ReadTxn>(
     txn: &T,
     element: yrs::XmlElementRef,
     policy: &WritePolicy,

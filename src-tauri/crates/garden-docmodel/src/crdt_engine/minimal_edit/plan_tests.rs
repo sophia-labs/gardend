@@ -257,6 +257,7 @@ const ALL_CASES: &[&str] = &[
     "interior",
     "edge",
     "front",
+    "retag",
 ];
 
 fn comment_mark() -> Value {
@@ -503,6 +504,12 @@ fn case(name: &str) -> Case {
             des: vec![para("fresh", vec![text("Xabcd")])],
             policy: markdown_policy(&["fresh"]),
         },
+        "retag" => Case {
+            cur: vec![para("h", vec![marked("quoted words", comment_mark())])],
+            des: vec![json!({"type": "heading", "attrs": {"level": 2, "data-block-id": "h"},
+                             "content": [marked("quoted words", comment_mark())]})],
+            policy: tiptap,
+        },
         other => panic!("unknown case {other}"),
     }
 }
@@ -567,12 +574,117 @@ fn insert_at_top_is_one_insert() {
 }
 
 #[test]
-fn move_is_remove_plus_insert() {
+fn move_keeps_the_block_through_a_rebuild() {
     let plan = plan_case("move");
-    // Yjs has no XmlFragment move: C and B stay, A leaves at the top and arrives at the bottom. (A5 turns the
-    // arrival into a Rebuild that carries A's own node.)
-    assert_eq!(kinds(&plan.steps), vec!["keep", "keep", "node", "remove"]);
-    assert_eq!(plan.steps[3], Step::Remove(1));
+    // Yjs has no XmlFragment move: B and C stay, A leaves at the top and a copy of A arrives at the bottom.
+    assert_eq!(kinds(&plan.steps), vec!["remove", "keep", "keep", "rebuild"]);
+    assert_eq!(plan.steps[0], Step::Remove(1));
+    let Step::Rebuild(rebuild) = &plan.steps[3] else {
+        panic!("{:?}", plan.steps[3]);
+    };
+    // The copy is the current node: its own id and text, not a freshly minted block.
+    assert_eq!(rebuild.json["attrs"]["data-block-id"], "A");
+    assert_eq!(rebuild.json["content"][0]["text"], "alpha");
+    assert_eq!(plan.summary.inserted, 1);
+    assert_eq!(plan.summary.removed, 1);
+    assert_eq!(plan.summary.kept, 2);
+}
+
+#[test]
+fn a6_paragraph_to_heading_keeps_id_and_comment_mark() {
+    let plan = plan_case("retag");
+    assert_eq!(kinds(&plan.steps), vec!["remove", "rebuild"]);
+    let Step::Rebuild(rebuild) = &plan.steps[1] else {
+        panic!("{:?}", plan.steps[1]);
+    };
+    assert_eq!(rebuild.json["type"], "heading");
+    assert_eq!(rebuild.json["attrs"]["data-block-id"], "h");
+    assert_eq!(rebuild.json["attrs"]["level"], 2);
+    let marks = &rebuild.json["content"][0]["marks"];
+    assert_eq!(marks[0]["type"], "commentMark");
+    assert_eq!(marks[0]["attrs"]["commentId"], "c1");
+}
+
+#[test]
+fn a12_table_rows_reordered_keep_their_cell_paragraph_ids() {
+    let row = |id: &str, word: &str| {
+        json!({"type": "tableRow", "content": [
+            {"type": "tableCell", "content": [p(id, word)]}]})
+    };
+    let table = |rows: Vec<Value>| {
+        json!({"type": "table", "attrs": {"data-block-id": "t"}, "content": rows})
+    };
+    let cur = vec![table(vec![
+        row("p1", "one"),
+        row("p2", "two"),
+        row("p3", "three"),
+    ])];
+    let des = vec![table(vec![
+        row("p3", "three"),
+        row("p1", "one"),
+        row("p2", "two"),
+    ])];
+    let plan = plan_of(&cur, &des, &tiptap_policy());
+    assert_eq!(kinds(&plan.steps), vec!["patch"]);
+    let rows = children_of(patch_at(&plan, 0));
+    assert_eq!(kinds(rows), vec!["rebuild", "keep", "keep", "remove"]);
+    let Step::Rebuild(rebuild) = &rows[0] else {
+        panic!("{:?}", rows[0]);
+    };
+    assert_eq!(
+        rebuild.json["content"][0]["content"][0]["attrs"]["data-block-id"],
+        "p3"
+    );
+}
+
+#[test]
+fn a14_code_block_with_three_changed_lines_keeps_its_id() {
+    let code = |changed: bool| {
+        let lines: Vec<String> = (0..200)
+            .map(|i| {
+                if changed && i % 70 == 0 {
+                    format!("let changed_{i} = {i};")
+                } else {
+                    format!("let value_{i} = {i};")
+                }
+            })
+            .collect();
+        json!({"type": "codeBlock", "attrs": {"data-block-id": "code"},
+               "content": [text(&lines.join("\n"))]})
+    };
+    let pairs = align_of(
+        &[code(false)],
+        &[json!({"type": "codeBlock", "attrs": {"data-block-id": "m0"},
+                 "content": [text(&code(true)["content"][0]["text"].as_str().unwrap().to_string())]})],
+        &minted_policy(&["m0".to_string()]),
+    );
+    assert_eq!(pairs, vec![Pair::Modified(0, 0)]);
+}
+
+#[test]
+fn a11_a_big_block_moved_and_edited_keeps_its_id() {
+    let words = |from: usize, to: usize, prefix: &str| -> String {
+        (from..to)
+            .map(|i| format!("{prefix}{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let big = p("big", &words(0, 1500, "w"));
+    // One third of the words change; the block also moves below a small one.
+    let big_edited = p("m1", &format!("{} {}", words(0, 1000, "w"), words(1000, 1500, "x")));
+    let cur = vec![big, p("small", "a small block of its own")];
+    let des = vec![p("m0", "a small block of its own"), big_edited];
+    let minted = ["m0".to_string(), "m1".to_string()];
+    let pairs = align_of(&cur, &des, &minted_policy(&minted));
+    assert_pairs_cover(&pairs, 2, 2);
+    assert_eq!(
+        pairs,
+        vec![
+            Pair::MovedFrom(0),
+            Pair::Equal(1, 0),
+            Pair::MovedTo { a: 0, b: 1 },
+        ]
+    );
 }
 
 #[test]
@@ -1133,7 +1245,7 @@ fn assert_pairs_cover(pairs: &[Pair], na: usize, nb: usize) {
     let mut a_seen = vec![false; na];
     let mut b_seen = vec![false; nb];
     let (mut last_a, mut last_b): (Option<usize>, Option<usize>) = (None, None);
-    let mut take_a = |i: usize, seen: &mut Vec<bool>, last: &mut Option<usize>| {
+    let take_a = |i: usize, seen: &mut Vec<bool>, last: &mut Option<usize>| {
         assert!(!seen[i], "current segment {i} covered twice: {pairs:?}");
         seen[i] = true;
         assert!(
@@ -1142,7 +1254,7 @@ fn assert_pairs_cover(pairs: &[Pair], na: usize, nb: usize) {
         );
         *last = Some(i);
     };
-    let mut take_b = |range: std::ops::Range<usize>, seen: &mut Vec<bool>, last: &mut Option<usize>| {
+    let take_b = |range: std::ops::Range<usize>, seen: &mut Vec<bool>, last: &mut Option<usize>| {
         for j in range {
             assert!(!seen[j], "desired segment {j} covered twice: {pairs:?}");
             seen[j] = true;

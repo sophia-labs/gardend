@@ -12,7 +12,8 @@ use super::seqdiff::{common_affixes, longest_increasing_pairs, myers_by, Edit};
 use super::similarity::{self, pair_class, Candidates, Item, PairClass, Profile};
 use super::types::{
     AtomImage, CurrentChild, CurrentFragment, CurrentNode, DesiredChild, DesiredFragment,
-    DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Seg, Side,
+    DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Rebuild, Seg,
+    Side,
     SourceFormat, Step, TextOp, TextRun, Unit, UnitKey, UnitOrigin, WritePolicy,
 };
 use super::{
@@ -689,6 +690,63 @@ fn coalesce(steps: Vec<Step>) -> Vec<Step> {
     out
 }
 
+/// The `Rebuild` step that brings `cur` to `des`'s place: a copy of the current node (retagged when the tags
+/// differ), patched toward `des` by the emitter. With `keep_current` the copy is its own target: a markdown
+/// image move states no change to the node.
+fn rebuild_step(
+    cur: &CurrentNode,
+    des: &DesiredNode,
+    policy: &WritePolicy,
+    shared_policy: &mut Option<Arc<WritePolicy>>,
+    keep_current: bool,
+) -> Step {
+    let arc = shared_policy
+        .get_or_insert_with(|| Arc::new(policy.clone()))
+        .clone();
+    let desired = if keep_current {
+        match model::current_child_to_desired(&CurrentChild::Element(cur.clone()), policy) {
+            DesiredChild::Element(node) => node,
+            DesiredChild::Text(_) => des.clone(),
+        }
+    } else {
+        des.clone()
+    };
+    Step::Rebuild(Box::new(Rebuild {
+        json: copy_json(cur, des, keep_current),
+        desired,
+        policy: arc,
+    }))
+}
+
+/// A copy of `cur` as builder JSON. Retagged: the new tag, the id attributes of the old node and the desired
+/// node's own attributes (attributes of the old tag do not survive); the content is kept as it is.
+fn copy_json(cur: &CurrentNode, des: &DesiredNode, keep_current: bool) -> Value {
+    let mut json = model::current_node_json(cur);
+    if cur.tag == des.tag || keep_current {
+        return json;
+    }
+    if let Value::Object(object) = &mut json {
+        object.insert("type".to_string(), Value::String(des.tag.clone()));
+        let mut node_attrs = serde_json::Map::new();
+        for key in attrs::ID_ATTRS {
+            if let Some(value) = cur.attrs.get(*key).filter(|value| !value.is_null()) {
+                node_attrs.insert((*key).to_string(), value.clone());
+            }
+        }
+        for (key, value) in &des.attrs {
+            if !value.is_null() && !attrs::ID_ATTRS.contains(&key.as_str()) {
+                node_attrs.insert(key.clone(), value.clone());
+            }
+        }
+        if node_attrs.is_empty() {
+            object.remove("attrs");
+        } else {
+            object.insert("attrs".to_string(), Value::Object(node_attrs));
+        }
+    }
+    json
+}
+
 /// The step stream for one parent's children.
 pub fn plan_children(
     current: &[CurrentChild],
@@ -699,6 +757,8 @@ pub fn plan_children(
     let des_side = DesSide::new(desired, policy);
     let pairs = align(&cur_side, &des_side, policy);
     let mut steps: Vec<Step> = Vec::new();
+    // One shared copy of the policy for every Rebuild this call makes.
+    let mut shared_policy: Option<Arc<WritePolicy>> = None;
     for pair in pairs {
         match pair {
             Pair::Equal(a, _) | Pair::KeptUnstated(a) | Pair::EqualImage { a, .. } => {
@@ -713,14 +773,32 @@ pub fn plan_children(
             Pair::Added(b) => {
                 steps.extend(insert_steps(desired, seg_children(&des_side.segs[b])));
             }
-            // A1 scaffolding: `align` does not produce moves yet (A4 does), and A5 turns `MovedTo` into a
-            // `Rebuild`. Until then a move is what it always was: remove here, insert the desired JSON there.
+            // The source of a move: the block leaves here. Its `MovedTo` brings a copy, id and marks included.
             Pair::MovedFrom(a) => {
                 let count = seg_children(&cur_side.segs[a]).len();
                 steps.push(Step::Remove(count as u32));
             }
-            Pair::MovedTo { b, .. } => {
-                steps.extend(insert_steps(desired, seg_children(&des_side.segs[b])));
+            Pair::MovedTo { a, b } => {
+                let moved = match (&cur_side.segs[a], &des_side.segs[b]) {
+                    (Seg::Node(i), Seg::Node(j)) => match (&current[*i], &desired[*j]) {
+                        (CurrentChild::Element(cur), DesiredChild::Element(des))
+                            if pair_class(&cur.tag) == pair_class(&des.tag) =>
+                        {
+                            // A markdown write that sent back the node's markdown image states no change.
+                            let image_move = policy.format == SourceFormat::Markdown
+                                && cur.hash != des.hash
+                                && matches!(cur_side.image(a),
+                                    Some(Image::Nodes { hash, count: 1 }) if *hash == des.hash);
+                            Some(rebuild_step(cur, des, policy, &mut shared_policy, image_move))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match moved {
+                    Some(step) => steps.push(step),
+                    None => steps.extend(insert_steps(desired, seg_children(&des_side.segs[b]))),
+                }
             }
             Pair::Modified(a, b) => {
                 let seg_a = &cur_side.segs[a];
@@ -735,8 +813,16 @@ pub fn plan_children(
                                 None => steps.push(Step::Keep),
                             }
                         }
+                        (CurrentChild::Element(cur), DesiredChild::Element(des))
+                            if pair_class(&cur.tag) == pair_class(&des.tag) =>
+                        {
+                            // Y.XmlElement tags are immutable: insert a retagged copy of the node (same id,
+                            // same text and marks) and patch it, then remove the original.
+                            steps.push(Step::Remove(1));
+                            steps.push(rebuild_step(cur, des, policy, &mut shared_policy, false));
+                        }
                         _ => {
-                            // Y.XmlElement tags are immutable: replace.
+                            // Another kind of block altogether: replace.
                             steps.push(Step::Remove(1));
                             steps.extend(insert_steps(desired, *j..*j + 1));
                         }

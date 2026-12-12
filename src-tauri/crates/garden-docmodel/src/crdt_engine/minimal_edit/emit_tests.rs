@@ -5,6 +5,7 @@
 //! Everything runs on real yrs Docs built by `builder::ydoc_from_tiptap_json`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use yrs::branch::{Branch, BranchID};
@@ -15,10 +16,10 @@ use yrs::{
 };
 
 use super::emit::{emit_fragment, validate_plan};
-use super::model::read_fragment;
+use super::model::{current_node_json, desired_from_tiptap_nodes, read_fragment};
 use super::types::{
-    CurrentFragment, EmitStats, FragmentPlan, NodePatch, RawMarks, Step, TextOp, TextRun,
-    WritePolicy,
+    CurrentChild, CurrentFragment, DesiredChild, DesiredNode, EmitStats, FragmentPlan, NodePatch,
+    RawMarks, Rebuild, Step, TextOp, TextRun, WritePolicy,
 };
 use crate::crdt_engine::builder::{insert_node_at, ydoc_from_tiptap_json};
 use crate::crdt_engine::projection::ydoc_to_tiptap_json;
@@ -706,5 +707,149 @@ fn concurrent_person_insert_in_untouched_range_of_patched_block_survives() {
             "PRE Hello bold NEW new world!",
             "the agent's change and all three of the person's inserts"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// W3 step A6: Rebuild (moves and retags that keep the id and the comment marks)
+// ---------------------------------------------------------------------------------------------
+
+fn commented(t: &str) -> Value {
+    json!({"type": "text", "text": t,
+           "marks": [{"type": "commentMark", "attrs": {"commentId": "c1"}}]})
+}
+
+fn desired_node(node: &Value) -> DesiredNode {
+    let fragment = desired_from_tiptap_nodes(std::slice::from_ref(node), &WritePolicy::restore());
+    match fragment.children.into_iter().next() {
+        Some(DesiredChild::Element(node)) => node,
+        other => panic!("not an element: {other:?}"),
+    }
+}
+
+/// A Rebuild of current child `index` (a copy of it) toward `desired`.
+fn rebuild_of(cur: &CurrentFragment, index: usize, desired: &Value) -> Step {
+    let CurrentChild::Element(node) = &cur.children[index] else {
+        panic!("child {index} is not an element");
+    };
+    Step::Rebuild(Box::new(Rebuild {
+        json: current_node_json(node),
+        desired: desired_node(desired),
+        policy: Arc::new(WritePolicy::restore()),
+    }))
+}
+
+fn mark_names(block: &Value) -> Vec<Vec<String>> {
+    runs(block).into_iter().map(|(_, marks)| marks).collect()
+}
+
+#[test]
+fn a_moved_block_keeps_its_id_and_its_comment_mark() {
+    let a = para("a", vec![commented("alpha")]);
+    let doc = doc_of(vec![a.clone(), para("b", vec![text("beta")])]);
+    let (stats, _) = emit_on(&doc, |cur| {
+        vec![Step::Remove(1), Step::Keep, rebuild_of(cur, 0, &a)]
+    })
+    .unwrap();
+    assert_eq!(block(&doc, 0)["attrs"]["data-block-id"], "b");
+    let moved = block(&doc, 1);
+    assert_eq!(moved["attrs"]["data-block-id"], "a");
+    assert_eq!(runs(&moved), vec![run("alpha", &["commentMark"])]);
+    assert_eq!(moved["content"][0]["marks"][0]["attrs"]["commentId"], "c1");
+    // The final index of the block the plan did not keep.
+    assert_eq!(stats.touched_top_level, vec![1]);
+}
+
+#[test]
+fn a_retagged_block_keeps_its_id_and_its_comment_mark() {
+    let doc = doc_of(vec![para("a", vec![commented("quoted words")])]);
+    let heading = json!({"type": "heading", "attrs": {"data-block-id": "a", "level": 2},
+                         "content": [commented("quoted words")]});
+    let (stats, _) = emit_on(&doc, |cur| {
+        let CurrentChild::Element(_) = &cur.children[0] else {
+            panic!("element expected");
+        };
+        vec![
+            Step::Remove(1),
+            Step::Rebuild(Box::new(Rebuild {
+                json: heading.clone(),
+                desired: desired_node(&heading),
+                policy: Arc::new(WritePolicy::restore()),
+            })),
+        ]
+    })
+    .unwrap();
+    let after = block(&doc, 0);
+    assert_eq!(after["type"], "heading");
+    assert_eq!(after["attrs"]["data-block-id"], "a");
+    assert_eq!(after["attrs"]["level"], 2);
+    assert_eq!(runs(&after), vec![run("quoted words", &["commentMark"])]);
+    assert_eq!(stats.touched_top_level, vec![0]);
+}
+
+#[test]
+fn a_rebuilt_copy_is_patched_toward_the_desired_node() {
+    // Moved and edited: the copy arrives with its comment mark, and the edit is applied to it in the same
+    // transaction as a text delta.
+    let doc = doc_of(vec![
+        para("a", vec![commented("alpha")]),
+        para("b", vec![text("beta")]),
+    ]);
+    let wanted = para("a", vec![commented("alpha"), text(" and more")]);
+    emit_on(&doc, |cur| {
+        vec![Step::Remove(1), Step::Keep, rebuild_of(cur, 0, &wanted)]
+    })
+    .unwrap();
+    let moved = block(&doc, 1);
+    assert_eq!(block_text(&moved), "alpha and more");
+    assert_eq!(mark_names(&moved), vec![vec!["commentMark".to_string()], vec![]]);
+    assert_eq!(moved["attrs"]["data-block-id"], "a");
+}
+
+#[test]
+fn touched_top_level_lists_what_the_plan_did_not_keep() {
+    let doc = doc_of(vec![
+        para("a", vec![text("one")]),
+        para("b", vec![text("two")]),
+        para("c", vec![text("three")]),
+    ]);
+    let (stats, _) = emit_on(&doc, |_| {
+        vec![
+            Step::Keep,
+            Step::Patch(NodePatch {
+                set: vec![("indent".to_string(), json!(1))],
+                remove: vec![],
+                children: None,
+            }),
+            Step::InsertNode(para("n", vec![text("new")])),
+            Step::Keep,
+        ]
+    })
+    .unwrap();
+    assert_eq!(stats.touched_top_level, vec![1, 2]);
+    // An all-Keep plan touches nothing.
+    let doc = doc_of(vec![para("a", vec![text("one")])]);
+    let (stats, _) = emit_on(&doc, |cur| vec![Step::Keep; cur.children.len()]).unwrap();
+    assert!(stats.touched_top_level.is_empty());
+}
+
+#[test]
+fn validate_accepts_a_rebuild_that_consumes_nothing_and_refuses_a_malformed_one() {
+    let doc = doc_of(vec![para("a", vec![text("one")])]);
+    let fragment = doc.get_or_insert_xml_fragment("content");
+    let policy = WritePolicy::restore();
+    let txn = doc.transact();
+    let current = read_fragment(&txn, &fragment, &policy);
+    let good = rebuild_of(&current, 0, &para("a", vec![text("one")]));
+    assert!(validate_plan(&current, &plan_of(vec![good.clone(), Step::Keep])).is_ok());
+    let Step::Rebuild(rebuild) = good else {
+        panic!("rebuild expected");
+    };
+    for bad in [json!("x"), json!({"attrs": {}})] {
+        let step = Step::Rebuild(Box::new(Rebuild {
+            json: bad,
+            ..(*rebuild).clone()
+        }));
+        assert!(validate_plan(&current, &plan_of(vec![step, Step::Keep])).is_err());
     }
 }

@@ -7,13 +7,16 @@
 use serde_json::Value;
 use yrs::types::{Attrs, Delta};
 use yrs::{
-    Any, In, ReadTxn, Text, TransactionMut, Xml, XmlFragment, XmlFragmentRef, XmlTextPrelim,
+    Any, In, ReadTxn, Text, TransactionMut, Xml, XmlFragment, XmlFragmentRef, XmlOut,
+    XmlTextPrelim,
 };
 
 use super::types::{
     CurrentChild, CurrentFragment, CurrentText, EmitStats, FragmentPlan, NodePatch, OpCounts,
     RawMarks, Step, TextOp, TextRun,
 };
+use super::model::read_element;
+use super::plan::plan_node;
 use crate::crdt_engine::builder::{insert_node_at, json_to_any};
 
 /// Check a plan against the model it was made from before any mutation: step streams consume every current
@@ -34,8 +37,16 @@ pub fn emit_fragment(
     let client = txn.doc().client_id();
     let clock_before = txn.state_vector().get(&client);
     let mut counts = OpCounts::default();
+    let mut touched: Vec<u32> = Vec::new();
     if !plan.is_noop() {
-        emit_steps(txn, fragment, &current.children, &plan.steps, &mut counts);
+        emit_steps(
+            txn,
+            fragment,
+            &current.children,
+            &plan.steps,
+            &mut counts,
+            Some(&mut touched),
+        );
     }
     let clock_after = txn.state_vector().get(&client);
     Ok(EmitStats {
@@ -43,7 +54,7 @@ pub fn emit_fragment(
         client_id: client.get(),
         clock_before,
         clock_after,
-        touched_top_level: Vec::new(),
+        touched_top_level: touched,
     })
 }
 
@@ -171,12 +182,14 @@ fn on_char_boundary(text: &CurrentText, pos: u32) -> bool {
 
 /// Walk one parent's step stream with a live child cursor `at`. `idx` follows the *current* children list
 /// (what the plan was made from); `at` follows the parent's live children, which inserts and removes move.
+/// `touched` (the top level only) collects the final index of every child the stream does not `Keep`.
 fn emit_steps<P: XmlFragment>(
     txn: &mut TransactionMut<'_>,
     parent: &P,
     children: &[CurrentChild],
     steps: &[Step],
     counts: &mut OpCounts,
+    mut touched: Option<&mut Vec<u32>>,
 ) {
     let mut at = 0u32;
     let mut idx = 0usize;
@@ -190,12 +203,18 @@ fn emit_steps<P: XmlFragment>(
                 if let Some(CurrentChild::Element(node)) = children.get(idx) {
                     emit_patch(txn, &node.handle, &node.children, patch, counts);
                 }
+                if let Some(list) = touched.as_mut() {
+                    list.push(at);
+                }
                 at += 1;
                 idx += 1;
             }
             Step::Text(ops) => {
                 if let Some(CurrentChild::Text(text)) = children.get(idx) {
                     emit_text_ops(txn, text, ops, counts);
+                }
+                if let Some(list) = touched.as_mut() {
+                    list.push(at);
                 }
                 at += 1;
                 idx += 1;
@@ -211,17 +230,35 @@ fn emit_steps<P: XmlFragment>(
                 insert_node_at(txn, parent, at, json);
                 let created = count_json_nodes(json, counts);
                 counts.nodes_inserted += created;
+                if let Some(list) = touched.as_mut() {
+                    list.push(at);
+                }
                 at += 1;
             }
             Step::InsertText(runs) => {
                 if emit_insert_text(txn, parent, at, runs, counts) {
+                    if let Some(list) = touched.as_mut() {
+                        list.push(at);
+                    }
                     at += 1;
                 }
             }
             Step::Rebuild(rebuild) => {
+                // Insert the copy, read it back as the Y.Doc now holds it (the builder writes one XmlText per
+                // text node, so its children can differ from the node it was copied from), then patch it toward
+                // the desired node in this same transaction.
                 insert_node_at(txn, parent, at, &rebuild.json);
                 let created = count_json_nodes(&rebuild.json, counts);
                 counts.nodes_inserted += created;
+                if let Some(XmlOut::Element(element)) = parent.get(&*txn, at) {
+                    let copy = read_element(&*txn, element, &rebuild.policy);
+                    if let Some(patch) = plan_node(&copy, &rebuild.desired, &rebuild.policy) {
+                        emit_patch(txn, &copy.handle, &copy.children, &patch, counts);
+                    }
+                }
+                if let Some(list) = touched.as_mut() {
+                    list.push(at);
+                }
                 at += 1;
             }
         }
@@ -250,7 +287,7 @@ fn emit_patch(
         counts.attrs_removed += 1;
     }
     if let Some(sub) = &patch.children {
-        emit_steps(txn, handle, children, sub, counts);
+        emit_steps(txn, handle, children, sub, counts, None);
     }
 }
 
