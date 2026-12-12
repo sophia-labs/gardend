@@ -51,6 +51,13 @@ pub(super) async fn mcp_local_get_workspace(
     let cursor = workspace_cursor(arguments)?;
     let root_folder = mcp_arg_string(arguments, &["folderId", "folder_id"]);
     let folders_only = mcp_arg_bool(arguments, &["foldersOnly", "folders_only"], false);
+    // `flat` (default): folders, documents and artifacts as lists with `parentId`. `tree`: the
+    // page's entries nested by `parentId`, and no flat lists. Never both (worklist B14).
+    let tree_shape = match mcp_arg_string(arguments, &["shape"]).as_deref() {
+        None | Some("flat") => false,
+        Some("tree") => true,
+        Some(other) => return Err(format!("shape must be \"flat\" or \"tree\", not {other}")),
+    };
     let folder_parents = folder_parent_map(folders);
 
     let mut eligible = Vec::new();
@@ -107,6 +114,7 @@ pub(super) async fn mcp_local_get_workspace(
             depth,
             root_folder.as_deref(),
             candidates[..count].to_vec(),
+            tree_shape,
             total_eligible,
             start + count,
             limit,
@@ -128,6 +136,7 @@ pub(super) async fn mcp_local_get_workspace(
         depth,
         root_folder.as_deref(),
         page_entries,
+        tree_shape,
         total_eligible,
         next_offset,
         limit,
@@ -163,6 +172,7 @@ fn workspace_page_value(
     depth: usize,
     root_folder: Option<&str>,
     entries: Vec<serde_json::Value>,
+    tree_shape: bool,
     total_eligible: usize,
     next_offset: usize,
     limit: usize,
@@ -188,21 +198,25 @@ fn workspace_page_value(
         .cloned()
         .collect::<Vec<_>>();
     let complete = next_offset >= total_eligible;
-    serde_json::json!({
-        "graph_id": graph.graph_id,
+    let returned = documents.len() + folders.len() + artifacts.len();
+    let mut value = serde_json::json!({
         "graphId": graph.graph_id,
         "title": graph.title,
         "depth": depth,
         "folderId": root_folder,
-        "folders": folders,
-        "documents": documents,
-        "artifacts": artifacts,
-        "wires": [],
-        "tree": {
+    });
+    if tree_shape {
+        value["tree"] = serde_json::json!({
             "type": "page",
             "title": graph.title,
-            "children": entries,
-        },
+            "children": nest_by_parent(entries),
+        });
+    } else {
+        value["folders"] = serde_json::json!(folders);
+        value["documents"] = serde_json::json!(documents);
+        value["artifacts"] = serde_json::json!(artifacts);
+    }
+    let rest = serde_json::json!({
         "counts": {
             "documents": document_count,
             "folders": folder_count,
@@ -213,12 +227,9 @@ fn workspace_page_value(
         "page": {
             "limit": limit,
             "maxBytes": max_bytes,
-            "cursor": next_offset.saturating_sub(
-                documents.len() + folders.len() + artifacts.len()
-            ).to_string(),
             "nextCursor": if complete { serde_json::Value::Null } else { serde_json::json!(next_offset.to_string()) },
             "complete": complete,
-            "returned": documents.len() + folders.len() + artifacts.len(),
+            "returned": returned,
             "serializedBytes": 0,
         },
         "workspace": {
@@ -226,8 +237,57 @@ fn workspace_page_value(
             "ydocUpdateBytes": workspace.ydoc_update_base64.len() * 3 / 4,
             "materialization": if has_snapshot { "workspace-snapshot" } else { "flat-document-fallback" },
         },
-    })
+    });
+    let total = total_eligible;
+    if let (Some(target), Some(extra)) = (value.as_object_mut(), rest.as_object()) {
+        for (key, item) in extra {
+            target.insert(key.clone(), item.clone());
+        }
+    }
+    value["total"] = serde_json::json!(total);
+    value["count"] = serde_json::json!(returned);
+    value["nextCursor"] = value["page"]["nextCursor"].clone();
+    value
 }
+
+/// Entries nested under their folder by `parentId`; one whose parent is not on the page stays at
+/// the root of the page. Order is the page's own (already sorted).
+fn nest_by_parent(entries: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let ids: HashSet<String> = entries
+        .iter()
+        .filter_map(|entry| entry["id"].as_str().map(str::to_string))
+        .collect();
+    let mut children: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+    let mut roots = Vec::new();
+    for entry in entries {
+        match entry["parentId"].as_str().filter(|parent| ids.contains(*parent)) {
+            Some(parent) => children.entry(parent.to_string()).or_default().push(entry),
+            None => roots.push(entry),
+        }
+    }
+    fn attach(
+        mut entry: serde_json::Value,
+        children: &mut HashMap<String, Vec<serde_json::Value>>,
+        depth: usize,
+    ) -> serde_json::Value {
+        let id = entry["id"].as_str().unwrap_or_default().to_string();
+        if depth < 64 {
+            if let Some(kids) = children.remove(&id) {
+                entry["children"] = serde_json::Value::Array(
+                    kids.into_iter()
+                        .map(|kid| attach(kid, children, depth + 1))
+                        .collect(),
+                );
+            }
+        }
+        entry
+    }
+    roots
+        .into_iter()
+        .map(|entry| attach(entry, &mut children, 0))
+        .collect()
+}
+
 
 pub fn snapshot_array<'a>(
     snapshot: Option<&'a serde_json::Value>,
