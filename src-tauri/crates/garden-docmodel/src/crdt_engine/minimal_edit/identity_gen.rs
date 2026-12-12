@@ -73,7 +73,9 @@ impl Item {
 }
 
 /// A random document of `blocks` items with unique ids `b0`, `b1`, ...
-pub fn gen_items(seed: &mut Seed, blocks: usize) -> Vec<Item> {
+/// `embeds`: whether `objectEmbed` blocks are generated. A markdown write cannot carry an embed's attributes, so
+/// every embed has the same markdown image and the planner cannot tell two apart: markdown runs leave them out.
+pub fn gen_items(seed: &mut Seed, blocks: usize, embeds: bool) -> Vec<Item> {
     (0..blocks)
         .map(|k| {
             let id = format!("b{k}");
@@ -96,7 +98,8 @@ pub fn gen_items(seed: &mut Seed, blocks: usize) -> Vec<Item> {
                     let cols = 2 + seed.below(2);
                     (Kind::Table { rows, cols }, rows * cols * 4)
                 }
-                _ => (Kind::Embed, 3),
+                93..=99 if embeds => (Kind::Embed, 3),
+                _ => (Kind::Para, 10 + seed.below(30)),
             };
             let mut words = vec![format!("u{k}")];
             for _ in 1..count {

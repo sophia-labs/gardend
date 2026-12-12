@@ -522,6 +522,10 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
     // rewrite in place. The block keeps its id whatever its text now is (W3 design §2 rule 3). Inline runs pair
     // this way always: they carry no identity.
     {
+        // The gaps are cut again here: the similarity anchors of stage 7 are in the chain now, and a block that sits
+        // on the other side of one of them is no longer in the same slot (a stale cut paired a tail block with a
+        // block before its neighbour's partner: an id on a block that is not in the owner's place, W3 P7).
+        let cuts = Cuts::of(&anchors, &chain_of(&anchors));
         let mut slots: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
         for i in a_lo..a_hi {
             if !a_used[i] && !fixed_in_place(a, i) {
