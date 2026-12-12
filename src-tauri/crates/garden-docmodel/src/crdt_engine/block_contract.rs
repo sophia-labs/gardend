@@ -116,9 +116,9 @@ pub const AWAITING_EDITOR: &[&str] = &[];
 
 /// Node types whose `data-block-id` gardend mints when it writes them (the
 /// former `content_parse::BLOCK_ID_TYPES`, plus `opaqueBlock` and
-/// `objectEmbed`). The editor's
-/// BlockId extension also carries ids on `tableCell`, `tableHeader` and
-/// `queryBlock`, which gardend never mints (`blockId: "carried"`).
+/// `objectEmbed`, plus `tableCell` and `tableHeader` since 2026-12-11: the editor's BlockId extension ids them
+/// and calls cells "wireable blocks", and a table matched cell by cell needs an id on the cell to keep). The
+/// editor also carries ids on `queryBlock`, which gardend never mints (`blockId: "carried"`).
 pub const MINTED_BLOCK_IDS: &[&str] = &[
     "paragraph",
     "heading",
@@ -130,6 +130,8 @@ pub const MINTED_BLOCK_IDS: &[&str] = &[
     "mathBlock",
     OPAQUE_BLOCK,
     OBJECT_EMBED,
+    "tableCell",
+    "tableHeader",
 ];
 
 const LIST_CONTAINERS: &[&str] = &["bulletList", "orderedList", "taskList"];
