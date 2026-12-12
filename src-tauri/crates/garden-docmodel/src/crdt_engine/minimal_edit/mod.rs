@@ -23,6 +23,7 @@ pub mod model;
 pub mod plan;
 pub mod rebase;
 pub mod seqdiff;
+pub mod similarity;
 pub mod types;
 pub mod ytree;
 
@@ -42,6 +43,8 @@ mod plan_tests;
 mod rebase_tests;
 #[cfg(test)]
 mod seqdiff_tests;
+#[cfg(test)]
+mod similarity_tests;
 #[cfg(test)]
 mod ytree_tests;
 
