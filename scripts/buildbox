@@ -46,8 +46,12 @@
 # Environment: BUILDBOX_HOME (default ~/.cache/gardend-buildbox), BUILDBOX_KEY (override the key), CARGO,
 # BUILDBOX_TEST_SKIP (space-separated test names to --skip, on top of the Darwin defaults below), BUILDBOX_KEYCHAIN_TESTS=1
 # (also run the test that reads the macOS Keychain; it prompts per build).
+#
+# Jobs: buildbox's own cargo runs use 12 parallel jobs (CARGO_BUILD_JOBS=${BUILDBOX_JOBS:-12}); set BUILDBOX_JOBS to change
+# that. This overrides the `jobs` cap in ~/.cargo/config.toml for buildbox only; every other cargo run keeps that cap.
 set -euo pipefail
 
+export CARGO_BUILD_JOBS=${BUILDBOX_JOBS:-12}
 CARGO=${CARGO:-cargo}
 FEATURES=(--no-default-features --features headless)
 MANIFEST=src-tauri/Cargo.toml

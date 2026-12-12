@@ -24,6 +24,9 @@ scripts/buildbox unit launchd|systemd   print a unit file that keeps `serve` run
   `BUILDBOX_KEY=name` overrides it.
 - **One warm `CARGO_TARGET_DIR`** at `~/.cache/gardend-buildbox/<key>/target` (override the root with `BUILDBOX_HOME`).
   If `sccache` is installed it is used too, in `<key>/sccache`.
+- **Twelve jobs.** buildbox sets `CARGO_BUILD_JOBS` to 12 for its own cargo runs (Vera's decision, 2026-12-12);
+  `BUILDBOX_JOBS=n` changes it. This overrides the `jobs` cap in `~/.cargo/config.toml` for buildbox only: every other
+  cargo run on the machine keeps that cap.
 - **A stable source directory** `<key>/src`. Your working tree (tracked files and untracked files that are not ignored) is
   copied there with `rsync --checksum`: a file whose content did not change keeps its old modification time, so cargo
   does not see it as touched, and the path never changes, so cargo's fingerprints stay valid. Files you deleted are removed.
