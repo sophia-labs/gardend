@@ -418,10 +418,13 @@ fn document_projection_releases_hot_write_but_keeps_the_deletion_fence() {
             tokio::time::sleep(Duration::from_millis(100)).await;
             drop(projection_guard);
             let projecting_since = std::time::Instant::now();
-            super::flush_ops::await_document_projections(
+            // The test is about the order of the fences, not the speed of a debug build projecting 2,470 blocks:
+            // on a loaded machine (load 50, the S4 commit too) that takes more than the 30 s the readers wait.
+            super::flush_ops::await_document_projections_within(
                 app.clone(),
                 GRAPH.to_string(),
                 Some("large".to_string()),
+                Duration::from_secs(180),
             )
             .await
             .unwrap_or_else(|error| {
