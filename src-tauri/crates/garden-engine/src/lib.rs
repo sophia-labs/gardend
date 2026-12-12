@@ -24,6 +24,7 @@ pub mod cell_graph_boundary;
 pub mod cell_lease;
 pub mod cell_lifecycle;
 pub mod cell_registry_authority;
+pub mod agent_claim;
 pub mod clock;
 pub mod comment_authorship;
 pub mod comment_reader_keys;

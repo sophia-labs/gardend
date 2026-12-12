@@ -61,6 +61,10 @@ pub struct LocalDocumentSnapshotMeta {
     pub created_at: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// Who wrote since the snapshot before this one (merged when snapshots
+    /// are). The label is claimed; `by` and `app` are what the door proved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<crate::agent_claim::SnapshotAgent>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

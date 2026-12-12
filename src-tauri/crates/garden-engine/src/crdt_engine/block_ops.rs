@@ -1660,6 +1660,14 @@ async fn block_insert(
                 }
             }
 
+            crate::agent_claim::record_write(
+                txn,
+                &payload_value,
+                &operation_id,
+                "block.insert",
+                &enqueue_timestamp,
+                &inserted_ids,
+            );
             let previews = block_previews_for_ids(txn, &fragment, &block_ids);
             let envelope = json!({
                 "block_ids": block_ids,
@@ -1770,6 +1778,14 @@ async fn block_update(
                         .collect(),
                 )
             };
+            crate::agent_claim::record_write(
+                txn,
+                &payload_value,
+                &operation_id,
+                "block.update",
+                &enqueue_timestamp,
+                &updated,
+            );
             let envelope = json!({
                 "updated": updated, "blocks": previews, "missing": missing, "warnings": warnings,
             });
@@ -1828,6 +1844,14 @@ async fn block_edit_text(
                 .ok_or_else(|| format!("Block not found: {block_id}"))?;
             let edit = edit_block_text(txn, &element, &operations)?;
             let preview = block_preview_from_element(txn, &element, &block_id);
+            crate::agent_claim::record_write(
+                txn,
+                &payload_value,
+                &operation_id,
+                "block.editText",
+                &enqueue_timestamp,
+                std::slice::from_ref(&block_id),
+            );
 
             let envelope = json!({
                 "block_id": edit.block_id,

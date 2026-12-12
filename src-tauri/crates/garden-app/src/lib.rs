@@ -9,6 +9,8 @@
 #[doc(hidden)]
 pub use garden_engine::active_documents;
 #[doc(hidden)]
+pub use garden_engine::agent_claim;
+#[doc(hidden)]
 pub use garden_engine::app_error;
 #[doc(hidden)]
 pub use garden_engine::app_error_codes;

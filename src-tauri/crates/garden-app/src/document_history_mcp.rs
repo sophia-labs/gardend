@@ -32,6 +32,13 @@ fn history_snapshot_json(snapshot: &LocalDocumentSnapshotMeta) -> serde_json::Va
         "is_manual": snapshot.is_manual,
         "isManual": snapshot.is_manual,
         "label": snapshot.label,
+        // Who wrote since the snapshot before this one: `label` is claimed by the
+        // agent, `app` and `by` are what the door proved.
+        "agents": snapshot
+            .agents
+            .iter()
+            .map(crate::agent_claim::SnapshotAgent::to_json)
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -45,6 +52,10 @@ pub(super) fn mcp_local_get_document_history(
     let graph_dir = existing_graph_dir(&app, &graph_id)?;
     let mut snapshots = document_history_for_read(&graph_dir, &graph_id, &document_id)?.snapshots;
     snapshots.sort_by_key(|snapshot| std::cmp::Reverse(history_sort_key(snapshot)));
+    // `byAgent`: only the snapshots in which that agent (its claimed label, or its connected app) wrote.
+    if let Some(wanted) = mcp_arg_string(arguments, &["byAgent", "by_agent"]) {
+        snapshots.retain(|snapshot| snapshot.agents.iter().any(|agent| agent.matches(&wanted)));
+    }
     snapshots.truncate(limit);
     let rows = snapshots
         .iter()
