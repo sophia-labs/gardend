@@ -18,6 +18,7 @@
 
 pub mod attrs;
 pub mod emit;
+pub mod ids;
 pub mod md_image;
 pub mod model;
 pub mod plan;
@@ -31,6 +32,8 @@ pub mod ytree;
 mod attrs_tests;
 #[cfg(test)]
 mod emit_tests;
+#[cfg(test)]
+mod ids_tests;
 #[cfg(test)]
 mod md_image_tests;
 #[cfg(test)]
