@@ -34,6 +34,10 @@ mod attrs_tests;
 #[cfg(test)]
 mod emit_tests;
 #[cfg(test)]
+mod identity_gen;
+#[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
 mod ids_tests;
 #[cfg(test)]
 mod md_image_tests;
