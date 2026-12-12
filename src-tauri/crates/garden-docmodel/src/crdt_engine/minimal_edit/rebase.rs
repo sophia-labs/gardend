@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use super::attrs::node_expressible;
 use super::model::current_child_to_desired;
 use super::plan::{align, DesSide};
+use super::similarity::Profile;
 use super::types::{
     CurrentChild, CurrentFragment, DesiredChild, DesiredFragment, Image, LiveEdits, Pair, Seg,
     Side, SourceFormat, WritePolicy,
@@ -67,6 +68,9 @@ impl Side for BaseSide<'_> {
         }
         let node = self.node(seg)?;
         Some(self.images[seg].get_or_init(|| md_image::block_image(&node.json, self.policy)))
+    }
+    fn profile(&self, seg: usize) -> Option<&Profile> {
+        self.inner.profile(seg)
     }
     fn unexpressible(&self, seg: usize) -> bool {
         // A base node the write's format cannot say, absent from the desired content, was not removed by

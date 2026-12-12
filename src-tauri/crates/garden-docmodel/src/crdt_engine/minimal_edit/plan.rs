@@ -1,6 +1,7 @@
 //! The planner: aligns current and desired children (block id, then content hash or markdown image, then
 //! position), recurses into matched nodes, and diffs inline content at character level. Pure.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::seqdiff::{common_affixes, longest_increasing_pairs, myers_by, Edit};
+use super::similarity::{self, PairClass, Profile};
 use super::types::{
     AtomImage, CurrentChild, CurrentFragment, CurrentNode, DesiredChild, DesiredFragment,
     DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Seg, Side,
@@ -24,6 +26,7 @@ pub struct CurSide<'a> {
     pub segs: Vec<Seg>,
     pub policy: &'a WritePolicy,
     pub inline_hashes: Vec<u64>,
+    profiles: Vec<OnceCell<Profile>>,
 }
 
 impl<'a> CurSide<'a> {
@@ -38,11 +41,13 @@ impl<'a> CurSide<'a> {
                 Seg::Node(_) => 0,
             })
             .collect();
+        let profiles = segs.iter().map(|_| OnceCell::new()).collect();
         CurSide {
             children,
             segs,
             policy,
             inline_hashes,
+            profiles,
         }
     }
 
@@ -93,6 +98,18 @@ impl Side for CurSide<'_> {
             None => false,
         }
     }
+    fn profile(&self, seg: usize) -> Option<&Profile> {
+        let cell = self.profiles.get(seg)?;
+        Some(cell.get_or_init(|| match &self.segs[seg] {
+            Seg::Node(index) => match &self.children[*index] {
+                CurrentChild::Element(node) => similarity::profile_current(node),
+                CurrentChild::Text(_) => Profile::from_text(&PairClass::Inline, ""),
+            },
+            Seg::Inline(range) => {
+                similarity::profile_inline_current(&self.children[range.clone()])
+            }
+        }))
+    }
 }
 
 /// The desired (or base) side.
@@ -101,6 +118,7 @@ pub struct DesSide<'a> {
     pub segs: Vec<Seg>,
     pub policy: &'a WritePolicy,
     pub inline_hashes: Vec<u64>,
+    profiles: Vec<OnceCell<Profile>>,
 }
 
 impl<'a> DesSide<'a> {
@@ -115,11 +133,13 @@ impl<'a> DesSide<'a> {
                 Seg::Node(_) => 0,
             })
             .collect();
+        let profiles = segs.iter().map(|_| OnceCell::new()).collect();
         DesSide {
             children,
             segs,
             policy,
             inline_hashes,
+            profiles,
         }
     }
 
@@ -158,6 +178,18 @@ impl Side for DesSide<'_> {
     }
     fn unexpressible(&self, _seg: usize) -> bool {
         false
+    }
+    fn profile(&self, seg: usize) -> Option<&Profile> {
+        let cell = self.profiles.get(seg)?;
+        Some(cell.get_or_init(|| match &self.segs[seg] {
+            Seg::Node(index) => match &self.children[*index] {
+                DesiredChild::Element(node) => similarity::profile_desired(node),
+                DesiredChild::Text(_) => Profile::from_text(&PairClass::Inline, ""),
+            },
+            Seg::Inline(range) => {
+                similarity::profile_inline_desired(&self.children[range.clone()])
+            }
+        }))
     }
 }
 

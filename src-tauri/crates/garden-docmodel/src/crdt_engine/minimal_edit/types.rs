@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use yrs::{XmlElementRef, XmlTextRef};
 
+use super::similarity::Profile;
+
 /// Which carrier stated the desired content. It decides which attributes, marks and nodes the write
 /// *states* (and so may change or remove) and which it leaves as they are (DESIGN §2.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,6 +342,8 @@ pub trait Side {
     fn image(&self, seg: usize) -> Option<&Image>;
     /// True when the segment is a node the write's format cannot express (current side only).
     fn unexpressible(&self, seg: usize) -> bool;
+    /// What the segment says, for similarity matching. Built on first use, then kept.
+    fn profile(&self, seg: usize) -> Option<&Profile>;
 }
 
 /// Counted Yjs operations of one emission (DESIGN §2.14, I1).
