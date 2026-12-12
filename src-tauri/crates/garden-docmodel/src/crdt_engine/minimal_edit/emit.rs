@@ -7,16 +7,15 @@
 use serde_json::Value;
 use yrs::types::{Attrs, Delta};
 use yrs::{
-    Any, In, ReadTxn, Text, TransactionMut, Xml, XmlFragment, XmlFragmentRef, XmlOut,
-    XmlTextPrelim,
+    Any, In, ReadTxn, Text, TransactionMut, Xml, XmlFragment, XmlFragmentRef, XmlOut, XmlTextPrelim,
 };
 
+use super::model::read_element;
+use super::plan::plan_node;
 use super::types::{
     CurrentChild, CurrentFragment, CurrentText, EmitStats, FragmentPlan, NodePatch, OpCounts,
     RawMarks, Step, TextOp, TextRun,
 };
-use super::model::read_element;
-use super::plan::plan_node;
 use crate::crdt_engine::builder::{insert_node_at, json_to_any};
 
 /// Check a plan against the model it was made from before any mutation: step streams consume every current

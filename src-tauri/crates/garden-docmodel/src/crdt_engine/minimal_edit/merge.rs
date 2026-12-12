@@ -13,7 +13,8 @@ use super::model::current_child_to_desired;
 use super::plan::{align, DesSide};
 use super::rebase::{lineage, BaseSide};
 use super::types::{
-    CurrentChild, CurrentFragment, DesiredChild, DesiredFragment, DesiredNode, Pair, Seg, WritePolicy,
+    CurrentChild, CurrentFragment, DesiredChild, DesiredFragment, DesiredNode, Pair, Seg,
+    WritePolicy,
 };
 
 /// What to do with a block both sides changed, or that one changed and the other deleted.

@@ -9,9 +9,7 @@ use super::similarity::{
     pair_class, profile_current, profile_desired, similarity, Candidates, Item, PairClass, Profile,
     MAX_CANDIDATES, TAU_FAR, TAU_NEAR,
 };
-use super::types::{
-    CurrentChild, DesiredChild, DesiredNode, IdPolicy, SourceFormat, WritePolicy,
-};
+use super::types::{CurrentChild, DesiredChild, DesiredNode, IdPolicy, SourceFormat, WritePolicy};
 use crate::crdt_engine::builder::ydoc_from_tiptap_json;
 
 fn text_profile(text: &str) -> Profile {
@@ -45,7 +43,7 @@ fn short_blocks_score_on_character_bigrams() {
     assert_eq!(two_places(score), 0.35);
     assert!(score >= TAU_NEAR);
     // Unrelated short words share nothing.
-    assert_eq!(similarity(&text_profile("zero"), &text_profile("two")), 0.0);
+    assert_eq!(similarity(&text_profile("zero"), &text_profile("mix")), 0.0);
     // Case and spacing do not matter.
     assert_eq!(
         similarity(&text_profile("Hello   World"), &text_profile("hello world")),

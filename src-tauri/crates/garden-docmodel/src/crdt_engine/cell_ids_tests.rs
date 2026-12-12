@@ -84,18 +84,22 @@ fn a_markdown_table_arrives_with_an_id_on_every_cell_and_header() {
 
 #[test]
 fn an_id_less_cell_is_minted_and_a_present_one_is_kept() {
-    let mut nodes = vec![json!({"type": "table", "content": [{"type": "tableRow", "content": [
+    let mut nodes = vec![
+        json!({"type": "table", "content": [{"type": "tableRow", "content": [
         {"type": "tableCell", "attrs": {"data-block-id": "keep-me"}, "content": [
             {"type": "paragraph", "attrs": {"data-block-id": "p1"}, "content": [
                 {"type": "text", "text": "x"}]}]},
         {"type": "tableCell", "content": [
             {"type": "paragraph", "attrs": {"data-block-id": "p2"}, "content": [
-                {"type": "text", "text": "y"}]}]}]}]})];
+                {"type": "text", "text": "y"}]}]}]}]}),
+    ];
     block_contract::mint_missing_block_ids(&mut nodes, "op-cells", "content");
     let mut cells = Vec::new();
     collect(&nodes[0], "tableCell", &mut cells);
     assert_eq!(cells[0].as_deref(), Some("keep-me"));
-    assert!(cells[1].as_deref().is_some_and(|id| id.starts_with("block-")));
+    assert!(cells[1]
+        .as_deref()
+        .is_some_and(|id| id.starts_with("block-")));
 }
 
 #[test]

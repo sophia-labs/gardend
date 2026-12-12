@@ -7,7 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use yrs::{Any, Out, ReadTxn, TransactionMut, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut};
+use yrs::{
+    Any, Out, ReadTxn, TransactionMut, Xml, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut,
+};
 
 use crate::crdt_engine::content_parse::deterministic_block_id;
 

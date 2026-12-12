@@ -285,7 +285,9 @@ async fn cell_activity_middleware(
     let request_lease = match admitted {
         Ok(lease) => {
             if let Some(flag) = lease.verified_flag() {
-                request.extensions_mut().insert(crate::cell_lifecycle::RequestVerified(flag));
+                request
+                    .extensions_mut()
+                    .insert(crate::cell_lifecycle::RequestVerified(flag));
             }
             lease
         }

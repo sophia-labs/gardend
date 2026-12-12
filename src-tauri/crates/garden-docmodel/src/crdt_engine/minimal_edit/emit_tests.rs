@@ -782,7 +782,7 @@ fn a_retagged_block_keeps_its_id_and_its_comment_mark() {
     let after = block(&doc, 0);
     assert_eq!(after["type"], "heading");
     assert_eq!(after["attrs"]["data-block-id"], "a");
-    assert_eq!(after["attrs"]["level"], 2);
+    assert_eq!(after["attrs"]["level"].as_f64(), Some(2.0));
     assert_eq!(runs(&after), vec![run("quoted words", &["commentMark"])]);
     assert_eq!(stats.touched_top_level, vec![0]);
 }
@@ -802,7 +802,10 @@ fn a_rebuilt_copy_is_patched_toward_the_desired_node() {
     .unwrap();
     let moved = block(&doc, 1);
     assert_eq!(block_text(&moved), "alpha and more");
-    assert_eq!(mark_names(&moved), vec![vec!["commentMark".to_string()], vec![]]);
+    assert_eq!(
+        mark_names(&moved),
+        vec![vec!["commentMark".to_string()], vec![]]
+    );
     assert_eq!(moved["attrs"]["data-block-id"], "a");
 }
 

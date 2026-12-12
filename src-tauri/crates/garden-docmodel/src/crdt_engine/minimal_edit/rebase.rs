@@ -90,7 +90,10 @@ impl Side for BaseSide<'_> {
 
 /// Where each top-level child of `base` lives in `current` (same lineage: block id; an id-less base block
 /// falls back to the first unclaimed current block with the same tag and hash).
-pub(super) fn lineage(base: &[DesiredChild], current: &[CurrentChild]) -> (Vec<Option<usize>>, Vec<bool>) {
+pub(super) fn lineage(
+    base: &[DesiredChild],
+    current: &[CurrentChild],
+) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, child) in current.iter().enumerate() {
         if let CurrentChild::Element(node) = child {

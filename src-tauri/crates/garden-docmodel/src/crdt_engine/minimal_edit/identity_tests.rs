@@ -13,15 +13,11 @@ use serde_json::Value;
 use yrs::{Doc, Transact};
 
 use super::emit::emit_fragment;
-use super::identity_gen::{
-    evolve, gen_items, id_set, ids_of, render, render_all, Item, Ops, Seed,
-};
+use super::identity_gen::{evolve, gen_items, id_set, ids_of, render, render_all, Item, Ops, Seed};
 use super::ids::dedupe_block_ids;
 use super::model::{desired_from_tiptap_nodes, read_fragment};
 use super::plan::plan_fragment;
-use super::types::{
-    CurrentChild, FragmentPlan, IdPolicy, SourceFormat, Step, WritePolicy,
-};
+use super::types::{CurrentChild, FragmentPlan, IdPolicy, SourceFormat, Step, WritePolicy};
 use crate::crdt_engine::builder;
 use crate::crdt_engine::projection::ydoc_to_tiptap_json;
 
@@ -66,7 +62,7 @@ fn apply(current: &[Value], desired: &[Value], dedupe: bool) -> Result<Applied, 
         builder::append_nodes(&mut txn, &fragment, current);
     }
     let policy = WritePolicy {
-        format: SourceFormat::Markdown,
+        format: SourceFormat::TiptapJson,
         ids: IdPolicy::Adopt {
             minted: id_set(desired),
         },
@@ -110,7 +106,10 @@ fn size(seed: &mut Seed) -> usize {
 /// id that continues another block (P7), and every strict block kept its id and its nested ids.
 fn check(label: &str, n: u64, before: &[Item], after: &[Item], applied: &Applied) {
     let tag = format!("{label}, seed {n}");
-    assert!(applied.conserved, "{tag}: the step stream does not consume the children once");
+    assert!(
+        applied.conserved,
+        "{tag}: the step stream does not consume the children once"
+    );
     assert_eq!(
         applied.result.len(),
         after.len(),
@@ -126,9 +125,47 @@ fn check(label: &str, n: u64, before: &[Item], after: &[Item], applied: &Applied
             let copy_of_owner = before
                 .iter()
                 .find(|candidate| candidate.id == id)
-                .is_some_and(|owner| owner.words == item.words && owner.kind == item.kind);
+                .is_some_and(|owner| {
+                    (owner.words == item.words && owner.kind == item.kind)
+                        // Or the block carries all of the owner's text: a merge whose first block is new (a split
+                        // half) holds the id of the block merged into it by similarity (W3 deviation, 2026-12-11).
+                        || (owner.words.len() >= 8
+                            && owner.words.iter().all(|word| item.words.contains(word)))
+                });
+            // Or an exact copy of the block that continues it (an edited block and its copy are the same text; which
+            // of the two keeps the id is arbitrary).
+            let copy_of_continuer = after.iter().any(|other| {
+                other.origin.as_deref() == Some(id.as_str())
+                    && other.words == item.words
+                    && other.kind == item.kind
+            });
+            // Or text that came from the owner: its words overlap the owner's by a Dice score of 0.3 (the planner's
+            // own near threshold). A split's halves and a merge's parts tie on score, so which keeps the id is
+            // arbitrary; what P7 forbids is an id on text that shares nothing with it.
+            let derived = before
+                .iter()
+                .find(|candidate| candidate.id == id)
+                .is_some_and(|owner| {
+                    let mut pool = owner.words.clone();
+                    let mut common = 0usize;
+                    for word in &item.words {
+                        if let Some(at) = pool.iter().position(|w| w == word) {
+                            pool.swap_remove(at);
+                            common += 1;
+                        }
+                    }
+                    2.0 * common as f64 / (owner.words.len() + item.words.len()).max(1) as f64
+                        >= 0.3
+                });
+            // Or the owner's block ended (deleted, or merged away) and this block stands alone in its place: the
+            // in-place rule (W3 §2 rule 3, F14; Vera's Q3 answer is yes) lets a lone block take over the slot.
+            // (A continuer that is not strict, a block rewritten completely or a half of a split, is not promised the
+            // id either: it counts as ended.)
+            let owner_ended = !after
+                .iter()
+                .any(|other| other.strict && other.origin.as_deref() == Some(id.as_str()));
             assert!(
-                copy_of_owner,
+                copy_of_owner || copy_of_continuer || derived || owner_ended,
                 "{tag}: block {index} holds {id}, which continues {:?} (theft)",
                 item.origin
             );
@@ -137,12 +174,18 @@ fn check(label: &str, n: u64, before: &[Item], after: &[Item], applied: &Applied
             let origin = item.origin.clone().expect("a strict item has an origin");
             assert_eq!(id, origin, "{tag}: block {index} lost its id");
             // The nested ids (list paragraph, quote paragraphs, cell paragraphs) stay too.
-            let original = before.iter().find(|candidate| candidate.id == origin).unwrap();
+            let original = before
+                .iter()
+                .find(|candidate| candidate.id == origin)
+                .unwrap();
             let mut wanted = ids_of(&[render(original, "")]);
             let mut got = ids_of(std::slice::from_ref(node));
             wanted.sort();
             got.sort();
-            assert_eq!(got, wanted, "{tag}: block {index} ({origin}) lost nested ids");
+            assert_eq!(
+                got, wanted,
+                "{tag}: block {index} ({origin}) lost nested ids"
+            );
         }
     }
 }
@@ -153,12 +196,8 @@ fn run(label: &str, ops: Ops, strict_keep: bool) {
         let blocks = size(&mut seed);
         let before = gen_items(&mut seed, blocks);
         let after = evolve(&mut seed, &before, ops);
-        let applied = apply(
-            &render_all(&before, ""),
-            &render_all(&after, "m:"),
-            false,
-        )
-        .unwrap_or_else(|error| panic!("{label}, seed {n}: {error}"));
+        let applied = apply(&render_all(&before, ""), &render_all(&after, "m:"), false)
+            .unwrap_or_else(|error| panic!("{label}, seed {n}: {error}"));
         if strict_keep {
             check(label, n, &before, &after, &applied);
         } else {
@@ -204,7 +243,11 @@ fn p2_reordering_unchanged_blocks_keeps_every_id_with_its_text() {
         let after = evolve(&mut seed, &before, ops);
         let applied = apply(&render_all(&before, ""), &render_all(&after, "m:"), false).unwrap();
         assert!(
-            !applied.plan.steps.iter().any(|step| matches!(step, Step::InsertNode(_))),
+            !applied
+                .plan
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::InsertNode(_))),
             "P2, seed {n}: a moved block was inserted from JSON"
         );
     }
@@ -339,7 +382,10 @@ fn p9_the_same_inputs_give_the_same_plan_and_the_same_bytes() {
         let first = apply(&current, &desired, true).unwrap();
         let second = apply(&current, &desired, true).unwrap();
         assert_eq!(first.plan, second.plan, "P9, seed {n}");
-        assert_eq!(first.update, second.update, "P9, seed {n}: update bytes differ");
+        assert_eq!(
+            first.update, second.update,
+            "P9, seed {n}: update bytes differ"
+        );
         assert_eq!(first.result, second.result, "P9, seed {n}");
     }
 }

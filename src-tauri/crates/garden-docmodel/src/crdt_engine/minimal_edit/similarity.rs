@@ -508,9 +508,14 @@ impl Candidates {
                 .partial_cmp(&x.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then(y.near.cmp(&x.near))
-                .then(distance(x.a, x.b).cmp(&distance(y.a, y.b)))
-                .then(x.a.cmp(&y.a))
+                // Equal scores (a block and its exact copy): the earlier desired block takes the match, so the copy
+                // is the new one. Raw index distance cannot decide this, because the two sides' indices shift
+                // differently after deletions.
                 .then(x.b.cmp(&y.b))
+                // For one desired block, equal scores go to the earlier current block: the first block of a merge, or
+                // the original of a copy, keeps its id.
+                .then(x.a.cmp(&y.a))
+                .then(distance(x.a, x.b).cmp(&distance(y.a, y.b)))
         });
         Candidates(found)
     }

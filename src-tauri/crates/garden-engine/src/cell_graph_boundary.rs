@@ -1218,7 +1218,10 @@ where
 /// The idle clock moves for this request, now and at its end (see `CellLifecycle::admit_request_deferred`).
 fn note_request_activity(state: &LoopbackState, request: &Request) {
     state.lifecycle.note_external_request();
-    if let Some(verified) = request.extensions().get::<crate::cell_lifecycle::RequestVerified>() {
+    if let Some(verified) = request
+        .extensions()
+        .get::<crate::cell_lifecycle::RequestVerified>()
+    {
         verified.set();
     }
 }

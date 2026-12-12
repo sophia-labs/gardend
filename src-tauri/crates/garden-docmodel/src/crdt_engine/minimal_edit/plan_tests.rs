@@ -506,8 +506,10 @@ fn case(name: &str) -> Case {
         },
         "retag" => Case {
             cur: vec![para("h", vec![marked("quoted words", comment_mark())])],
-            des: vec![json!({"type": "heading", "attrs": {"level": 2, "data-block-id": "h"},
-                             "content": [marked("quoted words", comment_mark())]})],
+            des: vec![
+                json!({"type": "heading", "attrs": {"level": 2, "data-block-id": "h"},
+                             "content": [marked("quoted words", comment_mark())]}),
+            ],
             policy: tiptap,
         },
         other => panic!("unknown case {other}"),
@@ -577,7 +579,10 @@ fn insert_at_top_is_one_insert() {
 fn move_keeps_the_block_through_a_rebuild() {
     let plan = plan_case("move");
     // Yjs has no XmlFragment move: B and C stay, A leaves at the top and a copy of A arrives at the bottom.
-    assert_eq!(kinds(&plan.steps), vec!["remove", "keep", "keep", "rebuild"]);
+    assert_eq!(
+        kinds(&plan.steps),
+        vec!["remove", "keep", "keep", "rebuild"]
+    );
     assert_eq!(plan.steps[0], Step::Remove(1));
     let Step::Rebuild(rebuild) = &plan.steps[3] else {
         panic!("{:?}", plan.steps[3]);
@@ -611,9 +616,7 @@ fn a12_table_rows_reordered_keep_their_cell_paragraph_ids() {
         json!({"type": "tableRow", "content": [
             {"type": "tableCell", "content": [p(id, word)]}]})
     };
-    let table = |rows: Vec<Value>| {
-        json!({"type": "table", "attrs": {"data-block-id": "t"}, "content": rows})
-    };
+    let table = |rows: Vec<Value>| json!({"type": "table", "attrs": {"data-block-id": "t"}, "content": rows});
     let cur = vec![table(vec![
         row("p1", "one"),
         row("p2", "two"),
@@ -654,8 +657,10 @@ fn a14_code_block_with_three_changed_lines_keeps_its_id() {
     };
     let pairs = align_of(
         &[code(false)],
-        &[json!({"type": "codeBlock", "attrs": {"data-block-id": "m0"},
-                 "content": [text(&code(true)["content"][0]["text"].as_str().unwrap().to_string())]})],
+        &[
+            json!({"type": "codeBlock", "attrs": {"data-block-id": "m0"},
+                 "content": [text(&code(true)["content"][0]["text"].as_str().unwrap().to_string())]}),
+        ],
         &minted_policy(&["m0".to_string()]),
     );
     assert_eq!(pairs, vec![Pair::Modified(0, 0)]);
@@ -671,7 +676,10 @@ fn a11_a_big_block_moved_and_edited_keeps_its_id() {
     };
     let big = p("big", &words(0, 1500, "w"));
     // One third of the words change; the block also moves below a small one.
-    let big_edited = p("m1", &format!("{} {}", words(0, 1000, "w"), words(1000, 1500, "x")));
+    let big_edited = p(
+        "m1",
+        &format!("{} {}", words(0, 1000, "w"), words(1000, 1500, "x")),
+    );
     let cur = vec![big, p("small", "a small block of its own")];
     let des = vec![p("m0", "a small block of its own"), big_edited];
     let minted = ["m0".to_string(), "m1".to_string()];
@@ -768,7 +776,10 @@ fn adopt_does_not_pair_unrelated_blocks_by_position() {
     // Two current blocks, two unrelated desired blocks and a stray text node: nothing is similar and no gap
     // holds a lone pair, so both old blocks end and the new ones arrive with their minted ids.
     let plan = plan_case("adopt-skip");
-    assert_eq!(kinds(&plan.steps), vec!["remove", "node", "newtext", "node"]);
+    assert_eq!(
+        kinds(&plan.steps),
+        vec!["remove", "node", "newtext", "node"]
+    );
     assert_eq!(plan.steps[0], Step::Remove(2));
     for (index, id) in [(1, "fresh0"), (3, "fresh1")] {
         let Step::InsertNode(json) = &plan.steps[index] else {
@@ -1224,7 +1235,10 @@ fn minted_policy(ids: &[String]) -> WritePolicy {
 }
 
 fn block_text(block: &Value) -> String {
-    block["content"][0]["text"].as_str().unwrap_or("").to_string()
+    block["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Every pair that carries a current block to a desired one: (a, b).
@@ -1341,8 +1355,16 @@ fn a2_template_paragraphs_reworded_and_shuffled_are_not_stolen() {
     for (a, b) in carried {
         let cur_text = block_text(&cur[a]);
         let des_text = block_text(&des[b]);
-        let number = |text: &str| text.split(|c: char| !c.is_ascii_digit()).find(|s| !s.is_empty()).map(str::to_string);
-        assert_eq!(number(&cur_text), number(&des_text), "{cur_text} paired with {des_text}");
+        let number = |text: &str| {
+            text.split(|c: char| !c.is_ascii_digit())
+                .find(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            number(&cur_text),
+            number(&des_text),
+            "{cur_text} paired with {des_text}"
+        );
     }
     assert!(pairs
         .iter()
@@ -1404,11 +1426,17 @@ fn a5_total_rewrite_of_ten_blocks_ends_every_id() {
     assert_pairs_cover(&pairs, 10, 10);
     assert!(carried(&pairs).is_empty(), "{pairs:?}");
     assert_eq!(
-        pairs.iter().filter(|pair| matches!(pair, Pair::Removed(_))).count(),
+        pairs
+            .iter()
+            .filter(|pair| matches!(pair, Pair::Removed(_)))
+            .count(),
         10
     );
     assert_eq!(
-        pairs.iter().filter(|pair| matches!(pair, Pair::Added(_))).count(),
+        pairs
+            .iter()
+            .filter(|pair| matches!(pair, Pair::Added(_)))
+            .count(),
         10
     );
 }
@@ -1453,7 +1481,12 @@ fn a7_bound_id_at_another_position_moves_with_its_content() {
 #[test]
 fn duplicates_pair_in_order_and_the_original_keeps_its_place() {
     let cur = vec![p("a", "dup"), p("b", "dup"), p("c", "unique one here")];
-    let des = vec![p("a", "dup"), p("b", "dup"), p("n", "dup"), p("c", "unique one here")];
+    let des = vec![
+        p("a", "dup"),
+        p("b", "dup"),
+        p("n", "dup"),
+        p("c", "unique one here"),
+    ];
     let pairs = align_of(&cur, &des, &tiptap_policy());
     assert_pairs_cover(&pairs, 3, 4);
     assert_eq!(
@@ -1475,7 +1508,10 @@ fn a_segment_the_format_cannot_say_is_kept_not_paired() {
         json!({"type": "queryBlock", "attrs": {"data-block-id": "q", "query": "SELECT 1"}}),
         p("b", "beta one two three"),
     ];
-    let des = vec![p_noid("alpha one two three four"), p_noid("beta one two three four")];
+    let des = vec![
+        p_noid("alpha one two three four"),
+        p_noid("beta one two three four"),
+    ];
     let pairs = align_of(&cur, &des, &markdown_policy(&[]));
     assert_pairs_cover(&pairs, 3, 2);
     assert!(pairs.contains(&Pair::KeptUnstated(1)), "{pairs:?}");

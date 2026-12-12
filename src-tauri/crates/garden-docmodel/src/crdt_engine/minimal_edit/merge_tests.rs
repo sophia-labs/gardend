@@ -241,7 +241,10 @@ fn a16_others_deleted_a_block_the_caller_edited() {
     let policy = json_policy();
     let base_nodes = vec![para("p1", "alpha"), para("p2", "beta")];
     let live_nodes = vec![para("p1", "alpha")];
-    let wanted = vec![para("p1", "alpha"), para("p2", "beta, edited by the caller")];
+    let wanted = vec![
+        para("p1", "alpha"),
+        para("p2", "beta, edited by the caller"),
+    ];
     let refused = merge_onto_current(
         &desired_of(&base_nodes, &policy),
         &current_of(&live_nodes, &policy),
@@ -361,7 +364,10 @@ fn a18_others_reordered_and_the_caller_edited_one_paragraph() {
     let out = theirs(&base_nodes, &live_nodes, &wanted, &policy);
     assert_eq!(
         ids(&out.merged),
-        vec!["c", "d", "a", "b"].into_iter().map(String::from).collect::<Vec<_>>()
+        vec!["c", "d", "a", "b"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
     );
     assert!(element_json(&out.merged, 3).contains("edited by the caller"));
     assert!(out.report.conflicts.is_empty());
@@ -371,12 +377,19 @@ fn a18_others_reordered_and_the_caller_edited_one_paragraph() {
 fn a_caller_move_applies_to_the_current_order() {
     let policy = json_policy();
     let base_nodes = vec![para("a", "one"), para("b", "two"), para("c", "three")];
-    let live_nodes = vec![para("a", "one"), para("b", "two, typed on"), para("c", "three")];
+    let live_nodes = vec![
+        para("a", "one"),
+        para("b", "two, typed on"),
+        para("c", "three"),
+    ];
     let wanted = vec![para("c", "three"), para("a", "one"), para("b", "two")];
     let out = theirs(&base_nodes, &live_nodes, &wanted, &policy);
     assert_eq!(
         ids(&out.merged),
-        vec!["c", "a", "b"].into_iter().map(String::from).collect::<Vec<_>>()
+        vec!["c", "a", "b"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
     );
     // The person's edit to b survives the move.
     assert!(element_json(&out.merged, 2).contains("typed on"));
@@ -387,8 +400,10 @@ fn a_caller_move_applies_to_the_current_order() {
 fn with_id_sets_every_face_of_the_id() {
     let policy = json_policy();
     let fragment = desired_of(
-        &[json!({"type": "paragraph", "attrs": {"data-block-id": "x", "blockId": "x"},
-                 "content": [{"type": "text", "text": "words"}]})],
+        &[
+            json!({"type": "paragraph", "attrs": {"data-block-id": "x", "blockId": "x"},
+                 "content": [{"type": "text", "text": "words"}]}),
+        ],
         &policy,
     );
     let DesiredChild::Element(node) = &fragment.children[0] else {
@@ -425,7 +440,10 @@ fn p10_no_concurrent_change_is_a_plain_replace() {
     assert_eq!(hashes(&out.merged), hashes(&desired_of(&wanted, &policy)));
     assert_eq!(
         ids(&out.merged),
-        vec!["p3", "p1", "p2", "p5"].into_iter().map(String::from).collect::<Vec<_>>()
+        vec!["p3", "p1", "p2", "p5"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -445,7 +463,10 @@ fn p10_a_caller_that_changed_nothing_changes_nothing() {
     );
     assert_eq!(
         ids(&out.merged),
-        vec!["p2", "p1", "p9"].into_iter().map(String::from).collect::<Vec<_>>()
+        vec!["p2", "p1", "p9"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
     );
 }
 

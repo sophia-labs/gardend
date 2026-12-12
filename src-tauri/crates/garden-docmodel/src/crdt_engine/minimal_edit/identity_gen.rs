@@ -80,7 +80,12 @@ pub fn gen_items(seed: &mut Seed, blocks: usize) -> Vec<Item> {
             let (kind, count) = match seed.below(100) {
                 0..=44 => (Kind::Para, 10 + seed.below(30)),
                 45..=54 => (Kind::Heading(1 + seed.below(3) as u8), 10 + seed.below(10)),
-                55..=69 => (Kind::List { indent: seed.below(4) as u8 }, 10 + seed.below(20)),
+                55..=69 => (
+                    Kind::List {
+                        indent: seed.below(4) as u8,
+                    },
+                    10 + seed.below(20),
+                ),
                 70..=76 => (Kind::Code, 20 + seed.below(20)),
                 77..=84 => {
                     let n = 1 + seed.below(3);
@@ -137,7 +142,11 @@ pub fn render(item: &Item, prefix: &str) -> Value {
             let children: Vec<Value> = (0..*n)
                 .map(|j| {
                     let from = (j * per).min(item.words.len());
-                    let to = if j + 1 == *n { item.words.len() } else { ((j + 1) * per).min(item.words.len()) };
+                    let to = if j + 1 == *n {
+                        item.words.len()
+                    } else {
+                        ((j + 1) * per).min(item.words.len())
+                    };
                     paragraph(format!("{id}.q{j}"), &item.words[from..to].join(" "))
                 })
                 .collect();
@@ -225,7 +234,9 @@ impl Ops {
 }
 
 /// A light edit: replace at most 30% of the words (never the unique first one) by words of their own.
-pub fn edit_words(seed: &mut Seed, words: &mut [String], one_only: bool) {
+/// `cells`: the words are a table's cells of four words each, and a cell takes at most one change (a cell of four
+/// words with three of them changed is a rewritten cell, whose id the matcher may end: W3 §3.1).
+pub fn edit_words(seed: &mut Seed, words: &mut [String], one_only: bool, cells: bool) {
     let n = words.len();
     if n < 4 {
         return;
@@ -233,9 +244,14 @@ pub fn edit_words(seed: &mut Seed, words: &mut [String], one_only: bool) {
     // Code is compared line by line (five words each): one changed word is one changed line.
     let most = if one_only { 1 } else { (n * 3 / 10).max(1) };
     let k = 1 + seed.below(most);
+    let k = if cells { k.min(n / 4) } else { k.min(n - 1) };
     let mut done = BTreeSet::new();
-    while done.len() < k.min(n - 1) {
+    let mut cells_done = BTreeSet::new();
+    while done.len() < k {
         let at = 1 + seed.below(n - 1);
+        if cells && !cells_done.insert(at / 4) {
+            continue;
+        }
         if done.insert(at) {
             words[at] = format!("e{}x{}", seed.below(100_000), at);
         }
@@ -259,12 +275,16 @@ pub fn evolve(seed: &mut Seed, current: &[Item], ops: Ops) -> Vec<Item> {
     }
     if ops.edit {
         let tries = 1 + seed.below((items.len() / 4).max(1));
+        // A block is edited at most once: edits compound otherwise, and a block whose words are 40% new is a
+        // rewrite, not a light edit (the planner pairs a moved block only from a score of `TAU_FAR`, 0.6).
+        let mut edited = BTreeSet::new();
         for _ in 0..tries {
             let at = seed.below(items.len());
-            if !matches!(items[at].kind, Kind::Embed) {
+            if !matches!(items[at].kind, Kind::Embed) && edited.insert(at) {
                 let mut words = std::mem::take(&mut items[at].words);
                 let one_only = matches!(items[at].kind, Kind::Code);
-                edit_words(seed, &mut words, one_only);
+                let cells = matches!(items[at].kind, Kind::Table { .. });
+                edit_words(seed, &mut words, one_only, cells);
                 items[at].words = words;
             }
         }
@@ -284,7 +304,9 @@ pub fn evolve(seed: &mut Seed, current: &[Item], ops: Ops) -> Vec<Item> {
             let at = seed.below(items.len());
             if items[at].is_text() {
                 let len = items[at].words.len();
-                items[at].words = (0..len).map(|_| format!("z{}", seed.below(1_000_000))).collect();
+                items[at].words = (0..len)
+                    .map(|_| format!("z{}", seed.below(1_000_000)))
+                    .collect();
                 items[at].strict = false;
             }
         }

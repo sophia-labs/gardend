@@ -12,9 +12,8 @@ use super::seqdiff::{common_affixes, longest_increasing_pairs, myers_by, Edit};
 use super::similarity::{self, pair_class, Candidates, Item as SimItem, PairClass, Profile};
 use super::types::{
     AtomImage, CurrentChild, CurrentFragment, CurrentNode, DesiredChild, DesiredFragment,
-    DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Rebuild, Seg,
-    Side,
-    SourceFormat, Step, TextOp, TextRun, Unit, UnitKey, UnitOrigin, WritePolicy,
+    DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Rebuild,
+    Seg, Side, SourceFormat, Step, TextOp, TextRun, Unit, UnitKey, UnitOrigin, WritePolicy,
 };
 use super::{
     attrs, md_image, model, LONE_SLOT_RULE, MARKDOWN_IMAGES, MAX_INLINE_EDIT_DISTANCE,
@@ -106,9 +105,7 @@ impl Side for CurSide<'_> {
                 CurrentChild::Element(node) => similarity::profile_current(node),
                 CurrentChild::Text(_) => Profile::from_text(&PairClass::Inline, ""),
             },
-            Seg::Inline(range) => {
-                similarity::profile_inline_current(&self.children[range.clone()])
-            }
+            Seg::Inline(range) => similarity::profile_inline_current(&self.children[range.clone()]),
         }))
     }
 }
@@ -187,9 +184,7 @@ impl Side for DesSide<'_> {
                 DesiredChild::Element(node) => similarity::profile_desired(node),
                 DesiredChild::Text(_) => Profile::from_text(&PairClass::Inline, ""),
             },
-            Seg::Inline(range) => {
-                similarity::profile_inline_desired(&self.children[range.clone()])
-            }
+            Seg::Inline(range) => similarity::profile_inline_desired(&self.children[range.clone()]),
         }))
     }
 }
@@ -267,7 +262,10 @@ fn chain_of(anchors: &[Anchor]) -> Vec<usize> {
         .enumerate()
         .map(|(k, anchor)| (anchor.a, k))
         .collect();
-    chain.iter().filter_map(|(i, _)| by_a.get(i).copied()).collect()
+    chain
+        .iter()
+        .filter_map(|(i, _)| by_a.get(i).copied())
+        .collect()
 }
 
 /// Can the current segment never be rewritten into something else (the format cannot say it)?
@@ -472,7 +470,10 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
     {
         let a_free: Vec<usize> = (a_lo..a_hi)
             .filter(|&i| {
-                !a_used[i] && a.tag(i) != "#inline" && !fixed_in_place(a, i) && a.profile(i).is_some()
+                !a_used[i]
+                    && a.tag(i) != "#inline"
+                    && !fixed_in_place(a, i)
+                    && a.profile(i).is_some()
             })
             .collect();
         let b_free: Vec<usize> = (b_lo..b_hi)
@@ -592,7 +593,10 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
         }
         for j in b_range {
             match b_anchor[j] {
-                Some(k) if !demoted(k) => out.push(Pair::MovedTo { a: anchors[k].a, b: j }),
+                Some(k) if !demoted(k) => out.push(Pair::MovedTo {
+                    a: anchors[k].a,
+                    b: j,
+                }),
                 _ => out.push(Pair::Added(j)),
             }
         }
@@ -789,7 +793,13 @@ pub fn plan_children(
                                 && cur.hash != des.hash
                                 && matches!(cur_side.image(a),
                                     Some(Image::Nodes { hash, count: 1 }) if *hash == des.hash);
-                            Some(rebuild_step(cur, des, policy, &mut shared_policy, image_move))
+                            Some(rebuild_step(
+                                cur,
+                                des,
+                                policy,
+                                &mut shared_policy,
+                                image_move,
+                            ))
                         }
                         _ => None,
                     },
