@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::seqdiff::{common_affixes, longest_increasing_pairs, myers_by, Edit};
-use super::similarity::{self, pair_class, Candidates, Item, PairClass, Profile};
+use super::similarity::{self, pair_class, Candidates, Item as SimItem, PairClass, Profile};
 use super::types::{
     AtomImage, CurrentChild, CurrentFragment, CurrentNode, DesiredChild, DesiredFragment,
     DesiredNode, FragmentPlan, Image, MarkSet, NodePatch, Pair, PlanSummary, RawMarks, Rebuild, Seg,
@@ -479,10 +479,10 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
             .filter(|&j| !b_used[j] && b.tag(j) != "#inline" && b.profile(j).is_some())
             .collect();
         if !a_free.is_empty() && !b_free.is_empty() {
-            let mut a_items: Vec<Item<'_>> = Vec::with_capacity(a_free.len());
+            let mut a_items: Vec<SimItem<'_>> = Vec::with_capacity(a_free.len());
             for &i in &a_free {
                 if let Some(profile) = a.profile(i) {
-                    a_items.push(Item {
+                    a_items.push(SimItem {
                         seg: i,
                         gap: cuts.a_gap(i),
                         class: class_a(i),
@@ -490,10 +490,10 @@ pub fn align(a: &dyn Side, b: &dyn Side, policy: &WritePolicy) -> Vec<Pair> {
                     });
                 }
             }
-            let mut b_items: Vec<Item<'_>> = Vec::with_capacity(b_free.len());
+            let mut b_items: Vec<SimItem<'_>> = Vec::with_capacity(b_free.len());
             for &j in &b_free {
                 if let Some(profile) = b.profile(j) {
-                    b_items.push(Item {
+                    b_items.push(SimItem {
                         seg: j,
                         gap: cuts.b_gap(j),
                         class: class_b(j),
