@@ -143,3 +143,34 @@ the observatory, `crdt_engine`'s executor side. It depends on `garden-engine` an
   `run_child_role`.
 - **`loopback_self_host::test_support`** (a real RSA key pair) is in the engine behind `test-support`, which turns on the optional
   dependency `rsa`; the engine's and the app's tests both use it. No release build enables it (tripwire 1).
+
+## garden-base and garden-store: the layers under the engine (S4)
+
+The dependency order is `garden-base` <- `garden-store` <- `garden-engine` <- `garden-app` <- root. `garden-base` (20 modules:
+ids, clock, errors, paths, runtime config, telemetry, storage format and atomic writes, `rdf`) depends on no other member.
+`garden-store` (the durable plane, the journal, `cell_durability`, `cell_lease`, the RDF store services, `capture_event`,
+`storage`) depends on base and the ledger. Neither names an engine or app module. The engine re-exports every moved module
+(`#[doc(hidden)] pub use garden_store::x;`), so `crate::x` still works above; three modules are inline in the engine
+(`cell_durability`, `durable_plane`, `journal`): they glob the store's module and declare the children that stay in the engine.
+
+- **What stays up, and how the store reaches it.** Anything that names an engine module is passed in, not imported.
+  - Replay is given the document finisher (`DocumentFinisher`, `PlaneSelection::with_document_finisher`). The engine attaches
+    `journal::derive::finish_document_record` in `headless::durability::select_plane*`, and the app's `Cell::boot` does the same
+    for the plane it builds. A store test that builds its own plane has no finisher, and replay then refuses a record the
+    journal carried stripped.
+  - `ToolName::new` takes the tool catalog's membership test as a `fn(&str) -> bool`.
+  - Store and base modules keep the same module paths, so test names and the gate's `--skip` and `--exact` filters are unchanged.
+- **Widened visibility.** 116 `pub(super)` items in the moved files are `pub`, because a parent that moved up can no longer
+  see them.
+- **Features.** Base and store declare `desktop`, `headless` and `test-support`, each forwarding to the crate below. The engine's
+  `test-support` is the union (`garden-base/test-support`, `garden-store/test-support`, `rsa`), and the engine's and app's
+  dev-dependencies turn it on.
+- **Tripwire 1 lives in `garden-base`.** The engine no longer carries it. Two `cargo test --release` steps of
+  `Dockerfile.gardend` compile base with `test-support`, so they set `GARDEN_RELEASE_TESTS=1`; nothing else does.
+- **Source scans** that read the crates' text (`storage_format`'s version pin, the cold-seam census in the app) list base, store,
+  engine and app.
+- **The back-edge proof** (`plans/2026-12-09-crate-split/analysis/cut.py`) cannot see a path through a re-export facade. A store
+  file that names `crate::paths::x`, where `paths` is an engine module, compiles only if the engine facade exists; the compiler
+  is the check: `scripts/buildbox check -p garden-store`.
+- **An `#[ignore]`d test** of the store (the cold tier's size measurement) is counted by neither the gate nor the library total:
+  the store reports 252 passed and 1 ignored, of 253 `#[test]`s.
