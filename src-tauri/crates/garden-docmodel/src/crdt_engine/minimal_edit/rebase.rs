@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use super::attrs::node_expressible;
 use super::model::current_child_to_desired;
 use super::plan::{align, DesSide};
+use super::similarity::Profile;
 use super::types::{
     CurrentChild, CurrentFragment, DesiredChild, DesiredFragment, Image, LiveEdits, Pair, Seg,
     Side, SourceFormat, WritePolicy,
@@ -20,20 +21,28 @@ use super::{md_image, MARKDOWN_IMAGES};
 
 /// The base side of the base<->desired alignment: a `DesSide` that also knows the markdown image of its
 /// nodes, so a markdown write that sends back "> ⧉ Class — Title <iri>" for a base objectEmbed matches it.
-struct BaseSide<'a> {
+pub(super) struct BaseSide<'a> {
     inner: DesSide<'a>,
     policy: &'a WritePolicy,
     images: Vec<OnceCell<Image>>,
 }
 
 impl<'a> BaseSide<'a> {
-    fn new(children: &'a [DesiredChild], policy: &'a WritePolicy) -> Self {
+    pub(super) fn new(children: &'a [DesiredChild], policy: &'a WritePolicy) -> Self {
         let inner = DesSide::new(children, policy);
         let images = (0..inner.segs.len()).map(|_| OnceCell::new()).collect();
         BaseSide {
             inner,
             policy,
             images,
+        }
+    }
+
+    /// The index in the base children list of a Node segment.
+    pub(super) fn child_index(&self, seg: usize) -> Option<usize> {
+        match self.inner.segs.get(seg) {
+            Some(Seg::Node(index)) => Some(*index),
+            _ => None,
         }
     }
 
@@ -68,6 +77,9 @@ impl Side for BaseSide<'_> {
         let node = self.node(seg)?;
         Some(self.images[seg].get_or_init(|| md_image::block_image(&node.json, self.policy)))
     }
+    fn profile(&self, seg: usize) -> Option<&Profile> {
+        self.inner.profile(seg)
+    }
     fn unexpressible(&self, seg: usize) -> bool {
         // A base node the write's format cannot say, absent from the desired content, was not removed by
         // the agent: it could not have been sent back.
@@ -78,7 +90,7 @@ impl Side for BaseSide<'_> {
 
 /// Where each top-level child of `base` lives in `current` (same lineage: block id; an id-less base block
 /// falls back to the first unclaimed current block with the same tag and hash).
-fn lineage(base: &[DesiredChild], current: &[CurrentChild]) -> (Vec<Option<usize>>, Vec<bool>) {
+pub(super) fn lineage(base: &[DesiredChild], current: &[CurrentChild]) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, child) in current.iter().enumerate() {
         if let CurrentChild::Element(node) = child {
@@ -230,7 +242,26 @@ pub fn rebase_on_live(
                     }
                 }
             }
-            Pair::Modified(a, b) => match live_of(*a) {
+            // The source of a move leaves no trace: its `MovedTo` carries the block.
+            Pair::MovedFrom(_) => {}
+            // A move the agent made without editing the block: the live block moves, whatever the person did to it.
+            Pair::MovedTo { a, b } if base_side.hash(*a) == des_side.hash(*b) => {
+                match live_of(*a) {
+                    Some(live) => {
+                        if let Some(at) = live.at {
+                            push_current(&mut out, at);
+                            if live.changed {
+                                note(&mut edits.kept, &live.id);
+                            }
+                        } else {
+                            note(&mut edits.kept, &live.id);
+                        }
+                    }
+                    None => push_desired(&mut out, *b, 1, None),
+                }
+            }
+            // A move with edits is judged like an edit in place.
+            Pair::Modified(a, b) | Pair::MovedTo { a, b } => match live_of(*a) {
                 Some(live) => match (live.at, live.changed) {
                     (Some(at), true) => {
                         push_current(&mut out, at);

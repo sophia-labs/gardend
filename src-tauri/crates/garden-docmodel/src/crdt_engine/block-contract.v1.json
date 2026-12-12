@@ -376,7 +376,7 @@
         "data-source-role",
         "rowspan"
       ],
-      "blockId": "carried",
+      "blockId": "minted",
       "content": "block+",
       "group": null,
       "inline": false,
@@ -405,7 +405,7 @@
         "data-source-role",
         "rowspan"
       ],
-      "blockId": "carried",
+      "blockId": "minted",
       "content": "block+",
       "group": null,
       "inline": false,
@@ -752,6 +752,6 @@
     "rdfType": "http://mnemosyne.dev/doc#OpaqueBlock"
   },
   "schema": "sophia.block-contract.v1",
-  "sha256": "bb606f417e10be194f86a7a3c5a59fe90acfaf2d0374eaa852562a197fd3c829",
+  "sha256": "84abab9e4fd060424d875ab5e2adc90df433d894476cbfd587592e3a14d2bb1e",
   "unknownMarks": "preserved verbatim, never wrapped"
 }

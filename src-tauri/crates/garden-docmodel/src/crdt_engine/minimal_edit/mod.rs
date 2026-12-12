@@ -18,11 +18,14 @@
 
 pub mod attrs;
 pub mod emit;
+pub mod ids;
 pub mod md_image;
+pub mod merge;
 pub mod model;
 pub mod plan;
 pub mod rebase;
 pub mod seqdiff;
+pub mod similarity;
 pub mod types;
 pub mod ytree;
 
@@ -31,7 +34,15 @@ mod attrs_tests;
 #[cfg(test)]
 mod emit_tests;
 #[cfg(test)]
+mod identity_gen;
+#[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
+mod ids_tests;
+#[cfg(test)]
 mod md_image_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
@@ -42,6 +53,8 @@ mod plan_tests;
 mod rebase_tests;
 #[cfg(test)]
 mod seqdiff_tests;
+#[cfg(test)]
+mod similarity_tests;
 #[cfg(test)]
 mod ytree_tests;
 
@@ -59,3 +72,7 @@ pub const MAX_INLINE_EDIT_DISTANCE: usize = 4_096;
 pub const MAX_CHILDREN_EDIT_DISTANCE: usize = 2_048;
 /// Inline runs longer than this many units (both sides together) skip Myers and are replaced whole.
 pub const MAX_INLINE_UNITS: usize = 200_000;
+/// The lone-slot rule (W3 design §3.1 stage 8): a gap left with one current and one desired block of the same pair
+/// class pairs them whatever their text, so a block rewritten in place keeps its id, as in the editor. Vera ruled
+/// it on 2026-12-11. Set to `false` and only blocks that score `TAU_NEAR` or better keep an id in place.
+pub const LONE_SLOT_RULE: bool = true;

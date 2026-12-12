@@ -412,7 +412,7 @@ fn check_composition(
             }
             Step::Text(_) => cursor += 1,
             Step::Remove(n) => cursor += *n as usize,
-            Step::InsertNode(_) | Step::InsertText(_) => {}
+            Step::InsertNode(_) | Step::InsertText(_) | Step::Rebuild(_) => {}
         }
     }
     if cursor != current.children.len() {
@@ -462,7 +462,7 @@ fn check_identity_kept(
                 }
                 cursor += *n as usize;
             }
-            Step::InsertNode(_) | Step::InsertText(_) => {}
+            Step::InsertNode(_) | Step::InsertText(_) | Step::Rebuild(_) => {}
         }
     }
     problems
