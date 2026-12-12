@@ -944,13 +944,17 @@
     },
     {
       "name": "get_document_history",
-      "description": "Return local append-only document snapshots as a git-log-style history list.",
+      "description": "Return local append-only document snapshots as a git-log-style history list. Each snapshot carries `agents`: who wrote since the snapshot before it, as {label, app, by, labelClaimed}. `label` is the agent's own claim; `by` is the proven user and `app` the connected app. Pass byAgent to keep only the snapshots in which that agent label (or app) wrote.",
       "inputSchema": {
         "type": "object",
         "required": [
           "documentId"
         ],
         "properties": {
+          "byAgent": {
+            "type": "string",
+            "description": "Only the snapshots in which this agent wrote: a claimed agent label, or a connected app name (case ignored)."
+          },
           "graph_id": {
             "type": "string"
           },
@@ -1312,7 +1316,7 @@
     },
     {
       "name": "read_document",
-      "description": "Read a bounded character page from a local document projection. Use offset/nextOffset for continuation or read_blocks for structural pagination. When the document has comments (people's notes and highlights, yours too), the result carries them as `comments` (id, text, quotedText, author, claimedAuthor, blockId, resolved, kind, color, anchor, createdAt) with `commentCount` (the document's total). `comments` holds those anchored in the blocks of the returned page, and the unanchored ones on the first page (offset 0), so page on to see the rest; pass includeComments:false to leave them out. A comment of kind \"highlight\" is a mark the reader made, usually with no note.",
+      "description": "Read a bounded character page from a local document projection. Use offset/nextOffset for continuation or read_blocks for structural pagination. When the document has comments (people's notes and highlights, yours too), the result carries them as `comments` (id, text, quotedText, author, claimedAuthor, authorId, agentLabel, agentApp, blockId, resolved, kind, color, anchor, createdAt) with `commentCount` (the document's total). `comments` holds those anchored in the blocks of the returned page, and the unanchored ones on the first page (offset 0), so page on to see the rest; pass includeComments:false to leave them out. A comment of kind \"highlight\" is a mark the reader made, usually with no note. When an agent gave a label, `author` is that label marked \"(claimed)\" and `signedAuthor` is the name the server signed; `authorId` is the proven user and `agentApp` the connected app.",
       "inputSchema": {
         "type": "object",
         "required": [],
@@ -1340,6 +1344,10 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 262144
+          },
+          "byAgent": {
+            "type": "string",
+            "description": "Keep only the comments this agent wrote: a claimed agent label, or a connected app name (case ignored). `commentCount` then counts those."
           },
           "includeComments": {
             "type": "boolean",
