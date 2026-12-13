@@ -1035,6 +1035,16 @@ async fn z3_authority_outage_fences_durability_but_keeps_reads_and_process_alive
         1,
         Duration::from_secs(20)
     ));
+    // The local pointer moves before the authority commits the snapshot. Cut the authority off only once it has
+    // recorded snap 1, or the outage can swallow that commit and `last_snap` below reads 0 (a gate failure 12-12
+    // under load).
+    assert!(
+        process::wait_until(Duration::from_secs(20), || {
+            let row = authority.describe(graph).unwrap();
+            row.last_snap == 1 && row.pending_snap.is_none()
+        }),
+        "the authority never recorded snap 1 before the outage"
+    );
 
     authority.set_available(false);
     assert!(
