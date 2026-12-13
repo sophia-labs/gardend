@@ -92,7 +92,7 @@ fn block_context(blocks: &[BlockSnapshot], index: usize) -> serde_json::Value {
     })
 }
 
-pub(super) fn block_json(
+pub fn block_json(
     block: &BlockSnapshot,
     index: usize,
     blocks: &[BlockSnapshot],
@@ -120,7 +120,7 @@ pub(super) fn block_json(
     })
 }
 
-pub(super) fn block_matches_query(
+pub fn block_matches_query(
     block: &BlockSnapshot,
     query: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<bool, String> {

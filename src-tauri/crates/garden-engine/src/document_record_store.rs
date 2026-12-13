@@ -265,11 +265,11 @@ pub fn read_graph_document_inventory(
 pub struct DocumentSummary {
     pub document_id: String,
     pub title: String,
-    pub(super) created_at: String,
+    pub created_at: String,
     pub updated_at: String,
     pub block_count: usize,
     pub rdf_triple_count: usize,
-    pub(super) schema_version: u32,
+    pub schema_version: u32,
     pub document_kind: Option<String>,
     /// Kept only for a whiteboard (its words live in `body`); empty otherwise.
     pub whiteboard_body: String,

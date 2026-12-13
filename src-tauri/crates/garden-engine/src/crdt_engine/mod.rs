@@ -46,8 +46,6 @@ pub mod workspace_ops;
 #[cfg(test)]
 mod comment_anchoring_tests;
 #[cfg(all(test, feature = "headless", not(feature = "desktop")))]
-mod document_write_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
 mod flow_board_flush_tests;
 #[cfg(test)]
 mod flow_board_seed_tests;

@@ -389,14 +389,14 @@ impl Drop for GraphPublicationReservation {
 }
 
 #[derive(Default)]
-pub(super) struct DuplicateGraphCopyCounts {
-    pub(super) documents: usize,
-    pub(super) artifacts: usize,
-    pub(super) images: usize,
-    pub(super) restore_points: usize,
+pub struct DuplicateGraphCopyCounts {
+    pub documents: usize,
+    pub artifacts: usize,
+    pub images: usize,
+    pub restore_points: usize,
 }
 
-pub(super) fn copy_duplicate_graph_files(
+pub fn copy_duplicate_graph_files(
     source_graph_dir: &Path,
     staged_graph_dir: &Path,
     published_graph_dir: &Path,

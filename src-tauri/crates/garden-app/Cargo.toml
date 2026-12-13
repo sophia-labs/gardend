@@ -24,7 +24,7 @@ headless = [
   "dep:aws-sdk-dynamodb",
   "dep:aws-smithy-http-client",
 ]
-test-support = ["garden-engine/test-support"]
+test-support = ["garden-engine/test-support", "dep:rsa"]
 
 [dependencies]
 # The engine: documents, graphs, the CRDT core and the durable plane. This crate re-exports its modules (src/lib.rs).
@@ -91,6 +91,8 @@ flate2.workspace = true
 ureq.workspace = true
 scraper.workspace = true
 url.workspace = true
+# Only for the test-support helper loopback_self_host::test_support (a real RSA key pair); never in a release build.
+rsa = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests of this crate (and of the engine tests that moved here) need the engine's test helpers and its cfg(test)

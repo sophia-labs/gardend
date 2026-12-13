@@ -16,10 +16,8 @@ pub use garden_engine::app_error;
 pub use garden_engine::app_error_codes;
 #[doc(hidden)]
 pub use garden_engine::app_runtime;
-#[doc(hidden)]
-pub use garden_engine::artifact_ingest_payloads;
-#[doc(hidden)]
-pub use garden_engine::artifact_ingest_title;
+pub mod artifact_ingest_payloads;
+pub mod artifact_ingest_title;
 #[doc(hidden)]
 pub use garden_engine::artifact_kinds;
 #[doc(hidden)]
@@ -33,8 +31,7 @@ pub use garden_engine::cell_boot;
 pub use garden_engine::cell_durability;
 #[doc(hidden)]
 pub use garden_engine::cell_durability_trace;
-#[doc(hidden)]
-pub use garden_engine::cell_graph_boundary_http;
+pub mod cell_graph_boundary_http;
 #[doc(hidden)]
 pub use garden_engine::cell_lease;
 #[doc(hidden)]
@@ -61,22 +58,17 @@ pub use garden_engine::crdt_projection_flush;
 pub use garden_engine::crdt_queue;
 #[doc(hidden)]
 pub use garden_engine::crdt_timing;
-#[doc(hidden)]
-pub use garden_engine::datasheet_identity;
-#[doc(hidden)]
-pub use garden_engine::datasheet_keyvalues;
+pub mod datasheet_identity;
+pub mod datasheet_keyvalues;
 #[doc(hidden)]
 pub use garden_engine::document_block_projection;
 #[doc(hidden)]
 pub use garden_engine::document_block_rendering;
-#[doc(hidden)]
-pub use garden_engine::document_body_availability;
-#[doc(hidden)]
-pub use garden_engine::document_comments_read;
+pub mod document_body_availability;
+pub mod document_comments_read;
 #[doc(hidden)]
 pub use garden_engine::document_delete_service;
-#[doc(hidden)]
-pub use garden_engine::document_digest_connections;
+pub mod document_digest_connections;
 #[doc(hidden)]
 pub use garden_engine::document_export_http;
 #[doc(hidden)]
@@ -97,10 +89,8 @@ pub use garden_engine::document_hosted_projection;
 pub use garden_engine::document_hosted_write_payloads;
 #[doc(hidden)]
 pub use garden_engine::document_incarnation_store;
-#[doc(hidden)]
-pub use garden_engine::document_mcp_blocks;
-#[doc(hidden)]
-pub use garden_engine::document_mcp_service;
+pub mod document_mcp_blocks;
+pub mod document_mcp_service;
 #[doc(hidden)]
 pub use garden_engine::document_mcp_write_payloads;
 #[doc(hidden)]
@@ -126,32 +116,24 @@ pub use garden_engine::document_types;
 pub use garden_engine::duration_text;
 #[doc(hidden)]
 pub use garden_engine::elk;
-#[doc(hidden)]
-pub use garden_engine::entity_embedder;
-#[doc(hidden)]
-pub use garden_engine::entity_verbalize;
+pub mod entity_embedder;
+pub mod entity_verbalize;
 #[doc(hidden)]
 pub use garden_engine::files_service;
 #[doc(hidden)]
 pub use garden_engine::flow_board;
 #[doc(hidden)]
 pub use garden_engine::flow_board_reconcile;
-#[doc(hidden)]
-pub use garden_engine::geist_memory_archive;
-#[doc(hidden)]
-pub use garden_engine::geist_memory_rdf;
-#[doc(hidden)]
-pub use garden_engine::geist_memory_store;
-#[doc(hidden)]
-pub use garden_engine::geist_song_lines;
+pub mod geist_memory_archive;
+pub mod geist_memory_rdf;
+pub mod geist_memory_store;
+pub mod geist_song_lines;
 #[doc(hidden)]
 pub use garden_engine::graph_backup;
-#[doc(hidden)]
-pub use garden_engine::graph_catalog_projection;
+pub mod graph_catalog_projection;
 #[doc(hidden)]
 pub use garden_engine::graph_catalog_store;
-#[doc(hidden)]
-pub use garden_engine::graph_duplicate_service;
+pub mod graph_duplicate_service;
 #[doc(hidden)]
 pub use garden_engine::graph_duplicate_storage;
 #[doc(hidden)]
@@ -168,22 +150,18 @@ pub use garden_engine::graph_service;
 pub use garden_engine::graph_usage_service;
 #[doc(hidden)]
 pub use garden_engine::hosted_navigation_projection;
-#[doc(hidden)]
-pub use garden_engine::hosted_oauth;
+pub mod hosted_oauth;
 #[doc(hidden)]
 pub use garden_engine::ids;
-#[doc(hidden)]
-pub use garden_engine::ingestion_approach_static;
-#[doc(hidden)]
-pub use garden_engine::ingestion_approach_types;
+pub mod ingestion_approach_static;
+pub mod ingestion_approach_types;
 #[doc(hidden)]
 pub use garden_engine::journal;
 #[doc(hidden)]
 pub use garden_engine::json_utils;
 #[doc(hidden)]
 pub use garden_engine::jsonl_mutation_lock;
-#[doc(hidden)]
-pub use garden_engine::kg_ultra_intuition_mo;
+pub mod kg_ultra_intuition_mo;
 #[doc(hidden)]
 pub use garden_engine::local_job_db;
 #[doc(hidden)]
@@ -214,37 +192,27 @@ pub use garden_engine::loopback_client_token_service;
 pub use garden_engine::loopback_client_token_store;
 #[doc(hidden)]
 pub use garden_engine::loopback_client_token_types;
-#[doc(hidden)]
-pub use garden_engine::loopback_document_inputs;
-#[doc(hidden)]
-pub use garden_engine::loopback_door;
-#[doc(hidden)]
-pub use garden_engine::loopback_hocuspocus_routes;
-#[doc(hidden)]
-pub use garden_engine::loopback_http;
+pub mod loopback_document_inputs;
+pub mod loopback_door;
+pub mod loopback_hocuspocus_routes;
+pub mod loopback_http;
 #[doc(hidden)]
 pub use garden_engine::loopback_http_core;
 #[doc(hidden)]
 pub use garden_engine::loopback_knowledge_scopes;
-#[doc(hidden)]
-pub use garden_engine::loopback_ledger_routes;
-#[doc(hidden)]
-pub use garden_engine::loopback_navigation_payloads;
+pub mod loopback_ledger_routes;
+pub mod loopback_navigation_payloads;
 #[doc(hidden)]
 pub use garden_engine::loopback_scope_catalog;
 #[doc(hidden)]
 pub use garden_engine::loopback_scope_types;
-#[doc(hidden)]
-pub use garden_engine::loopback_scopes;
-#[doc(hidden)]
-pub use garden_engine::loopback_self_host;
-#[doc(hidden)]
+pub mod loopback_scopes;
+pub mod loopback_self_host;
+// Service settings on the control plane share `gardend service`'s own code, which is gardend's alone.
 #[cfg(not(feature = "desktop"))]
-pub use garden_engine::loopback_service_settings;
-#[doc(hidden)]
-pub use garden_engine::loopback_session_door;
-#[doc(hidden)]
-pub use garden_engine::loopback_state;
+pub mod loopback_service_settings;
+pub mod loopback_session_door;
+pub mod loopback_state;
 #[doc(hidden)]
 pub use garden_engine::loopback_system_scopes;
 #[doc(hidden)]
@@ -255,25 +223,19 @@ pub use garden_engine::loopback_workspace_scopes;
 pub use garden_engine::mcp_arg_utils;
 #[doc(hidden)]
 pub use garden_engine::mcp_block_payloads;
-#[doc(hidden)]
-pub use garden_engine::mcp_rpc_protocol;
-#[doc(hidden)]
-pub use garden_engine::mcp_tool_registry;
+pub mod mcp_rpc_protocol;
+pub mod mcp_tool_registry;
 #[doc(hidden)]
 pub use garden_engine::mcp_utils;
-#[doc(hidden)]
-pub use garden_engine::mcp_workspace_comment_payloads;
-#[doc(hidden)]
-pub use garden_engine::mcp_workspace_crdt_service;
-#[doc(hidden)]
-pub use garden_engine::mcp_workspace_raw_payloads;
+pub mod mcp_workspace_comment_payloads;
+pub mod mcp_workspace_crdt_service;
+pub mod mcp_workspace_raw_payloads;
 #[doc(hidden)]
 pub use garden_engine::model_setup_paths;
 #[doc(hidden)]
 pub use garden_engine::omphalos;
-#[doc(hidden)]
 #[cfg(feature = "desktop")]
-pub use garden_engine::onboarding_archive;
+pub mod onboarding_archive;
 #[doc(hidden)]
 pub use garden_engine::operation_completion_ledger;
 #[doc(hidden)]
@@ -288,18 +250,13 @@ pub use garden_engine::original_file_service;
 pub use garden_engine::original_file_storage;
 #[doc(hidden)]
 pub use garden_engine::original_file_types;
-#[doc(hidden)]
-pub use garden_engine::page_fit;
+pub mod page_fit;
 #[doc(hidden)]
 pub use garden_engine::paths;
-#[doc(hidden)]
-pub use garden_engine::pdf_ocr_text_layer;
-#[doc(hidden)]
-pub use garden_engine::pdf_pipeline_catalog;
-#[doc(hidden)]
-pub use garden_engine::pdf_pipeline_engine_specs;
-#[doc(hidden)]
-pub use garden_engine::pdf_runtime_processes;
+pub mod pdf_ocr_text_layer;
+pub mod pdf_pipeline_catalog;
+pub mod pdf_pipeline_engine_specs;
+pub mod pdf_runtime_processes;
 #[doc(hidden)]
 pub use garden_engine::pdf_source;
 #[doc(hidden)]
@@ -308,10 +265,8 @@ pub use garden_engine::pdf_source_wire;
 pub use garden_engine::pending_upload_paths;
 #[doc(hidden)]
 pub use garden_engine::pending_upload_service;
-#[doc(hidden)]
-pub use garden_engine::process_utils;
-#[doc(hidden)]
-pub use garden_engine::profile_lock;
+pub mod process_utils;
+pub mod profile_lock;
 #[doc(hidden)]
 pub use garden_engine::profile_metadata_db;
 #[doc(hidden)]
@@ -362,41 +317,27 @@ pub use garden_engine::rdf_workspace_values;
 pub use garden_engine::request_actor;
 #[doc(hidden)]
 pub use garden_engine::restore_guard;
-#[doc(hidden)]
-pub use garden_engine::runtime_capabilities;
+pub mod runtime_capabilities;
 #[doc(hidden)]
 pub use garden_engine::runtime_config;
-#[doc(hidden)]
-pub use garden_engine::salience_mcp_inputs;
-#[doc(hidden)]
-pub use garden_engine::salience_mcp_valuation;
-#[doc(hidden)]
-pub use garden_engine::salience_rdf_materializer;
-#[doc(hidden)]
-pub use garden_engine::salience_route_inputs;
-#[doc(hidden)]
-pub use garden_engine::salience_score_projection;
-#[doc(hidden)]
-pub use garden_engine::salience_score_values;
-#[doc(hidden)]
-pub use garden_engine::salience_value_config;
-#[doc(hidden)]
-pub use garden_engine::salience_value_scoring;
-#[doc(hidden)]
-pub use garden_engine::salience_value_store;
-#[doc(hidden)]
-pub use garden_engine::salience_wire_context;
+pub mod salience_mcp_inputs;
+pub mod salience_mcp_valuation;
+pub mod salience_rdf_materializer;
+pub mod salience_route_inputs;
+pub mod salience_score_projection;
+pub mod salience_score_values;
+pub mod salience_value_config;
+pub mod salience_value_scoring;
+pub mod salience_value_store;
+pub mod salience_wire_context;
 #[doc(hidden)]
 pub use garden_engine::scene_wire;
-#[doc(hidden)]
-pub use garden_engine::search_lexical_projection;
-#[doc(hidden)]
-pub use garden_engine::self_update;
-#[doc(hidden)]
+pub mod search_lexical_projection;
+pub mod self_update;
+/// `gardend serve|url|token|service`: running your own Sophia.
 #[cfg(not(feature = "desktop"))]
-pub use garden_engine::selfhost;
-#[doc(hidden)]
-pub use garden_engine::semantic_embedder_backend;
+pub mod selfhost;
+pub mod semantic_embedder_backend;
 #[doc(hidden)]
 pub use garden_engine::semantic_index;
 #[doc(hidden)]
@@ -421,14 +362,11 @@ pub use garden_engine::semantic_model_status_types;
 pub use garden_engine::semantic_models;
 #[doc(hidden)]
 pub use garden_engine::semantic_search_projection;
-#[doc(hidden)]
-pub use garden_engine::source_pull_budget;
-#[doc(hidden)]
-pub use garden_engine::source_sync;
+pub mod source_pull_budget;
+pub mod source_sync;
 #[doc(hidden)]
 pub use garden_engine::sparql_admission;
-#[doc(hidden)]
-pub use garden_engine::sparql_authored_update;
+pub mod sparql_authored_update;
 #[doc(hidden)]
 pub use garden_engine::sparql_cursor;
 #[doc(hidden)]
@@ -455,34 +393,24 @@ pub use garden_engine::time_travel_service;
 pub use garden_engine::time_travel_store;
 #[doc(hidden)]
 pub use garden_engine::time_travel_types;
-#[doc(hidden)]
-pub use garden_engine::verbalize;
-#[doc(hidden)]
-pub use garden_engine::visitor_fence_routes;
-#[doc(hidden)]
-pub use garden_engine::web_fetch;
+pub mod verbalize;
+pub mod visitor_fence_routes;
+pub mod web_fetch;
 #[doc(hidden)]
 pub use garden_engine::wire_predicates;
-#[doc(hidden)]
-pub use garden_engine::wire_state;
-#[doc(hidden)]
-pub use garden_engine::wire_traversal_payloads;
-#[doc(hidden)]
-pub use garden_engine::workflow_book_mcp;
-#[doc(hidden)]
-pub use garden_engine::workflow_run_mcp;
+pub mod wire_state;
+pub mod wire_traversal_payloads;
+pub mod workflow_book_mcp;
+pub mod workflow_run_mcp;
 #[doc(hidden)]
 pub use garden_engine::workspace_entity_projection;
 #[doc(hidden)]
 pub use garden_engine::workspace_record_store;
 #[doc(hidden)]
 pub use garden_engine::ydoc_paths;
-#[doc(hidden)]
-pub use garden_engine::youtube_transcript_format;
-#[doc(hidden)]
-pub use garden_engine::youtube_transcript_service;
-#[doc(hidden)]
-pub use garden_engine::youtube_transcript_sources;
+pub mod youtube_transcript_format;
+pub mod youtube_transcript_service;
+pub mod youtube_transcript_sources;
 
 // Names the app's own modules reach as `crate::<name>`; they were `use` lines of the old crate root.
 use garden_engine::profile_service::get_profile;

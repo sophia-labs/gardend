@@ -55,9 +55,9 @@ require "mcp_local_sparql_update(app, args)" "$registry"
 require "run_external_sparql_query" "src-tauri/crates/garden-app/src/mcp_graph_service.rs"
 require "run_external_sparql_query" "src-tauri/crates/garden-engine/src/rdf_service.rs"
 # The sparql_update MCP entry records its update as an authored write (S5 cut-prep: moved out of rdf_service).
-require "run_external_sparql_update" "src-tauri/crates/garden-engine/src/sparql_authored_update.rs"
+require "run_external_sparql_update" "src-tauri/crates/garden-app/src/sparql_authored_update.rs"
 require "timeoutMs/timeout_ms is not accepted for SPARQL updates" \
-  "src-tauri/crates/garden-engine/src/sparql_authored_update.rs"
+  "src-tauri/crates/garden-app/src/sparql_authored_update.rs"
 
 restore="src-tauri/crates/garden-engine/src/time_travel_restore_service.rs"
 require "coordinator.acquire(graph_id).await" "$restore"

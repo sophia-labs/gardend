@@ -24,7 +24,7 @@ pub fn run() {
         // A command reached through a re-export (`document_service::delete_document`) is named at its definition: the
         // `__cmd__` macro beside it is not re-exported.
         .invoke_handler(tauri::generate_handler![
-            garden_engine::runtime_capabilities::get_capabilities,
+            garden_app::runtime_capabilities::get_capabilities,
             garden_engine::profile_service::get_profile,
             garden_app::hosted_mode::get_hosted_mode_config,
             garden_app::hosted_mode::set_hosted_mode_config,
@@ -40,8 +40,8 @@ pub fn run() {
             garden_app::chat_persistence::chat_load_sessions,
             garden_app::chat_persistence::chat_load_session,
             garden_app::chat_persistence::chat_delete_session,
-            garden_engine::hosted_oauth::start_hosted_oauth_listener,
-            garden_engine::hosted_oauth::stop_hosted_oauth_listener,
+            garden_app::hosted_oauth::start_hosted_oauth_listener,
+            garden_app::hosted_oauth::stop_hosted_oauth_listener,
             garden_app::loopback_manifest_command::get_loopback_manifest,
             garden_engine::loopback_audit_log::list_loopback_audit_events,
             garden_app::loopback_client_tokens::list_loopback_client_tokens,

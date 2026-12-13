@@ -30,15 +30,11 @@ mod fixtures;
 #[cfg(test)]
 mod flow_projection_tests;
 pub mod folder_views;
-pub mod ingest_routes;
 pub mod ledger_fold;
-/// The fold host's HTTP surface (was `ledger_fold::fold_routes`; a sibling so it can move to garden-app in S5).
-pub mod ledger_fold_routes;
 #[cfg(all(test, feature = "headless"))]
 mod lex_scotus_core_tests;
 #[cfg(test)]
 mod machine_core_tests;
-pub mod mcp;
 pub mod memory_applier;
 pub mod memory_events;
 pub mod mint;
@@ -65,7 +61,6 @@ pub mod type_catalog;
 mod type_catalog_tests;
 pub mod typed_values;
 pub mod violation_ledger;
-pub mod vocab_routes;
 pub mod vocabs;
 pub mod write;
 pub mod write_gate;

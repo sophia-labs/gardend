@@ -8,8 +8,6 @@ pub use garden_base::app_error;
 pub use garden_base::app_error_codes;
 #[doc(hidden)]
 pub use garden_base::app_runtime;
-pub mod artifact_ingest_payloads;
-pub mod artifact_ingest_title;
 pub mod artifact_kinds;
 pub mod artifact_revisions;
 pub mod artifact_text_service;
@@ -28,7 +26,6 @@ pub mod cell_durability {
 #[doc(hidden)]
 pub use garden_base::cell_durability_trace;
 pub mod cell_graph_boundary;
-pub mod cell_graph_boundary_http;
 #[doc(hidden)]
 pub use garden_base::cell_lifecycle;
 #[doc(hidden)]
@@ -49,13 +46,9 @@ pub mod crdt_projection_flush;
 pub mod crdt_queue;
 pub mod crdt_timing;
 pub mod custom_css;
-pub mod datasheet_identity;
-pub mod datasheet_keyvalues;
 pub mod document_block_projection;
 pub mod document_block_rendering;
-pub mod document_comments_read;
 pub mod document_delete_service;
-pub mod document_digest_connections;
 pub mod document_export_http;
 pub mod document_export_rendering;
 pub mod document_history_file_store;
@@ -67,21 +60,14 @@ pub mod document_history_store;
 pub mod document_hosted_projection;
 pub mod document_hosted_write_payloads;
 pub mod document_incarnation_store;
-pub mod document_mcp_blocks;
-pub mod document_mcp_service;
 #[doc(hidden)]
 pub use garden_base::duration_text;
-#[doc(hidden)]
-pub use garden_store::document_mcp_write_payloads;
-pub mod loopback_ledger_routes;
-pub mod self_update;
-/// `gardend serve|url|token|service`: running your own Sophia.
-#[cfg(not(feature = "desktop"))]
-pub mod selfhost;
 #[doc(hidden)]
 pub use garden_base::storage_format;
 #[doc(hidden)]
 pub use garden_base::telemetry;
+#[doc(hidden)]
+pub use garden_store::document_mcp_write_payloads;
 // ADDITIVE Meaningful-Object projection path — a parallel, tested alternative to
 // the production materializer. `save_document` does NOT call it (it is exercised
 // by the parity tests + is the drop-in a future switch would use), so its public
@@ -117,21 +103,11 @@ pub mod durable_plane {
 /// The board layout engine (ELK on QuickJS), used by the whiteboard's `layout` move.
 pub mod elk;
 pub mod emporium;
-pub mod entity_embedder;
-pub mod entity_index;
-pub mod entity_verbalize;
 pub mod files_service;
 pub mod flow_board;
 pub mod flow_board_reconcile;
-pub mod geist_memory_archive;
-pub mod geist_memory_rdf;
-pub mod geist_memory_service;
-pub mod geist_memory_store;
-pub mod geist_song_lines;
 pub mod graph_backup;
-pub mod graph_catalog_projection;
 pub mod graph_catalog_store;
-pub mod graph_duplicate_service;
 pub mod graph_duplicate_storage;
 pub mod graph_metadata_materializer;
 pub mod graph_paths;
@@ -139,11 +115,8 @@ pub mod graph_record_store;
 pub mod graph_service;
 pub mod graph_usage_service;
 pub mod hosted_navigation_projection;
-pub mod hosted_oauth;
 #[doc(hidden)]
 pub use garden_base::ids;
-pub mod ingestion_approach_static;
-pub mod ingestion_approach_types;
 /// The write journal behind the durable plane (cloud-4 storage design, section 5 row 4). It is `garden_store::journal`,
 /// and `derive`: replay's document finisher, which needs the engine's projection.
 pub mod journal {
@@ -155,7 +128,6 @@ pub mod journal {
 pub use garden_base::json_utils;
 #[doc(hidden)]
 pub use garden_store::jsonl_mutation_lock;
-pub mod kg_ultra_intuition_mo;
 pub mod local_job_db;
 pub mod local_job_record_builder;
 pub mod local_job_registry;
@@ -164,8 +136,6 @@ pub mod local_job_store;
 pub mod local_job_transitions;
 pub mod local_job_types;
 pub mod local_jobs;
-pub mod local_service_host;
-pub mod loopback_agent_memory;
 pub mod loopback_audit_log;
 pub mod pdf_source;
 pub mod pdf_source_wire;
@@ -183,36 +153,18 @@ pub mod loopback_client_token_scope_resolution;
 pub mod loopback_client_token_service;
 pub mod loopback_client_token_store;
 pub mod loopback_client_token_types;
-pub mod loopback_document_inputs;
-pub mod loopback_door;
-pub mod loopback_hocuspocus_routes;
-pub mod loopback_http;
 pub mod loopback_http_core;
 pub mod loopback_knowledge_scopes;
-pub mod loopback_navigation_payloads;
 pub mod loopback_scope_catalog;
 pub mod loopback_scope_types;
 pub mod loopback_scopes;
-pub mod loopback_self_host;
-pub mod loopback_self_host_routes;
-pub mod loopback_service_routes;
-// Service settings on the control plane share `gardend service`'s own code, which is gardend's alone.
-#[cfg(not(feature = "desktop"))]
-pub mod loopback_service_settings;
-pub mod loopback_session_door;
-pub mod loopback_state;
 pub mod loopback_system_scopes;
 pub mod loopback_token_grants;
 pub mod loopback_workspace_scopes;
 #[doc(hidden)]
 pub use garden_base::mcp_arg_utils;
 pub mod mcp_block_payloads;
-pub mod mcp_rpc_protocol;
-pub mod mcp_tool_registry;
 pub mod mcp_utils;
-pub mod mcp_workspace_comment_payloads;
-pub mod mcp_workspace_crdt_service;
-pub mod mcp_workspace_raw_payloads;
 pub mod model_setup_paths;
 // First-launch onboarding (welcome-graph seed). Desktop-only: the seed command
 // is wired through the native invoke-handler and the bundled archive
@@ -220,8 +172,6 @@ pub mod model_setup_paths;
 // which is seeded by the platform rather than a bundled welcome graph.
 pub mod graph_incarnation_admission;
 pub mod omphalos;
-#[cfg(feature = "desktop")]
-pub mod onboarding_archive;
 pub mod operation_completion_ledger;
 pub mod original_file_access_tokens;
 pub mod original_file_http;
@@ -229,23 +179,15 @@ pub mod original_file_manifest_store;
 pub mod original_file_service;
 pub mod original_file_storage;
 pub mod original_file_types;
-pub mod page_fit;
 pub mod paths;
-pub mod pdf_ocr_text_layer;
-pub mod pdf_pipeline_catalog;
-pub mod pdf_pipeline_engine_specs;
-pub mod pdf_runtime_processes;
 pub mod pending_upload_paths;
 pub mod pending_upload_service;
-pub mod process_utils;
-pub mod profile_lock;
 pub mod profile_metadata_db;
 #[doc(hidden)]
 pub use garden_base::profile_paths;
 #[doc(hidden)]
 pub use garden_store::profile_rdf_store_service;
 pub mod profile_service;
-pub mod public_mode;
 pub mod public_request;
 #[doc(hidden)]
 pub use garden_base::rdf;
@@ -270,22 +212,9 @@ pub mod rdf_workspace_terms;
 pub mod rdf_workspace_values;
 pub mod request_actor;
 pub mod restore_guard;
-pub mod runtime_capabilities;
 #[doc(hidden)]
 pub use garden_base::runtime_config;
-pub mod salience_mcp_inputs;
-pub mod salience_mcp_valuation;
-pub mod salience_rdf_materializer;
-pub mod salience_route_inputs;
-pub mod salience_score_projection;
-pub mod salience_score_values;
-pub mod salience_value_config;
-pub mod salience_value_scoring;
-pub mod salience_value_store;
-pub mod salience_wire_context;
 pub mod scene_wire;
-pub mod search_lexical_projection;
-pub mod semantic_embedder_backend;
 pub mod semantic_index;
 pub mod semantic_index_paths;
 pub mod semantic_index_status;
@@ -298,10 +227,7 @@ pub mod semantic_model_status;
 pub mod semantic_model_status_types;
 pub mod semantic_models;
 pub mod semantic_search_projection;
-pub mod source_pull_budget;
-pub mod source_sync;
 pub mod sparql_admission;
-pub mod sparql_authored_update;
 pub mod sparql_cursor;
 #[doc(hidden)]
 pub use garden_base::storage_atomic;
@@ -317,26 +243,16 @@ pub mod time_travel_restore_service;
 pub mod time_travel_service;
 pub mod time_travel_store;
 pub mod time_travel_types;
-pub mod verbalize;
 pub mod visitor_fence;
-pub mod visitor_fence_routes;
-pub mod web_fetch;
 // Native title-bar appearance (macOS overlay/frameless modes). GUI-only: pulls
 // Tauri webview/window APIs (WebviewWindowBuilder, ns_window, objc2), so it is
 // excluded from the headless cell build.
 pub mod whiteboard;
 pub mod wire_predicates;
-pub mod wire_state;
-pub mod wire_traversal_payloads;
-pub mod workflow_book_mcp;
-pub mod workflow_run_mcp;
 pub mod workspace_entity_projection;
 pub mod workspace_record_store;
 #[doc(hidden)]
 pub use garden_base::ydoc_paths;
-pub mod youtube_transcript_format;
-pub mod youtube_transcript_service;
-pub mod youtube_transcript_sources;
 
 // Names the engine's own modules reach as `crate::<name>`; they were `use` lines of the old crate root, beside `run()`.
 use document_types::BlockSnapshot;

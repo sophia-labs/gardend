@@ -19,9 +19,10 @@ pub fn is_known_mcp_tool_name(name: &str) -> bool {
     static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
     NAMES
         .get_or_init(|| {
-            let catalog: serde_json::Value =
-                serde_json::from_str(include_str!("mcp_tool_catalog.json"))
-                    .expect("embedded MCP tool catalog must be valid JSON");
+            let catalog: serde_json::Value = serde_json::from_str(include_str!(
+                "../../garden-engine/src/mcp_tool_catalog.json"
+            ))
+            .expect("embedded MCP tool catalog must be valid JSON");
             catalog["tools"]
                 .as_array()
                 .expect("catalog tools array")
@@ -47,9 +48,10 @@ pub struct McpToolsListResult {
 }
 
 pub(super) fn mcp_tools_list_result() -> McpToolsListResult {
-    let mut envelope: McpToolsListResult =
-        serde_json::from_str(include_str!("mcp_tool_catalog.json"))
-            .expect("embedded MCP tool catalog must be valid JSON");
+    let mut envelope: McpToolsListResult = serde_json::from_str(include_str!(
+        "../../garden-engine/src/mcp_tool_catalog.json"
+    ))
+    .expect("embedded MCP tool catalog must be valid JSON");
     attach_mcp_scope_metadata(&mut envelope.tools);
     envelope
 }

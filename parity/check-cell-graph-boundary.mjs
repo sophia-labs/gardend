@@ -174,7 +174,7 @@ for (const required of [
     fail(`opaque service proxy denial is missing: ${required}`)
   }
 }
-const opaqueServiceSource = read('src-tauri/crates/garden-engine/src/loopback_service_routes.rs')
+const opaqueServiceSource = read('src-tauri/crates/garden-app/src/loopback_service_routes.rs')
 const opaqueRoutes = new Set(
   [...opaqueServiceSource.matchAll(
     /\.route\(\s*"([^"]+)"\s*,\s*any\(/g,
@@ -437,7 +437,7 @@ for (const [operation, handler] of Object.entries(jobHandlers)) {
 const boundarySource =
   read('src-tauri/crates/garden-engine/src/cell_graph_boundary.rs') +
   '\n' +
-  read('src-tauri/crates/garden-engine/src/cell_graph_boundary_http.rs')
+  read('src-tauri/crates/garden-app/src/cell_graph_boundary_http.rs')
 const runtimeSource = read('src-tauri/crates/garden-app/src/tauri_runtime.rs')
 const serverSource = read('src-tauri/crates/garden-app/src/loopback_server.rs')
 const queueSource = read('src-tauri/crates/garden-engine/src/crdt_queue.rs')

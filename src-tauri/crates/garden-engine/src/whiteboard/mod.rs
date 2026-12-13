@@ -10,7 +10,6 @@ pub mod layout;
 #[cfg(test)]
 mod layout_tests;
 pub mod links;
-pub mod mcp;
 pub mod ops;
 pub mod outline;
 pub mod restore;

@@ -697,7 +697,7 @@ pub fn dump_rdf_from_store(
     )
 }
 
-pub(super) fn dump_rdf_from_store_limited(
+pub fn dump_rdf_from_store_limited(
     store: &Store,
     format_name: &str,
     source_graph_iri: Option<&str>,

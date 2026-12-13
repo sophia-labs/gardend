@@ -17,17 +17,17 @@ struct LocalLoopbackSurface {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LocalMcpToolScopeEntry {
-    name: String,
+pub struct LocalMcpToolScopeEntry {
+    pub name: String,
     #[serde(default)]
-    scopes: Vec<String>,
+    pub scopes: Vec<String>,
     #[serde(default)]
     required_scope_mode: Option<String>,
     /// A full scope this tool requires → the narrower scope that admits the
     /// tool in its place for a call that names an agent observer
     /// (`loopback_agent_memory`): `{"memory.write": "memory.write.observed"}`.
     #[serde(default)]
-    observed_scopes: std::collections::BTreeMap<String, String>,
+    pub observed_scopes: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -268,7 +268,7 @@ fn local_mcp_tool_scope_entry(name: &str) -> Option<&'static LocalMcpToolScopeEn
         .find(|entry| entry.name == name)
 }
 
-fn local_mcp_tool_scope_entries() -> &'static [LocalMcpToolScopeEntry] {
+pub fn local_mcp_tool_scope_entries() -> &'static [LocalMcpToolScopeEntry] {
     LOCAL_MCP_TOOL_SCOPE_ENTRIES
         .get_or_init(|| {
             let surface: LocalLoopbackSurface = serde_json::from_str(LOCAL_LOOPBACK_SURFACE_JSON)
@@ -371,50 +371,6 @@ mod tests {
             mcp_tool_required_scope_mode("write_document"),
             STATIC_SCOPE_SELECTION_MODE
         );
-    }
-
-    /// The observed scopes stand in for one full scope each, on the Geist
-    /// write tools only, and are the service-only scopes of
-    /// `loopback_agent_memory`, never catalog scopes.
-    #[test]
-    fn observed_scopes_admit_only_the_geist_writes() {
-        use std::collections::BTreeSet;
-        let service_only = crate::loopback_agent_memory::AGENT_MEMORY_SCOPES
-            .iter()
-            .map(LoopbackScopeDetail::key)
-            .collect::<BTreeSet<_>>();
-        let catalog = crate::loopback_scope_catalog::loopback_scope_keys()
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        let mut declared = BTreeSet::new();
-        for entry in local_mcp_tool_scope_entries() {
-            for (full, observed) in &entry.observed_scopes {
-                assert!(
-                    entry.scopes.contains(full),
-                    "{}: {observed} stands in for {full}, which it does not require",
-                    entry.name
-                );
-                assert!(service_only.contains(observed.as_str()), "{observed}");
-                assert!(!catalog.contains(observed.as_str()), "{observed}");
-                declared.insert(entry.name.as_str());
-            }
-        }
-        assert_eq!(
-            declared,
-            BTreeSet::from(["remember", "remember_batch", "revaluate", "sing", "value"])
-        );
-        assert_eq!(
-            mcp_tool_observed_scope("remember", "memory.write"),
-            Some("memory.write.observed")
-        );
-        assert_eq!(
-            mcp_tool_observed_scope("value", "salience.write"),
-            Some("salience.write.observed")
-        );
-        for commons in ["care", "archive_memories", "backfill_memory_projection"] {
-            assert_eq!(mcp_tool_observed_scope(commons, "memory.write"), None);
-        }
-        assert_eq!(mcp_tool_observed_scope("remember", "rdf.update"), None);
     }
 
     #[test]

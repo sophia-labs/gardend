@@ -290,7 +290,7 @@ fn seed_ontology_block(store: &Store, graph_id: &str) -> Result<(), String> {
 ///
 /// WIRED to the live workspace save path (`save_workspace` + seed + duplicate),
 /// replacing the wholesale call.
-pub(super) fn reconcile_workspace_snapshot(
+pub fn reconcile_workspace_snapshot(
     store: &Store,
     graph_id: &str,
     snapshot: &serde_json::Value,
@@ -499,7 +499,7 @@ pub(super) fn reconcile_workspace_snapshot_incremental(
 /// snapshot the store was last reconciled to (no other whole-workspace reconcile
 /// since, trusted for [`KNOWN_SNAPSHOT_TRUST`]) and the change is small; otherwise
 /// the whole-workspace reconcile, which also (re)establishes that knowledge.
-pub(super) fn reconcile_workspace_snapshot_remembering(
+pub fn reconcile_workspace_snapshot_remembering(
     store: &Store,
     graph_dir: &Path,
     graph_id: &str,
