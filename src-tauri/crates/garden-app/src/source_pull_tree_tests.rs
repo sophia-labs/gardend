@@ -273,6 +273,34 @@ fn create_graph(app: &AppHandle, graph_id: &str) {
     .expect("create graph");
 }
 
+/// The mirror verifies digests over what `source_pull` answers, so the MCP answer must be the tool's own output
+/// to the byte (2026-12-12: the result shaper renamed keys and times inside the bundle and the mirror failed).
+#[test]
+fn a_real_source_pull_answers_through_the_dispatcher_envelope_byte_for_byte() {
+    with_disposable_profile("pull-envelope", |_| {
+        crate::app_runtime::async_runtime::block_on(async {
+            let graph_id = "pull-envelope";
+            let app = crate::test_support::build_mock_app_for_tests(true);
+            create_graph(&app, graph_id);
+            let pulled = pull(&app, graph_id).await;
+
+            let envelope =
+                crate::mcp_tool_dispatch::tool_success_result_for("source_pull", pulled.clone());
+            assert_eq!(envelope["structuredContent"], pulled);
+            assert_eq!(
+                envelope["content"][0]["text"].as_str().unwrap(),
+                serde_json::to_string(&pulled).unwrap()
+            );
+            // The check can fail: the shaper alone does change this very answer.
+            assert_ne!(
+                crate::mcp_result_envelope::shape_result(pulled.clone()),
+                pulled,
+                "a real pull has snake keys or epoch times for the shaper to change"
+            );
+        });
+    });
+}
+
 #[test]
 fn a_pull_on_a_sync_clients_broadcast_carries_that_write_in_its_tree() {
     with_disposable_profile("pull-after-flush-socket", |_| {

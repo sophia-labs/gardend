@@ -23,8 +23,37 @@
 
 use serde_json::{Map, Value};
 
+/// Tools whose answers are a protocol, not a result: [`shape_result`] never touches them. Each decision
+/// here comes from the audit of the whole catalog (2026-12-12, after Shrubbery's `test:real` failed against
+/// the first integration binary):
+///
+/// - `source_pull`, `source_push`, `source_rebuild`: the offline mirror's sync protocol. The client verifies
+///   digests over the bundle's members (manifest, projection snapshot, workspace, `valuationStores` keyed by
+///   path); renaming keys or converting times inside them breaks every digest.
+/// - `crdt_operation`: its answer is the operation's ledger result, which a replay returns as it was stored.
+///   Shaping the first answer but not the replay would make one operation answer in two spellings.
+///
+/// Considered and left shaped: `flush_crdt` (a plain status), `rdf_dump` and `rdf_load` (their payload is an
+/// RDF string, which the shaper does not read), `datasheet_facts` and the other tools with fixed answer keys.
+/// Answers that carry user-named or protocol-named maps keep them through [`OPAQUE_KEYS`] instead: `weights`
+/// (`get_values`, whose keys are the names `revaluate` takes back) and `predicates` (`emporium_*`, keyed by
+/// predicate names).
+const UNSHAPED_TOOLS: &[&str] = &[
+    "source_pull",
+    "source_push",
+    "source_rebuild",
+    "crdt_operation",
+];
+
+/// Whether the answer of `tool` goes out exactly as the handler built it.
+pub fn is_unshaped(tool: &str) -> bool {
+    UNSHAPED_TOOLS.contains(&tool)
+}
+
 /// Keys whose subtree is data, not structure: their contents keep their own key spelling.
 const OPAQUE_KEYS: &[&str] = &[
+    "weights",
+    "predicates",
     "bindings",
     "head",
     "properties",

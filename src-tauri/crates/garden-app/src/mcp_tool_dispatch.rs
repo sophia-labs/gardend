@@ -102,7 +102,7 @@ pub async fn handle_mcp_tool_call(
 
     match result {
         Ok(value) => {
-            let response = tool_success_result(value);
+            let response = tool_success_result_for(name, value);
             if !span.is_disabled() {
                 // Payload size, never payload content.
                 span.record(
@@ -140,7 +140,17 @@ async fn journal_reply_wait(app: &crate::app_runtime::AppHandle) -> Result<(), S
 /// tools answer in one shape (camelCase keys, ISO times, W3C SPARQL JSON, `total` and
 /// `nextCursor` on lists); this is the only place that does it.
 pub fn tool_success_result(value: serde_json::Value) -> serde_json::Value {
-    let value = crate::mcp_result_envelope::shape_result(value);
+    tool_success_result_for("", value)
+}
+
+/// [`tool_success_result`] for the answer of the named tool: a protocol tool's answer
+/// ([`crate::mcp_result_envelope::is_unshaped`]) goes out exactly as the handler built it.
+pub fn tool_success_result_for(tool: &str, value: serde_json::Value) -> serde_json::Value {
+    let value = if crate::mcp_result_envelope::is_unshaped(tool) {
+        value
+    } else {
+        crate::mcp_result_envelope::shape_result(value)
+    };
     // Owned, so the structured copy is a move, not a deep clone.
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
     serde_json::json!({
@@ -266,6 +276,37 @@ mod tests {
             "the text is the answer as JSON, for clients that parse it"
         );
         assert_eq!(envelope["structuredContent"], value);
+    }
+
+    /// A source bundle shaped like `source_pull`'s: snake keys and epoch times inside members whose digests the
+    /// mirror verifies. It must arrive byte for byte.
+    #[test]
+    fn protocol_tool_answers_pass_through_unshaped() {
+        let bundle = serde_json::json!({
+            "manifest": { "bundle_id": "b1", "created_at": "1797034878223", "digest": "sha256:ab" },
+            "valuationStores": { "values/obs_1.json": { "updated_at": 1797034878223u64, "weight_sum": 1.5 } },
+            "projection_snapshot": { "doc_count": 2 },
+        });
+        for tool in [
+            "source_pull",
+            "source_push",
+            "source_rebuild",
+            "crdt_operation",
+        ] {
+            let envelope = tool_success_result_for(tool, bundle.clone());
+            assert_eq!(envelope["structuredContent"], bundle, "{tool}");
+            assert_eq!(
+                envelope["content"][0]["text"],
+                serde_json::to_string(&bundle).unwrap(),
+                "{tool}: the text is the answer as it was built"
+            );
+        }
+        // Any other tool's answer is still shaped.
+        let shaped = tool_success_result_for("read_document", bundle.clone());
+        assert_ne!(shaped["structuredContent"], bundle);
+        assert!(shaped["structuredContent"]["manifest"]
+            .get("bundleId")
+            .is_some());
     }
 
     #[test]

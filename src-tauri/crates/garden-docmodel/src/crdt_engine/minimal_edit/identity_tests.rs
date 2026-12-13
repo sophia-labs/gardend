@@ -275,7 +275,14 @@ fn in_the_owners_place_by(
             let copy = continued(&owner.id)
                 && owner.kind == item.kind
                 && dice(&owner.words, &item.words) >= 0.6;
-            if continues || copy {
+            // A block that was rewritten, split or merged at random (not strict) may have text that came from
+            // another block: the generator's `origin` is only what it meant to continue, and the planner pairs by
+            // text. A pair of Dice 0.3 or more (the planner's near threshold) is a legal pairing.
+            let by_text = !item.strict
+                && item.origin.is_some()
+                && owner.kind == item.kind
+                && dice(&owner.words, &item.words) >= 0.3;
+            if continues || copy || by_text {
                 pairs.push((bi, ai));
             }
         }
@@ -319,19 +326,7 @@ fn in_the_owners_place_by(
     let unmatched_after: Vec<usize> = (after_from..after_to)
         .filter(|ai| !matched_after.contains(ai))
         .collect();
-    if unmatched_before == [owner_at] && unmatched_after == [at] {
-        return true;
-    }
-    // A gap of several old blocks and several new ones where the owner's own rewritten continuer (a block rewritten
-    // completely: no word in common, no promise of the id) stands beside this one: nothing in the text says which
-    // of the two replaced the owner, and the planner pairs the gap's blocks by order. Either may hold the id.
-    unmatched_before.contains(&owner_at)
-        && unmatched_after.contains(&at)
-        && unmatched_after.iter().any(|&ai| {
-            ai != at
-                && !after[ai].strict
-                && after[ai].origin.as_deref() == Some(before[owner_at].id.as_str())
-        })
+    unmatched_before == [owner_at] && unmatched_after == [at]
 }
 
 fn run(mode: Mode, label: &str, ops: Ops, strict_keep: bool) {
