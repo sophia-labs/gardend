@@ -10,7 +10,7 @@
 //!   or both when they agree (they disagree: 400); an unknown body key or an unknown mode is 400.
 //!   The default is `oracle`.
 //!
-//! The handlers are thin shims over the [`FoldTail`](super::tail::FoldTail) the room registry
+//! The handlers are thin shims over the [`FoldTail`](super::ledger_fold::tail::FoldTail) the room registry
 //! starts when a ledger room opens. A read never creates a ledger: when the vocab has no ledger on
 //! disk and no tail runs, `status` answers an empty body and the others answer 404. When a ledger
 //! exists but is not hosted yet, the handler opens its room (which starts the tail), exactly as the
@@ -30,7 +30,7 @@ use axum::{
 };
 use serde_json::json;
 
-use super::tail::{fold_status_json, tail_for, FoldTail, ReplayInto};
+use super::ledger_fold::tail::{fold_status_json, tail_for, FoldTail, ReplayInto};
 use crate::app_runtime::Manager;
 use crate::crdt_engine::rooms::{LedgerAdmissionError, RoomRegistry};
 use crate::graph_paths::existing_graph_dir;

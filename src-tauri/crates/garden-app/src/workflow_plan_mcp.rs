@@ -1168,7 +1168,7 @@ async fn workflow_document(app: &AppHandle, arguments: &Value) -> AppResult<(Str
 }
 
 async fn run_update(app: &AppHandle, graph_id: &str, update: String) -> AppResult<()> {
-    crate::sparql_admission::run_external_sparql_update(
+    crate::sparql_authored_update::run_external_sparql_update(
         app.clone(),
         SparqlUpdateInput {
             graph_id: graph_id.to_string(),

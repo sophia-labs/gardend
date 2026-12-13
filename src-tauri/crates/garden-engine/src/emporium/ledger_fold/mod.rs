@@ -50,7 +50,6 @@ use serde_json::{Map, Value};
 use crate::emporium::terms::{Term, Triple, PLACEHOLDER_NS};
 
 pub mod apply;
-pub mod fold_routes;
 pub mod heads;
 pub mod policy;
 #[cfg(test)]

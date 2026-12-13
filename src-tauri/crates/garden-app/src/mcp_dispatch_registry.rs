@@ -78,9 +78,7 @@ use crate::{
     },
     memory_semantic_recall_service::mcp_local_memory_semantic_recall,
     orientation_service::mcp_local_surface,
-    rdf_service::{
-        mcp_local_rdf_dump, mcp_local_rdf_load, mcp_local_sparql_query, mcp_local_sparql_update,
-    },
+    rdf_service::{mcp_local_rdf_dump, mcp_local_rdf_load, mcp_local_sparql_query},
     salience_important_blocks::mcp_local_get_important_blocks,
     salience_service::{mcp_local_get_block_values, mcp_local_get_values, mcp_local_revaluate},
     semantic_reasoner::mcp_local_semantic_reason,
@@ -89,6 +87,7 @@ use crate::{
         mcp_authoritative_value, mcp_local_source_pull, mcp_local_source_push,
         mcp_local_source_rebuild,
     },
+    sparql_authored_update::mcp_local_sparql_update,
     time_travel_mcp::{
         mcp_local_cancel_restore_operation, mcp_local_create_restore_point,
         mcp_local_delete_restore_point, mcp_local_diff_restore_points,

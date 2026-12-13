@@ -27,8 +27,6 @@ use crate::{
         persistence_coordinator::{GraphPersistenceCoordinator, SharedLease},
         rooms::{serve_convergent, RoomAccess, RoomRegistry},
     },
-    document_paths::document_dir,
-    document_record_store::{read_document_record_for_identity, SidecarBackfill},
     graph_paths::{existing_graph_dir, existing_graph_dir_no_heal},
     loopback_client_token_service::resolve_loopback_client_token,
     loopback_http::{bearer_token, loopback_error},
@@ -42,8 +40,11 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use std::collections::BTreeMap;
-use std::{path::Path as FsPath, sync::Arc};
+use std::sync::Arc;
 use tracing::{instrument::WithSubscriber, Instrument};
+
+/// Moved to the engine (`crdt_engine::workspace_ops`, S5 cut-prep): the room code asks it too.
+pub use crate::crdt_engine::workspace_ops::document_exists_for_room_connection;
 
 pub fn loopback_hocuspocus_router() -> Router<Arc<LoopbackState>> {
     Router::new()
@@ -293,89 +294,6 @@ fn require_room_scope(scopes: &[String], required_scope: &str) -> Result<(), Res
             &format!("loopback token missing required scope {required_scope}"),
         ))
     }
-}
-
-/// A document room may be created only for an authoritative document identity:
-/// either membership in the live/hydrated workspace Y.Doc or a readable cold
-/// manifest whose embedded id matches the route id. This prevents a stale
-/// browser reconnect after queued deletion from recreating an empty sidecar.
-pub async fn document_exists_for_room_connection(
-    registry: &RoomRegistry,
-    graph_id: &str,
-    graph_dir: &FsPath,
-    document_id: &str,
-) -> Result<bool, String> {
-    crate::ids::validate_local_id(document_id, "document_id")?;
-    crate::document_body_availability::require_available(graph_dir, document_id)?;
-    if crate::document_tombstone_store::document_is_tombstoned(graph_dir, document_id)? {
-        return Ok(false);
-    }
-    let workspace_key = format!("workspace:{graph_id}");
-    let workspace_room = match registry.peek(&workspace_key).await {
-        Some(room) => Some(room),
-        None => {
-            let state_path = workspace_ydoc_state_path(graph_dir);
-            if state_path.is_file() {
-                Some(registry.get_or_create(&workspace_key, state_path).await?)
-            } else {
-                None
-            }
-        }
-    };
-    let has_workspace_ydoc_authority = workspace_room.is_some();
-    if let Some(workspace_room) = workspace_room {
-        let document_id = document_id.to_string();
-        if workspace_room
-            .with_doc(move |doc| {
-                crate::crdt_engine::workspace_ops::document_exists_in_workspace(doc, &document_id)
-            })
-            .await
-        {
-            return Ok(true);
-        }
-    }
-
-    // Legacy profiles can have a cold workspace snapshot without a Y.Doc
-    // sidecar. Consult it only when no live/hydrated Y.Doc authority exists;
-    // otherwise a stale snapshot must not resurrect an entry removed in Y.Doc.
-    if !has_workspace_ydoc_authority {
-        let snapshot_path = crate::ydoc_paths::workspace_snapshot_path(graph_dir);
-        if snapshot_path.is_file() {
-            let snapshot: serde_json::Value = crate::storage::read_json(&snapshot_path)
-                .map_err(crate::app_error::AppError::message)?;
-            if snapshot
-                .get("documents")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|documents| {
-                    documents.iter().any(|document| {
-                        document
-                            .get("id")
-                            .or_else(|| document.get("documentId"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some(document_id)
-                    })
-                })
-            {
-                return Ok(true);
-            }
-        }
-    }
-
-    let manifest = document_dir(graph_dir, document_id)?.join("document.json");
-    if !manifest.is_file() {
-        return Ok(false);
-    }
-    // ReadOnly: this runs under the room root's SharedLease, which must never
-    // write — the legacy inline-payload sidecar backfill would otherwise race
-    // a concurrent HotWriteLease writer (image-one panel, data-loss fatal).
-    Ok(read_document_record_for_identity(
-        graph_dir,
-        &manifest,
-        graph_id,
-        document_id,
-        SidecarBackfill::ReadOnly,
-    )?
-    .is_some())
 }
 
 async fn existing_graph_dir_for_room(

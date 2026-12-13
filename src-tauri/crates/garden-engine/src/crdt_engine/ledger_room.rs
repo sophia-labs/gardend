@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,6 +40,16 @@ use super::convergent::{Applied, ConvergeError, Convergent, RoomKind};
 use super::rooms::{ship_pending, ConnectionId, FrameKind, RoomFrame, ROOM_PERSIST_WINDOW};
 use crate::app_error::PersistenceError;
 use crate::emporium::ledger_fold::{decode_event, FoldEvent};
+
+/// The registry key of one ledger room.
+pub fn ledger_room_key(graph_id: &str, vocab: &str) -> String {
+    format!("ledger:{graph_id}:{vocab}")
+}
+
+/// The directory of one ledger under its graph directory.
+pub fn ledger_dir_in(graph_dir: &FsPath, vocab: &str) -> PathBuf {
+    graph_dir.join("ledger").join(vocab)
+}
 
 /// How long the room coalesces dirty frames before the eager full flush that lets them ship, when
 /// at least one peer is subscribed.

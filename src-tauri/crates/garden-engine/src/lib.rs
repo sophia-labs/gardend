@@ -244,6 +244,7 @@ pub use garden_base::profile_paths;
 pub use garden_store::profile_rdf_store_service;
 pub mod profile_service;
 pub mod public_mode;
+pub mod public_request;
 #[doc(hidden)]
 pub use garden_base::rdf;
 #[doc(hidden)]
@@ -298,6 +299,7 @@ pub mod semantic_search_projection;
 pub mod source_pull_budget;
 pub mod source_sync;
 pub mod sparql_admission;
+pub mod sparql_authored_update;
 pub mod sparql_cursor;
 #[doc(hidden)]
 pub use garden_base::storage_atomic;
@@ -425,36 +427,6 @@ pub mod headless {
     /// storage.
     pub fn preflight_cell_registry() -> Result<(), String> {
         crate::cell_registry_authority::preflight_before_storage().map(|_| ())
-    }
-
-    /// Start the local services this gardend is configured to supervise
-    /// (`GARDEN_<ID>_MANIFEST`, `GARDEN_SERVICES_DIR`, or `services/<id>/`
-    /// beside the binary: Choreograph today). Never in a hosted cell; with
-    /// nothing configured it does nothing.
-    /// Returns one line per service for the log. Call once the API is ready.
-    pub fn autostart_local_services(handle: &crate::app_runtime::AppHandle) -> Vec<String> {
-        let Some(state) =
-            handle.try_state::<std::sync::Arc<crate::loopback_state::LoopbackState>>()
-        else {
-            return Vec::new();
-        };
-        let state = state.inner().clone();
-        crate::local_service_host::autostart_local_services(
-            &state.services,
-            &state.app,
-            &state.manifest,
-            state.cell_graph.is_enabled(),
-        )
-    }
-
-    /// Stop every supervised local service and its whole process group, and
-    /// start none again: gardend's exit path. Blocks up to the stop grace.
-    pub fn stop_local_services(handle: &crate::app_runtime::AppHandle) {
-        if let Some(state) =
-            handle.try_state::<std::sync::Arc<crate::loopback_state::LoopbackState>>()
-        {
-            state.inner().services.shutdown();
-        }
     }
 
     /// Warm-open this cell's own graph store so the process-wide store cache

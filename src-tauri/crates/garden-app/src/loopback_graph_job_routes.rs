@@ -15,9 +15,8 @@ use crate::{
         grapevine_lane_refusal, validate_update_within_grapevine_lanes, GRAPEVINE_UPDATE_SCOPE,
     },
     rdf_service::{default_data_into_user_rdf_graph, SparqlInput, SparqlUpdateInput},
-    sparql_admission::{
-        run_external_sparql_query, run_external_sparql_update, ExternalSparqlOptions,
-    },
+    sparql_admission::{run_external_sparql_query, ExternalSparqlOptions},
+    sparql_authored_update::run_external_sparql_update,
 };
 use axum::{
     extract::{Path as AxumPath, State},

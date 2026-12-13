@@ -3345,7 +3345,7 @@ pub async fn edit_comments_classified(
     let graph_dir = existing_graph_dir(app, &graph_id)?;
     let registry = app.state::<RoomRegistry>();
     // Never open (and so create) a room for a document this graph does not hold.
-    if !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+    if !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
         &registry,
         &graph_id,
         &graph_dir,

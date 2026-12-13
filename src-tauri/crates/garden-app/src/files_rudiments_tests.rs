@@ -1325,7 +1325,7 @@ async fn activate_source_authority(state: &Arc<LoopbackState>) {
 
 /// A writer that bypasses the source ledger.
 async fn direct_rdf_write(state: &Arc<LoopbackState>, value: &str) {
-    crate::rdf_service::mcp_local_sparql_update(
+    crate::sparql_authored_update::mcp_local_sparql_update(
         state.app.clone(),
         &json!({"graphId": GRAPH, "update": format!(
             "INSERT DATA {{ GRAPH <urn:files-rudiments:h1> {{ <urn:files-rudiments:s> <urn:files-rudiments:p> \"{value}\" }} }}"

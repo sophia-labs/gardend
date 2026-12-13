@@ -124,7 +124,7 @@ impl SparqlAdmission {
             .min(server_max_rows);
         // A public-mode visitor's query (or a service's, made for one) gets
         // the lower public ceilings (`public.json` `sparql`).
-        match crate::public_mode::current_sparql_ceiling() {
+        match crate::public_request::current_sparql_ceiling() {
             Some(ceiling) => EffectiveQueryLimits {
                 timeout: timeout.min(ceiling.timeout),
                 max_rows: max_rows.min(ceiling.max_rows),
@@ -172,7 +172,7 @@ pub async fn run_external_sparql_query(
         .try_state::<SparqlAdmission>()
         .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
     // A public request does not see what is in the Trash (W6, sealed exam C1).
-    let hidden_graphs = if crate::public_mode::current_public_request().is_some() {
+    let hidden_graphs = if crate::public_request::current_public_request().is_some() {
         crate::visitor_fence::hidden_graphs_for_public(&app, &input.graph_id)
             .await
             .map_err(AppError::storage)?
@@ -351,28 +351,9 @@ fn record_query_lease(hot_write: bool, started: Option<Instant>) {
 /// No deadline is accepted here until every Oxigraph update operation is
 /// cooperatively cancellable. This function awaits the real commit/failure,
 /// so a 200 response is truthful.
-/// Every external SPARQL update (the `sparql_update` tool and the
-/// `/api/sparql/update`, `/graphs/update`, `/api/graphs/update` routes). On a
-/// graph under source authority its effect is recorded in the source ledger,
-/// so a rebuild replays it instead of rewinding it
-/// (`source_sync::record_authored_write`); elsewhere it runs as before.
-pub async fn run_external_sparql_update(
-    app: AppHandle,
-    input: SparqlUpdateInput,
-) -> AppResult<MutationResult> {
-    let graph_id = input.graph_id.clone();
-    let recorder = app.clone();
-    crate::source_sync::record_authored_write(
-        &recorder,
-        &graph_id,
-        "sparqlUpdate",
-        crate::source_sync::AuthoredScope::UserGraphs,
-        run_external_sparql_update_unrecorded(app, input),
-    )
-    .await
-}
-
-async fn run_external_sparql_update_unrecorded(
+///
+/// Callers record it as an authored write through `sparql_authored_update::run_external_sparql_update`.
+pub async fn run_external_sparql_update_unrecorded(
     app: AppHandle,
     input: SparqlUpdateInput,
 ) -> AppResult<MutationResult> {

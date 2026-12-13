@@ -201,7 +201,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let registry = crate::crdt_engine::rooms::RoomRegistry::default();
-            let error = crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+            let error = crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                 &registry,
                 "fixture-graph",
                 &root,

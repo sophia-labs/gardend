@@ -317,6 +317,8 @@ pub use garden_engine::profile_rdf_store_service;
 #[doc(hidden)]
 pub use garden_engine::profile_service;
 #[doc(hidden)]
+pub use garden_engine::public_request;
+#[doc(hidden)]
 pub use garden_engine::rdf;
 #[doc(hidden)]
 pub use garden_engine::rdf_authority;
@@ -421,6 +423,8 @@ pub use garden_engine::source_pull_budget;
 pub use garden_engine::source_sync;
 #[doc(hidden)]
 pub use garden_engine::sparql_admission;
+#[doc(hidden)]
+pub use garden_engine::sparql_authored_update;
 #[doc(hidden)]
 pub use garden_engine::sparql_cursor;
 #[doc(hidden)]
@@ -715,9 +719,11 @@ pub mod workspace_projection_service;
 mod write_placement_store_tests;
 
 /// Entry points for the headless `gardend` cell binary: the engine's facade, plus what needs the app (runtime mode, core
-/// setup, readiness, the loopback manifest).
+/// setup, readiness, the loopback manifest, the supervised local services).
 #[cfg(not(feature = "desktop"))]
 pub mod headless {
+    use crate::app_runtime::Manager;
+
     pub use garden_engine::headless::*;
 
     pub use crate::hosted_mode::RuntimeMode;
@@ -734,6 +740,36 @@ pub mod headless {
     /// setup returns before that asynchronous headless bootstrap completes.
     pub async fn wait_until_ready(handle: &crate::app_runtime::AppHandle) -> Result<(), String> {
         crate::tauri_runtime::wait_for_headless_readiness(handle).await
+    }
+
+    /// Start the local services this gardend is configured to supervise
+    /// (`GARDEN_<ID>_MANIFEST`, `GARDEN_SERVICES_DIR`, or `services/<id>/`
+    /// beside the binary: Choreograph today). Never in a hosted cell; with
+    /// nothing configured it does nothing.
+    /// Returns one line per service for the log. Call once the API is ready.
+    pub fn autostart_local_services(handle: &crate::app_runtime::AppHandle) -> Vec<String> {
+        let Some(state) =
+            handle.try_state::<std::sync::Arc<crate::loopback_state::LoopbackState>>()
+        else {
+            return Vec::new();
+        };
+        let state = state.inner().clone();
+        crate::local_service_host::autostart_local_services(
+            &state.services,
+            &state.app,
+            &state.manifest,
+            state.cell_graph.is_enabled(),
+        )
+    }
+
+    /// Stop every supervised local service and its whole process group, and
+    /// start none again: gardend's exit path. Blocks up to the stop grace.
+    pub fn stop_local_services(handle: &crate::app_runtime::AppHandle) {
+        if let Some(state) =
+            handle.try_state::<std::sync::Arc<crate::loopback_state::LoopbackState>>()
+        {
+            state.inner().services.shutdown();
+        }
     }
 
     /// Gardend's clean exit: remove `<profile>/loopback.json` if it still

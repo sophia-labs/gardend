@@ -1907,7 +1907,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
             let registry = RoomRegistry::default();
 
             assert!(
-                !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -1946,7 +1946,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
             drop(writer_workspace);
             drop(writer_registry);
             assert!(
-                crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -1973,7 +1973,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
                 .await
                 .expect("remove workspace identity");
             assert!(
-                !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -1997,7 +1997,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
             .expect("write legacy workspace snapshot");
             let snapshot_registry = RoomRegistry::default();
             assert!(
-                crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &snapshot_registry,
                     graph_id,
                     &graph_dir,
@@ -2021,7 +2021,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
             )
             .expect("create valid cold record");
             assert!(
-                crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -2053,7 +2053,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
             let foreign_sidecar = document_ydoc_state_path(&graph_dir, "different-document-id");
             assert!(!foreign_sidecar.exists());
             assert!(
-                !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -2088,7 +2088,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
                 .expect("write traversal record");
             let escaped_sidecar = graph_dir.join("escape/update-v1.bin");
             assert!(
-                crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -2127,7 +2127,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
                     .expect("remove preexisting wrong-graph sidecar");
             }
             assert!(
-                !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -2157,7 +2157,7 @@ fn document_room_connection_requires_workspace_membership_or_valid_cold_record()
             std::fs::write(&corrupt_manifest, b"{ not-readable-json")
                 .expect("corrupt cold manifest");
             assert!(
-                crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry, graph_id, &graph_dir, corrupt_id,
                 )
                 .await
@@ -3626,7 +3626,7 @@ fn failed_delete_cannot_resurrect_and_same_id_recreation_clears_only_after_works
                 .await
                 .is_none());
             assert!(
-                !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -3695,7 +3695,7 @@ fn failed_delete_cannot_resurrect_and_same_id_recreation_clears_only_after_works
                 .await
                 .is_none());
             assert!(
-                !crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                !crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,
@@ -3724,7 +3724,7 @@ fn failed_delete_cannot_resurrect_and_same_id_recreation_clears_only_after_works
             assert_eq!(record.body, "fresh recreated authority");
             assert!(!record.body.contains("stale deleted sentinel"));
             assert!(
-                crate::loopback_hocuspocus_routes::document_exists_for_room_connection(
+                crate::crdt_engine::workspace_ops::document_exists_for_room_connection(
                     &registry,
                     graph_id,
                     &graph_dir,

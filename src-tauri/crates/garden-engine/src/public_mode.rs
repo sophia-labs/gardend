@@ -196,14 +196,6 @@ pub struct PublicMode {
     visitor_folders: Option<crate::visitor_fence::VisitorFolders>,
 }
 
-/// The SPARQL ceilings a public caller's queries get (lower than the
-/// server's; `sparql_admission::effective_query_limits` takes the smaller).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SparqlCeiling {
-    pub timeout: Duration,
-    pub max_rows: usize,
-}
-
 impl PublicMode {
     /// Read public mode for a profile. `Ok(None)`: off (no file and no
     /// `GARDEN_PUBLIC_GRAPHS`, or no graph listed). A file that does not
@@ -799,40 +791,11 @@ pub fn looks_like_jwt(token: &str) -> bool {
 
 // ─── The request's public caller ─────────────────────────────────────────────
 
-/// Who a public request is from, set by [`public_mode_middleware`] for the
-/// handler it runs (a task-local: what the handler awaits sees it).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicRequest {
-    /// `anon:<hash>`: the visitor, when the request carries no account token.
-    pub visitor_id: String,
-    pub ip: IpAddr,
-    /// True when it carries a (JWT-shaped) account token instead.
-    pub account_token: bool,
-    pub sparql: SparqlCeiling,
-}
-
-tokio::task_local! {
-    static PUBLIC_REQUEST: PublicRequest;
-}
-
-/// The public caller of the request this task serves, if it is one.
-pub fn current_public_request() -> Option<PublicRequest> {
-    PUBLIC_REQUEST.try_with(Clone::clone).ok()
-}
-
-/// The lower SPARQL ceiling of a public caller (`None` for everyone else).
-pub fn current_sparql_ceiling() -> Option<SparqlCeiling> {
-    PUBLIC_REQUEST.try_with(|request| request.sparql).ok()
-}
-
-/// Run `future` as a public request (a service's MCP call made for a public
-/// caller through a delegation token gets the same SPARQL ceilings).
-pub async fn as_public_request<F: std::future::Future>(
-    request: PublicRequest,
-    future: F,
-) -> F::Output {
-    PUBLIC_REQUEST.scope(request, future).await
-}
+// Moved to the engine (`public_request`, S5 cut-prep): SPARQL admission reads it.
+use crate::public_request::PUBLIC_REQUEST;
+pub use crate::public_request::{
+    as_public_request, current_public_request, current_sparql_ceiling, PublicRequest, SparqlCeiling,
+};
 
 /// `anon:` and 24 hex digits: a hash of the visitor id the client sends, else
 /// of its address and user agent.

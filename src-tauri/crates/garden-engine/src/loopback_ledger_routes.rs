@@ -9,7 +9,7 @@
 //! [`RoomRegistry`] under the key `ledger:{graph_id}:{vocab}`, its directory is
 //! `{graph_dir}/ledger/{vocab}`, and the socket loop is the generic `serve_convergent`.
 
-use std::path::{Path as FsPath, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app_runtime::Manager;
@@ -41,6 +41,9 @@ const LEDGER_ROOM_SCOPE: &str = "rdf.update";
 /// The scope the version route needs (the same as the log stats route).
 const LEDGER_VERSION_SCOPE: &str = "rdf.query";
 
+/// Moved to the engine (`crdt_engine::ledger_room`, S5 cut-prep): the fold tail names the room key.
+pub use crate::crdt_engine::ledger_room::{ledger_dir_in, ledger_room_key};
+
 /// The two ledger routes, merged into the loopback router.
 pub fn loopback_ledger_router() -> Router<Arc<LoopbackState>> {
     Router::new()
@@ -49,16 +52,6 @@ pub fn loopback_ledger_router() -> Router<Arc<LoopbackState>> {
             "/graphs/{graph_id}/ledger/{vocab}/version",
             get(loopback_ledger_version),
         )
-}
-
-/// The registry key of one ledger room.
-pub fn ledger_room_key(graph_id: &str, vocab: &str) -> String {
-    format!("ledger:{graph_id}:{vocab}")
-}
-
-/// The directory of one ledger under its graph directory.
-pub fn ledger_dir_in(graph_dir: &FsPath, vocab: &str) -> PathBuf {
-    graph_dir.join("ledger").join(vocab)
 }
 
 /// Validate both ids (400), then require the graph to exist (404). Returns the graph directory.
@@ -182,6 +175,7 @@ pub async fn ledger_room_ws(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path as FsPath;
 
     #[test]
     fn room_key_and_dir_follow_the_spec() {

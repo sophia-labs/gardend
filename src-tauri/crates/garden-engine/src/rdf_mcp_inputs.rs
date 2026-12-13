@@ -16,9 +16,7 @@ pub(super) fn sparql_input_from_mcp_args(arguments: &serde_json::Value) -> Sparq
     }
 }
 
-pub(super) fn sparql_update_input_from_mcp_args(
-    arguments: &serde_json::Value,
-) -> SparqlUpdateInput {
+pub fn sparql_update_input_from_mcp_args(arguments: &serde_json::Value) -> SparqlUpdateInput {
     SparqlUpdateInput {
         graph_id: mcp_string_arg(arguments, "graphId"),
         update: mcp_string_arg(arguments, "update"),

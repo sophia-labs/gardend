@@ -15,14 +15,13 @@ use crate::{
     rdf_mcp_inputs::{
         external_sparql_options_from_mcp_args, rdf_dump_input_from_mcp_args,
         rdf_load_input_from_mcp_args, sparql_input_from_mcp_args,
-        sparql_update_input_from_mcp_args,
     },
     rdf_query_service::{
         classify_rdf_dataset_graph_targets, dump_rdf_from_store, execute_sparql_query_capped,
         execute_sparql_query_capped_with_control, execute_sparql_update,
         load_rdf_dataset_into_store, load_rdf_into_store, RdfDatasetTargetRefusal,
     },
-    sparql_admission::{run_external_sparql_query, run_external_sparql_update},
+    sparql_admission::run_external_sparql_query,
 };
 use oxigraph::sparql::CancellationToken;
 use serde::Deserialize;
@@ -87,33 +86,6 @@ pub async fn mcp_local_sparql_query(
     .await?;
     serde_json::to_value(result)
         .map_err(|error| AppError::serialization(format!("serialize sparql result: {error}")))
-}
-
-pub async fn mcp_local_sparql_update(
-    app: AppHandle,
-    arguments: &serde_json::Value,
-) -> AppResult<serde_json::Value> {
-    let options = external_sparql_options_from_mcp_args(arguments);
-    if options.timeout_ms.is_some() {
-        return Err(AppError::validation(
-            "timeoutMs/timeout_ms is not accepted for SPARQL updates: Oxigraph 0.5.9 cannot cooperatively cancel every update operation",
-        ));
-    }
-    if options.max_rows.is_some() {
-        return Err(AppError::validation(
-            "maxRows/max_rows applies only to SPARQL queries",
-        ));
-    }
-    if options.cursor.is_some() {
-        return Err(AppError::validation(
-            "cursor applies only to SPARQL queries",
-        ));
-    }
-    let result =
-        run_external_sparql_update(app, sparql_update_input_from_mcp_args(arguments)).await?;
-    serde_json::to_value(result).map_err(|error| {
-        AppError::serialization(format!("serialize sparql update result: {error}"))
-    })
 }
 
 pub fn mcp_local_rdf_load(

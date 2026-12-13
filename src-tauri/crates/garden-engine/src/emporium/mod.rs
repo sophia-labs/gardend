@@ -32,6 +32,8 @@ mod flow_projection_tests;
 pub mod folder_views;
 pub mod ingest_routes;
 pub mod ledger_fold;
+/// The fold host's HTTP surface (was `ledger_fold::fold_routes`; a sibling so it can move to garden-app in S5).
+pub mod ledger_fold_routes;
 #[cfg(all(test, feature = "headless"))]
 mod lex_scotus_core_tests;
 #[cfg(test)]
@@ -67,6 +69,3 @@ pub mod vocab_routes;
 pub mod vocabs;
 pub mod write;
 pub mod write_gate;
-
-pub use mcp::mcp_local_emporium_vocab;
-pub use vocab_routes::loopback_emporium_router;
