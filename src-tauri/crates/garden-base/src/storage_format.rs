@@ -22,6 +22,10 @@ mod tests {
     /// Every `const *SCHEMA_VERSION` in the crate, as `file:NAME=value`,
     /// frozen at the `STORAGE_FORMAT` it belongs to.
     const PINNED_AT_FORMAT_1: &[&str] = &[
+        // The agent write log (2026-12-12): `documents/<id>/agent-log.json`, an additive file at format 1. A
+        // binary that predates it never reads it (history snapshots then name no writers) and leaves it in
+        // place; one that reads it ignores unknown entries.
+        "agent_claim.rs:LOG_SCHEMA_VERSION=1",
         "artifact_revisions.rs:SCHEMA_VERSION=1",
         "crdt_engine/block_ops.rs:LEDGER_SCHEMA_VERSION=1.0",
         // The projection stamp (2026-10-25, perf fence): an additive, advisory file at format 1.
