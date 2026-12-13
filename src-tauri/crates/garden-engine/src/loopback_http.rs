@@ -12,8 +12,9 @@ use axum::{
 };
 use serde::Serialize;
 
-/// Moved to the engine (`loopback_http_core`, S5 cut-prep): the cell graph boundary's errors answer with it.
-pub use crate::loopback_http_core::{loopback_error, loopback_error_coded};
+/// Moved to the engine (`loopback_http_core`, S5 cut-prep): the cell graph boundary's errors answer with it, and the
+/// visitor fence reads the principal.
+pub use crate::loopback_http_core::{loopback_error, loopback_error_coded, LoopbackPrincipal};
 
 pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -54,65 +55,6 @@ pub fn origin_allowed(headers: &HeaderMap, state: &LoopbackState) -> bool {
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|origin| state.self_host.origin_listed(origin))
-}
-
-/// Who a loopback request speaks for, as its credential proves it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoopbackPrincipal {
-    /// The master key (`state.token`; under `gardend serve`, the profile's key).
-    Owner,
-    /// A client token from the profile's token store (`gardend token create`).
-    ClientToken { token_id: String },
-    /// A local service gardend supervises, with the MCP token gardend minted
-    /// for that process (`local_service_host`).
-    LocalService { service_id: String },
-    /// A person Cloudflare Access admitted (self-host).
-    AccessPerson { email: String },
-    /// A Cloudflare Access service token (self-host).
-    AccessService { client_id: String },
-    /// A caller with no credential, on a gardend in public mode: `anon:<hash>`
-    /// (`public_mode::visitor_id`). A viewer of the public graphs only.
-    Visitor { id: String },
-    /// A person signed in with a Sophia account (a Cognito ID token), on a
-    /// gardend in public mode. A viewer of the public graphs only.
-    Account {
-        sub: String,
-        email: Option<String>,
-        email_verified: bool,
-    },
-}
-
-impl LoopbackPrincipal {
-    /// The user id a local service is told the caller is (`X-User-ID`):
-    /// `owner`, `token:<id>`, `service:<id>`, the Access email, or
-    /// `access-service:<client id>`. Kept to the characters Choreograph
-    /// accepts in a `user:` principal (`[A-Za-z0-9_.@:-]`, at most 192).
-    pub fn user_id(&self) -> String {
-        let raw = match self {
-            Self::Owner => "owner".to_string(),
-            Self::ClientToken { token_id } => format!("token:{token_id}"),
-            Self::LocalService { service_id } => format!("service:{service_id}"),
-            Self::AccessPerson { email } => email.to_ascii_lowercase(),
-            Self::AccessService { client_id } => format!("access-service:{client_id}"),
-            Self::Visitor { id } => id.clone(),
-            Self::Account { sub, .. } => format!("cognito:{sub}"),
-        };
-        let mut id: String = raw
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '@' | ':' | '-') {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .take(192)
-            .collect();
-        if id.is_empty() {
-            id.push_str("unknown");
-        }
-        id
-    }
 }
 
 /// An authenticated loopback caller: who it is and the scopes it holds.
@@ -184,7 +126,7 @@ fn public_account_caller(
     Some(match accounts.verify(token) {
         Ok(account) => {
             // W6: a route the account's fence admitted lends it that route's
-            // scopes, for this one request (`visitor_fence::rest_admission`).
+            // scopes, for this one request (`visitor_fence_routes::rest_admission`).
             let mut scopes = public_scopes();
             for scope in
                 crate::visitor_fence::current_lent_scopes(&format!("cognito:{}", account.sub))

@@ -3189,12 +3189,18 @@ pub enum RoomAccess {
     /// A public-mode visitor: reads the room; a frame that would change it
     /// closes the connection (4403). `account`: a signed-in account's id, so
     /// its presence is stamped; an anonymous visitor publishes none.
-    ReadOnly { account: Option<String> },
+    /// `folders`: public mode's visitor folders, which stamp that presence.
+    ReadOnly {
+        account: Option<String>,
+        folders: Option<Arc<crate::visitor_fence::VisitorFolders>>,
+    },
     /// A signed-in account with a fence: its frames land only while the
     /// document is its own and inside the fence, and pass the content policy.
+    /// `folders`: public mode's visitor folders, which admit each frame.
     Fenced {
         fence: crate::visitor_fence::WriteFence,
         document_id: String,
+        folders: Option<Arc<crate::visitor_fence::VisitorFolders>>,
     },
     /// A hosted cell's Viewer (a gateway lease below Editor): reads the room
     /// as an Editor sees it; a frame that would change it closes the
@@ -3364,9 +3370,9 @@ pub async fn serve_room_with(
                                 Ok(true) => Some("read-only: visitors read this room".to_string()),
                                 Err(error) => Some(error),
                             },
-                            RoomAccess::Fenced { fence, document_id } => {
+                            RoomAccess::Fenced { fence, document_id, folders } => {
                                 match crate::visitor_fence::admit_room_update(
-                                    &app, &graph_id, fence, document_id, &room, &update,
+                                    &app, folders.as_deref(), &graph_id, fence, document_id, &room, &update,
                                 )
                                 .await
                                 {
@@ -3434,14 +3440,14 @@ pub async fn serve_room_with(
                         // none, for an anonymous visitor).
                         let update = match &access {
                             RoomAccess::ReadWrite => update,
-                            RoomAccess::ReadOnly { account } => {
-                                match crate::visitor_fence::stamp_awareness_update(&app, account.as_deref(), update) {
+                            RoomAccess::ReadOnly { account, folders } => {
+                                match crate::visitor_fence::stamp_awareness_update(folders.as_deref(), account.as_deref(), update) {
                                     Some(update) => update,
                                     None => continue,
                                 }
                             }
-                            RoomAccess::Fenced { fence, .. } => {
-                                match crate::visitor_fence::stamp_awareness_update(&app, Some(&fence.account), update) {
+                            RoomAccess::Fenced { fence, folders, .. } => {
+                                match crate::visitor_fence::stamp_awareness_update(folders.as_deref(), Some(&fence.account), update) {
                                     Some(update) => update,
                                     None => continue,
                                 }
@@ -4119,10 +4125,10 @@ pub async fn serve_convergent<C: Convergent>(
                                     Err(error) => Some(error),
                                 }
                             }
-                            RoomAccess::Fenced { fence, document_id } => match ydoc.as_ref() {
+                            RoomAccess::Fenced { fence, document_id, folders } => match ydoc.as_ref() {
                                 Some(ydoc) => {
                                     match crate::visitor_fence::admit_room_update(
-                                        &app, &graph_id, fence, document_id, ydoc, &update,
+                                        &app, folders.as_deref(), &graph_id, fence, document_id, ydoc, &update,
                                     )
                                     .await
                                     {
@@ -4246,14 +4252,14 @@ pub async fn serve_convergent<C: Convergent>(
                         // none, for an anonymous visitor).
                         let update = match &access {
                             RoomAccess::ReadWrite => update,
-                            RoomAccess::ReadOnly { account } => {
-                                match crate::visitor_fence::stamp_awareness_update(&app, account.as_deref(), update) {
+                            RoomAccess::ReadOnly { account, folders } => {
+                                match crate::visitor_fence::stamp_awareness_update(folders.as_deref(), account.as_deref(), update) {
                                     Some(update) => update,
                                     None => continue,
                                 }
                             }
-                            RoomAccess::Fenced { fence, .. } => {
-                                match crate::visitor_fence::stamp_awareness_update(&app, Some(&fence.account), update) {
+                            RoomAccess::Fenced { fence, folders, .. } => {
+                                match crate::visitor_fence::stamp_awareness_update(folders.as_deref(), Some(&fence.account), update) {
                                     Some(update) => update,
                                     None => continue,
                                 }

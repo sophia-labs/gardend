@@ -197,13 +197,14 @@ pub async fn room_access(
             .map(|folders| folders.account_id(&account.sub));
         if let Some(document_id) = document_id {
             if let Ok(fence) =
-                crate::visitor_fence::fence_for(Some(public), Some(&account), graph_id)
+                crate::visitor_fence::fence_for(public.visitor_folders(), Some(&account), graph_id)
             {
                 return Ok((
                     subprotocol,
                     RoomAccess::Fenced {
                         fence,
                         document_id: document_id.to_string(),
+                        folders: public.visitor_folders_shared(),
                     },
                 ));
             }
@@ -212,6 +213,7 @@ pub async fn room_access(
             subprotocol,
             RoomAccess::ReadOnly {
                 account: account_id,
+                folders: public.visitor_folders_shared(),
             },
         ));
     }
@@ -224,7 +226,10 @@ pub async fn room_access(
     }
     Ok((
         offered.first().cloned(),
-        RoomAccess::ReadOnly { account: None },
+        RoomAccess::ReadOnly {
+            account: None,
+            folders: public.visitor_folders_shared(),
+        },
     ))
 }
 

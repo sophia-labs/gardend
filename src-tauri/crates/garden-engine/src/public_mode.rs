@@ -56,7 +56,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 
@@ -192,8 +192,9 @@ pub struct PublicMode {
     /// The site's `mcp-server-card.json`, read at start: served at
     /// `/mcp/server-card`, and `/mcp`'s `serverInfo` names itself by it.
     server_card: Option<serde_json::Value>,
-    /// W6: where signed-in accounts may write (`visitor_fence`), if anywhere.
-    visitor_folders: Option<crate::visitor_fence::VisitorFolders>,
+    /// W6: where signed-in accounts may write (`visitor_fence`), if anywhere. Shared with the room connections it
+    /// admits (`RoomAccess`).
+    visitor_folders: Option<Arc<crate::visitor_fence::VisitorFolders>>,
 }
 
 impl PublicMode {
@@ -355,7 +356,7 @@ impl PublicMode {
             accounts,
             config_source,
             server_card,
-            visitor_folders,
+            visitor_folders: visitor_folders.map(Arc::new),
         }))
     }
 
@@ -409,7 +410,13 @@ impl PublicMode {
 
     /// W6: the visitor folders, when `public.json` opens any.
     pub fn visitor_folders(&self) -> Option<&crate::visitor_fence::VisitorFolders> {
-        self.visitor_folders.as_ref()
+        self.visitor_folders.as_deref()
+    }
+
+    /// [`Self::visitor_folders`], shared: what a room connection keeps, so its frames are judged by the folders it was
+    /// admitted under.
+    pub fn visitor_folders_shared(&self) -> Option<Arc<crate::visitor_fence::VisitorFolders>> {
+        self.visitor_folders.clone()
     }
 
     pub fn sparql_ceiling(&self) -> SparqlCeiling {
@@ -440,7 +447,7 @@ impl PublicMode {
                 "sparqlMaxRows": self.sparql.max_rows,
             },
             "accounts": self.accounts.as_ref().map(CognitoAccounts::describe),
-            "visitorFolders": self.visitor_folders.as_ref().map(crate::visitor_fence::VisitorFolders::describe),
+            "visitorFolders": self.visitor_folders.as_deref().map(crate::visitor_fence::VisitorFolders::describe),
         })
     }
 
@@ -973,7 +980,7 @@ pub async fn public_mode_middleware(
     // W6: a signed-in account's trash and restore of its own documents in the
     // visitors' folder: admitted by its fence, with that route's scopes lent
     // for this one request.
-    if let Some(admission) = crate::visitor_fence::rest_admission(
+    if let Some(admission) = crate::visitor_fence_routes::rest_admission(
         &state,
         public,
         request.method(),
@@ -1040,7 +1047,7 @@ pub async fn public_mode_middleware(
     };
     // What is in the Trash is the owner's to see (W6, sealed exam C1).
     if let Some(why) =
-        crate::visitor_fence::trashed_route_refusal(&state.app, &matched_path, &path).await
+        crate::visitor_fence_routes::trashed_route_refusal(&state.app, &matched_path, &path).await
     {
         return public_error(StatusCode::NOT_FOUND, "not_found", &why);
     }

@@ -458,6 +458,8 @@ pub use garden_engine::time_travel_types;
 #[doc(hidden)]
 pub use garden_engine::verbalize;
 #[doc(hidden)]
+pub use garden_engine::visitor_fence_routes;
+#[doc(hidden)]
 pub use garden_engine::web_fetch;
 #[doc(hidden)]
 pub use garden_engine::wire_predicates;

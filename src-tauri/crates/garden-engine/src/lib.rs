@@ -319,6 +319,7 @@ pub mod time_travel_store;
 pub mod time_travel_types;
 pub mod verbalize;
 pub mod visitor_fence;
+pub mod visitor_fence_routes;
 pub mod web_fetch;
 // Native title-bar appearance (macOS overlay/frameless modes). GUI-only: pulls
 // Tauri webview/window APIs (WebviewWindowBuilder, ns_window, objc2), so it is

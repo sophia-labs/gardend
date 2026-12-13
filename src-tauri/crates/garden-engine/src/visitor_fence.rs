@@ -34,7 +34,6 @@
 //! hosted cell never loads public mode, so never a fence either.
 
 use crate::app_runtime::AppHandle;
-use crate::app_runtime::Manager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -815,9 +814,9 @@ pub struct VisitorAccount {
 }
 
 impl VisitorAccount {
-    pub fn of(principal: &crate::loopback_http::LoopbackPrincipal) -> Option<Self> {
+    pub fn of(principal: &crate::loopback_http_core::LoopbackPrincipal) -> Option<Self> {
         match principal {
-            crate::loopback_http::LoopbackPrincipal::Account {
+            crate::loopback_http_core::LoopbackPrincipal::Account {
                 sub,
                 email_verified,
                 ..
@@ -887,15 +886,14 @@ impl NoFence {
     }
 }
 
-/// The fence `account` has in `graph_id` on this Sophia, or why it has none.
+/// The fence `account` has in `graph_id` on this Sophia, or why it has none. `folders`: public mode's visitor
+/// folders (`PublicMode::visitor_folders`; `None` when public mode is off or opens none).
 pub fn fence_for(
-    public: Option<&crate::public_mode::PublicMode>,
+    folders: Option<&VisitorFolders>,
     account: Option<&VisitorAccount>,
     graph_id: &str,
 ) -> Result<WriteFence, NoFence> {
-    let folders = public
-        .and_then(crate::public_mode::PublicMode::visitor_folders)
-        .ok_or(NoFence::NotOpen)?;
+    let folders = folders.ok_or(NoFence::NotOpen)?;
     let folder = folders
         .folders
         .get(graph_id.trim())
@@ -1810,37 +1808,20 @@ pub fn stamp_awareness(
     serde_json::to_string(&state).ok()
 }
 
-/// The visitor folders of the running gardend (`None`: not public, or no
-/// folder open, or no managed state: then nothing is admitted).
-pub fn running_folders(
-    app: &AppHandle,
-) -> Option<std::sync::Arc<crate::loopback_state::LoopbackState>> {
-    let state = app
-        .try_state::<std::sync::Arc<crate::loopback_state::LoopbackState>>()?
-        .inner()
-        .clone();
-    state.self_host.public()?.visitor_folders()?;
-    Some(state)
-}
-
 /// A room frame from a fenced visitor: `Ok(true)` to apply it, `Ok(false)`
 /// when it changes nothing, `Err` to refuse it (the connection closes).
+/// `folders`: the visitor folders the connection was admitted under
+/// (`RoomAccess::Fenced`; `None`: nothing is admitted).
 pub async fn admit_room_update(
     app: &AppHandle,
+    folders: Option<&VisitorFolders>,
     graph_id: &str,
     fence: &WriteFence,
     document_id: &str,
     room: &crate::crdt_engine::rooms::Room,
     update: &[u8],
 ) -> Result<bool, String> {
-    let state = running_folders(app).ok_or("visitor writing is not open here")?;
-    let public = state
-        .self_host
-        .public()
-        .ok_or("visitor writing is not open here")?;
-    let folders = public
-        .visitor_folders()
-        .ok_or("visitor writing is not open here")?;
+    let folders = folders.ok_or("visitor writing is not open here")?;
     if folders.writes_off() {
         return Err(NoFence::Off.message(graph_id));
     }
@@ -1960,27 +1941,6 @@ pub fn named_document_ids(arguments: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// A public request for a route that names a document in the Trash: 404.
-pub async fn trashed_route_refusal(
-    app: &AppHandle,
-    matched_path: &str,
-    path: &str,
-) -> Option<String> {
-    let graph = crate::cell_graph_boundary::path_parameter(matched_path, path, "{graph_id}")?;
-    let document = crate::cell_graph_boundary::path_parameter(matched_path, path, "{document_id}")
-        .or_else(|| crate::cell_graph_boundary::path_parameter(matched_path, path, "{doc_id}"))?;
-    let graph = crate::loopback_self_host_routes::decode_segment(graph);
-    let document = crate::loopback_self_host_routes::decode_segment(document);
-    match trashed_documents(app, &graph).await {
-        Ok(trashed) if trashed.contains(document.trim()) => {
-            Some(format!("no document {document} in {graph}"))
-        }
-        Ok(_) => None,
-        // The route itself answers for a graph that is not there.
-        Err(_) => None,
-    }
-}
-
 /// The named graphs a public SPARQL query of `graph_id` must not see: those of
 /// its trashed documents.
 pub async fn hidden_graphs_for_public(
@@ -1995,129 +1955,9 @@ pub async fn hidden_graphs_for_public(
 }
 
 // ─── REST: trash and restore of one's own documents ─────────────────────────
-
-/// The two REST routes a fence may admit: the scopes each needs (lent for the
-/// one request) and the document it names.
-fn fenced_rest_route(
-    method: &axum::http::Method,
-    matched_path: &str,
-) -> Option<&'static [&'static str]> {
-    match (method.as_str(), matched_path) {
-        ("DELETE", "/navigation/{graph_id}/documents/{document_id}") => {
-            Some(&["workspace.delete.crdt", "artifacts.delete"])
-        }
-        ("POST", "/navigation/{graph_id}/trash/{artifact_id}/restore") => {
-            Some(&["workspace.write.crdt", "artifacts.write"])
-        }
-        _ => None,
-    }
-}
-
-/// `None`: not a route a fence admits (public mode's gate decides). Else the
-/// fence context to run the handler in, or the refusal.
-pub async fn rest_admission(
-    state: &crate::loopback_state::LoopbackState,
-    public: &crate::public_mode::PublicMode,
-    method: &axum::http::Method,
-    matched_path: &str,
-    path: &str,
-    query: Option<&str>,
-    account_token: Option<&str>,
-) -> Option<Result<FenceContext, (axum::http::StatusCode, &'static str, String)>> {
-    use axum::http::StatusCode;
-    let lent = fenced_rest_route(method, matched_path)?;
-    public.visitor_folders()?;
-    let refuse = |status, code, message: String| Some(Err((status, code, message)));
-    let graph = crate::cell_graph_boundary::path_parameter(matched_path, path, "{graph_id}")
-        .map(crate::loopback_self_host_routes::decode_segment)
-        .unwrap_or_default();
-    let document = crate::cell_graph_boundary::path_parameter(
-        matched_path,
-        path,
-        if matched_path.contains("{document_id}") {
-            "{document_id}"
-        } else {
-            "{artifact_id}"
-        },
-    )
-    .map(crate::loopback_self_host_routes::decode_segment)
-    .unwrap_or_default();
-    if !public.is_public_graph(&graph) {
-        return refuse(
-            StatusCode::NOT_FOUND,
-            "graph_not_found",
-            "graph not found".into(),
-        );
-    }
-    if matched_path.ends_with("/restore")
-        && !query
-            .unwrap_or_default()
-            .split('&')
-            .any(|pair| pair == "kind=document")
-    {
-        return refuse(
-            StatusCode::FORBIDDEN,
-            "public_read_only",
-            "a visitor restores only their own documents (?kind=document)".into(),
-        );
-    }
-    let Some(token) = account_token else {
-        return refuse(
-            StatusCode::FORBIDDEN,
-            "public_read_only",
-            NoFence::NotAnAccount.message(&graph),
-        );
-    };
-    let accounts = public.accounts()?;
-    let identity = match accounts.verify(token) {
-        Ok(identity) => identity,
-        Err(_) => {
-            return refuse(
-                StatusCode::UNAUTHORIZED,
-                "invalid_account_token",
-                "invalid or expired Sophia account token (sign in again)".into(),
-            )
-        }
-    };
-    let account = VisitorAccount {
-        sub: identity.sub,
-        email_verified: identity.email_verified,
-    };
-    let fence = match fence_for(Some(public), Some(&account), &graph) {
-        Ok(fence) => fence,
-        Err(why) => return refuse(StatusCode::FORBIDDEN, why.code(), why.message(&graph)),
-    };
-    let folders = public.visitor_folders()?;
-    if let Err(retry) = folders.take_write(&fence.account, &fence.quotas) {
-        return refuse(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            format!("slow down: try again in {retry} s"),
-        );
-    }
-    let checked = fence.clone();
-    let owned = async {
-        let graph_dir = crate::graph_paths::existing_graph_dir(&state.app, &graph)?;
-        let room =
-            crate::crdt_engine::workspace_ops::workspace_room(&state.app, &graph, &graph_dir)
-                .await?;
-        let id = document.clone();
-        room.with_doc(move |doc| {
-            use yrs::Transact;
-            let txn = doc.transact();
-            own_document(&txn, &checked, &id).map(|_| ())
-        })
-        .await
-    }
-    .await;
-    if let Err(error) = owned {
-        return refuse(StatusCode::FORBIDDEN, "visitor_fence", error);
-    }
-    Some(Ok(FenceContext {
-        fence,
-        lent_scopes: lent.iter().map(|scope| (*scope).to_string()).collect(),
-    }))
-}
+//
+// The admission of the two REST routes is `visitor_fence_routes::rest_admission` (S5 cut-prep: it reads public mode
+// and the loopback state, which are garden-app's).
 
 /// Run a REST handler under an admitted fence context.
 pub async fn within_context<F: std::future::Future>(context: FenceContext, future: F) -> F::Output {
@@ -2125,17 +1965,13 @@ pub async fn within_context<F: std::future::Future>(context: FenceContext, futur
 }
 
 /// Stamp every state of an awareness update a visitor sends (see
-/// [`stamp_awareness`]); `None` when nothing is left to merge.
+/// [`stamp_awareness`]); `None` when nothing is left to merge. `folders`: the
+/// visitor folders the connection was admitted under (`RoomAccess`).
 pub fn stamp_awareness_update(
-    app: &AppHandle,
+    folders: Option<&VisitorFolders>,
     account: Option<&str>,
     update: yrs::sync::AwarenessUpdate,
 ) -> Option<yrs::sync::AwarenessUpdate> {
-    let state = running_folders(app);
-    let folders = state
-        .as_ref()
-        .and_then(|state| state.self_host.public())
-        .and_then(crate::public_mode::PublicMode::visitor_folders);
     let mut clients = HashMap::new();
     for (client, entry) in update.clients {
         if let Some(json_text) = stamp_awareness(folders, account, &entry.json) {

@@ -839,7 +839,7 @@ fn fenced_tools_list(
     let fences: Vec<Value> = public
         .graphs()
         .iter()
-        .filter_map(|graph| crate::visitor_fence::fence_for(Some(public), visitor, graph).ok())
+        .filter_map(|graph| crate::visitor_fence::fence_for(public.visitor_folders(), visitor, graph).ok())
         .map(|fence| {
             serde_json::json!({
                 "graphId": fence.graph_id,
@@ -918,7 +918,7 @@ async fn fenced_tool_call(
             )
         }
     };
-    let fence = match crate::visitor_fence::fence_for(Some(public), visitor, &graph) {
+    let fence = match crate::visitor_fence::fence_for(public.visitor_folders(), visitor, &graph) {
         Ok(fence) => fence,
         Err(why) => return mcp_error(id, -32003, why.message(&graph)),
     };

@@ -1139,9 +1139,11 @@ async fn proxy_service_path(
         // writes there and nowhere else).
         if let Some(public) = state.self_host.public() {
             let account = crate::visitor_fence::VisitorAccount::of(&caller.principal);
-            if let Ok(fence) =
-                crate::visitor_fence::fence_for(Some(public), account.as_ref(), graph_id)
-            {
+            if let Ok(fence) = crate::visitor_fence::fence_for(
+                public.visitor_folders(),
+                account.as_ref(),
+                graph_id,
+            ) {
                 request = request
                     .header(
                         WRITE_FENCE_HEADER,
