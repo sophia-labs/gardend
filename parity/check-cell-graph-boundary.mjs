@@ -432,7 +432,12 @@ for (const [operation, handler] of Object.entries(jobHandlers)) {
   }
 }
 
-const boundarySource = read('src-tauri/crates/garden-engine/src/cell_graph_boundary.rs')
+// The boundary, then its HTTP half (the middleware, CellGraphJson and the REST effect checks), which S5 cut-prep moved
+// to its own module: read as one text, in the order the single file had them.
+const boundarySource =
+  read('src-tauri/crates/garden-engine/src/cell_graph_boundary.rs') +
+  '\n' +
+  read('src-tauri/crates/garden-engine/src/cell_graph_boundary_http.rs')
 const runtimeSource = read('src-tauri/crates/garden-app/src/tauri_runtime.rs')
 const serverSource = read('src-tauri/crates/garden-app/src/loopback_server.rs')
 const queueSource = read('src-tauri/crates/garden-engine/src/crdt_queue.rs')

@@ -12,6 +12,9 @@ use axum::{
 };
 use serde::Serialize;
 
+/// Moved to the engine (`loopback_http_core`, S5 cut-prep): the cell graph boundary's errors answer with it.
+pub use crate::loopback_http_core::{loopback_error, loopback_error_coded};
+
 pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
@@ -471,32 +474,6 @@ fn missing_required_scope<'a>(
         .iter()
         .copied()
         .find(|required_scope| !token_scope_ok(token_scopes, required_scope))
-}
-
-/// The REST error body, with an optional machine-readable taxonomy code
-/// (`app_error_codes`). `code` is absent, never null, when unclassified — so
-/// `'code' in body` is a sound support probe on the client.
-pub fn loopback_error_coded(
-    status: StatusCode,
-    message: &str,
-    code: Option<&'static str>,
-) -> Response {
-    let mut body = serde_json::json!({ "ok": false, "error": message });
-    if let Some(code) = code {
-        body["code"] = serde_json::Value::String(code.to_string());
-    }
-    (status, Json(body)).into_response()
-}
-
-pub fn loopback_error(status: StatusCode, message: &str) -> Response {
-    if message.starts_with("source_body_unavailable:") {
-        return loopback_error_coded(
-            StatusCode::CONFLICT,
-            message,
-            Some(crate::app_error_codes::SOURCE_BODY_UNAVAILABLE),
-        );
-    }
-    loopback_error_coded(status, message, None)
 }
 
 pub fn loopback_result<T: Serialize>(result: Result<T, String>) -> Response {

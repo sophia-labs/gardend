@@ -1,5 +1,5 @@
 use crate::{
-    cell_graph_boundary::CellGraphJson,
+    cell_graph_boundary_http::CellGraphJson,
     crdt_queue::{enqueue_crdt_operation, EnqueueCrdtOperationInput},
     loopback_http::{authorized_loopback_caller, loopback_error, loopback_result},
     loopback_scopes::crdt_operation_scopes,

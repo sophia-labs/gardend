@@ -1,5 +1,5 @@
 use crate::{
-    cell_graph_boundary::CellGraphJson,
+    cell_graph_boundary_http::CellGraphJson,
     clock::epoch_millis,
     local_jobs::{
         local_graph_query_submit_response, local_job_status_response, local_job_submit_response,

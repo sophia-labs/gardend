@@ -1,7 +1,7 @@
 #[cfg(feature = "headless")]
 use crate::loopback_capture_identity::capture_identity_middleware;
 use crate::{
-    cell_graph_boundary::cell_graph_boundary_middleware,
+    cell_graph_boundary_http::cell_graph_boundary_middleware,
     emporium::{ledger_fold_routes::ledger_fold_router, vocab_routes::loopback_emporium_router},
     loopback_ai_routes::loopback_ai_router,
     loopback_artifact_routes::loopback_artifact_router,

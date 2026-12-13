@@ -1,5 +1,5 @@
 use crate::{
-    cell_graph_boundary::CellGraphJson,
+    cell_graph_boundary_http::CellGraphJson,
     graph_maintenance_service::{
         reindex_graph_job_response, rematerialize_graph_response, ReindexGraphInput,
         RematerializeGraphInput,

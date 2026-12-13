@@ -1,5 +1,5 @@
 use crate::{
-    cell_graph_boundary::CellGraphJson,
+    cell_graph_boundary_http::CellGraphJson,
     loopback_graph_job_routes::{loopback_graph_query_job, loopback_graph_update_job},
     loopback_http::{loopback_app_result, require_loopback_scope},
     loopback_state::LoopbackState,

@@ -28,6 +28,7 @@ pub mod cell_durability {
 #[doc(hidden)]
 pub use garden_base::cell_durability_trace;
 pub mod cell_graph_boundary;
+pub mod cell_graph_boundary_http;
 #[doc(hidden)]
 pub use garden_base::cell_lifecycle;
 #[doc(hidden)]
@@ -186,6 +187,7 @@ pub mod loopback_document_inputs;
 pub mod loopback_door;
 pub mod loopback_hocuspocus_routes;
 pub mod loopback_http;
+pub mod loopback_http_core;
 pub mod loopback_knowledge_scopes;
 pub mod loopback_navigation_payloads;
 pub mod loopback_scope_catalog;

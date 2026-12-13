@@ -34,6 +34,8 @@ pub use garden_engine::cell_durability;
 #[doc(hidden)]
 pub use garden_engine::cell_durability_trace;
 #[doc(hidden)]
+pub use garden_engine::cell_graph_boundary_http;
+#[doc(hidden)]
 pub use garden_engine::cell_lease;
 #[doc(hidden)]
 pub use garden_engine::cell_lifecycle;
@@ -220,6 +222,8 @@ pub use garden_engine::loopback_door;
 pub use garden_engine::loopback_hocuspocus_routes;
 #[doc(hidden)]
 pub use garden_engine::loopback_http;
+#[doc(hidden)]
+pub use garden_engine::loopback_http_core;
 #[doc(hidden)]
 pub use garden_engine::loopback_knowledge_scopes;
 #[doc(hidden)]
