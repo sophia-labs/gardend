@@ -103,6 +103,30 @@ pub fn sanitize_label(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// A label as a request header carries it: percent-encoded UTF-8 (a header
+/// value is ASCII), decoded, then cleaned as any label. `%` not followed by two
+/// hex digits stays as it is.
+pub fn label_from_header(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let decoded = std::str::from_utf8(&bytes[index + 1..index + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+            if let Some(byte) = decoded {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    sanitize_label(&String::from_utf8_lossy(&out))
+}
+
 /// The per-call label: `agentLabel` (or `agent_label`) in a `tools/call`'s
 /// arguments. It is removed from the arguments either way, so no tool sees it.
 pub fn take_call_label(params: &mut Value) -> Option<String> {
@@ -126,10 +150,10 @@ pub fn claim_of(
     trusted_door: bool,
 ) -> AgentClaim {
     AgentClaim {
-        label: call_label.or_else(|| session_label.and_then(sanitize_label)),
+        label: call_label.or_else(|| session_label.and_then(label_from_header)),
         app: connected_app
             .filter(|_| trusted_door)
-            .and_then(sanitize_label),
+            .and_then(label_from_header),
     }
 }
 
@@ -496,6 +520,18 @@ mod tests {
             claim_of(None, None, Some("Claude"), true).app.as_deref(),
             Some("Claude")
         );
+    }
+
+    #[test]
+    fn a_header_label_is_percent_decoded_then_cleaned() {
+        assert_eq!(
+            label_from_header("Revisora%20%C3%91"),
+            Some("Revisora \u{d1}".to_string())
+        );
+        assert_eq!(label_from_header("plain-agent"), Some("plain-agent".into()));
+        assert_eq!(label_from_header("100%"), Some("100%".into()));
+        assert_eq!(label_from_header("%zz%2"), Some("%zz%2".into()));
+        assert_eq!(label_from_header("%20%0A"), None);
     }
 
     #[test]
