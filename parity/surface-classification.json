@@ -637,6 +637,7 @@
     "rdf_dump": "implemented",
     "rdf_load": "implemented",
     "artifact_outline": "implemented",
+    "upload_artifact_bytes": "implemented",
     "read_artifact": "implemented",
     "read_artifact_text": "implemented",
     "remember_batch": "implemented",

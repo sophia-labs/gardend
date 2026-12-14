@@ -1,7 +1,7 @@
 {
   "restSurfaceSha256": "220bd948200a819b11dfd14af6c1b3aa3bea08919728230663114da109bd5d2e",
-  "mcpSurfaceSha256": "ac249b4256bfad84194c8e1a42ef4e76d98ffed1bc0268b6095f10fb1e3e169f",
-  "effectRegistrySha256": "6a7ce39a723bffbaa73b35e47be87ec18e55ccb7967de7185f2c6d209ce0f3cb",
+  "mcpSurfaceSha256": "bde4820f1f28b2bc7df89fc24733757da2488ebead3271df0e049cfc379c1a91",
+  "effectRegistrySha256": "4bdcd2f25790f7b5e1d1decf2c5de7e45a31b55491683b5d3d89a2f77dda837b",
   "restGlobal": [
     "GET /api/artifacts/ingestion/approaches",
     "GET /api/artifacts/ingestion/docling/status",
@@ -304,6 +304,7 @@
     "write_custom_css",
     "create_artifact_text",
     "write_artifact_text",
+    "upload_artifact_bytes",
     "create_document_once",
     "archive_memories",
     "artifact_outline",

@@ -2905,6 +2905,52 @@
       }
     },
     {
+      "name": "upload_artifact_bytes",
+      "description": "Store a file you hold (its bytes as content_base64, standard base64) as an artifact of the graph, exactly as upload_artifact stores a file from disk: the original bytes are kept as they are (an .xlsx, .docx, PDF or image is not converted to text) and recorded as the artifact's first issue (a revision); no document is made. filename names the file, and its extension sets the type. At most 10 MiB after decoding; a larger file goes to POST /artifacts/{graph_id}/files (multipart). Returns at once: {artifactId, kind, issue, sha256, sizeBytes, mimeType, textLayer}; compare sha256 with your own copy's. textLayer is null, with textLayerReason, for a file the engine does not read. ingest: true also submits the older async job that makes a read-only document of the file, returned as ingest: {jobId, documentId, ...}; poll get_job_status and get_job_result for it.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "filename",
+          "content_base64"
+        ],
+        "properties": {
+          "graph_id": {
+            "type": "string"
+          },
+          "graphId": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string",
+            "description": "The file's name with its extension, for example report.pdf or budget.xlsx."
+          },
+          "content_base64": {
+            "type": "string",
+            "description": "The file's bytes, standard base64 (RFC 4648, padded). Line breaks are allowed."
+          },
+          "label": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ingest": {
+            "type": "boolean",
+            "description": "Also make a read-only document of the file (the older async ingest job). Default false."
+          }
+        }
+      }
+    },
+    {
       "name": "artifact_outline",
       "description": "The table of contents of an artifact's text (EPUB, XHTML, HTML, markdown or plain text): its divisions (parts, chapters, sections) as a tree, each with its address, label, block count and note count, and the first and last block addresses. Also says how the block addresses were made: addressSource \"book\" (the file's own element ids), \"minted\" (from the file's structure: spine item and position, stable because an issue's bytes never change; minted addresses contain \"~\"), or \"mixed\" (some of each, e.g. a title page without ids), with addressCounts. Read the blocks with read_artifact_text.",
       "inputSchema": {

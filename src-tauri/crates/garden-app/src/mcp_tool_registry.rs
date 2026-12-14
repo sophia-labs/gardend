@@ -356,7 +356,8 @@ mod tests {
         // + prepare_semantic_model and refresh_semantic_index = 130.
         // + the six swarm read tools (swarm_load/query/save_query/query_named/semantic_search/traverse) = 136.
         // + artifact_outline and read_artifact_text (text layers, E2a) = 138.
-        assert_eq!(tools.len(), 138);
+        // + upload_artifact_bytes (a held file's bytes, graph-scoped) = 139.
+        assert_eq!(tools.len(), 139);
 
         let known_scopes = loopback_scope_keys()
             .into_iter()
@@ -476,8 +477,8 @@ mod tests {
         .expect("desktop tools list serializes");
         let tools = result["tools"].as_array().expect("tools");
 
-        // 138 registered tools minus the two explicitly optional CSS schemas.
-        assert_eq!(tools.len(), 136);
+        // 139 registered tools minus the two explicitly optional CSS schemas.
+        assert_eq!(tools.len(), 137);
         assert!(tools.iter().any(|tool| tool["name"] == "read_document"));
         assert!(tools.iter().any(|tool| tool["name"] == "write_document"));
         assert!(tools
@@ -519,8 +520,10 @@ mod tests {
         // + get_backlinks (graph-scoped) = 116, + the two semantic job tools = 118.
         // The six swarm tools are local-profile only: swarm_load reads host paths, and on a shared box
         // that would reach other graphs' files, so all six are denied in cell mode.
-        // + artifact_outline and read_artifact_text (graph-scoped) = 120.
-        assert_eq!(names.len(), 120);
+        // + artifact_outline and read_artifact_text (graph-scoped) = 120,
+        // + upload_artifact_bytes (graph-scoped: bytes in the call, no host path) = 121.
+        assert_eq!(names.len(), 121);
+        assert!(names.contains("upload_artifact_bytes"));
         for added in ["custom_css", "agent_status", "agent_self_image", "status"] {
             assert!(names.contains(added), "missing default tool {added}");
         }
@@ -601,6 +604,7 @@ mod tests {
             "edit_comment",
             "create_wires",
             "create_artifact_text",
+            "upload_artifact_bytes",
         ] {
             assert!(writer.contains(tool), "a member writes with {tool}");
             assert!(!reader.contains(tool), "a viewer is not offered {tool}");
@@ -748,7 +752,7 @@ mod tests {
             tools.len()
         }
 
-        assert_eq!(audit("catalog", &mcp_tools_list_result()), 138);
+        assert_eq!(audit("catalog", &mcp_tools_list_result()), 139);
         let desktop = crate::cell_graph_boundary::CellGraphBoundary::for_test(None);
         let cell = crate::cell_graph_boundary::CellGraphBoundary::for_test(Some("graph-a"));
         for role in [

@@ -2019,6 +2019,16 @@
       ]
     },
     {
+      "name": "upload_artifact_bytes",
+      "status": "implemented-async-job",
+      "scopes": [
+        "artifacts.write",
+        "artifacts.ingest",
+        "documents.write.crdt",
+        "workspace.write.crdt"
+      ]
+    },
+    {
       "name": "ingest_artifact",
       "status": "implemented-async-job",
       "scopes": [
