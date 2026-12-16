@@ -1,7 +1,7 @@
 {
   "restSurfaceSha256": "220bd948200a819b11dfd14af6c1b3aa3bea08919728230663114da109bd5d2e",
-  "mcpSurfaceSha256": "ac249b4256bfad84194c8e1a42ef4e76d98ffed1bc0268b6095f10fb1e3e169f",
-  "effectRegistrySha256": "6a7ce39a723bffbaa73b35e47be87ec18e55ccb7967de7185f2c6d209ce0f3cb",
+  "mcpSurfaceSha256": "c0c72184ac7cc60b694db99ccb5c0d96b0132d71862b333bc8df9820c465328c",
+  "effectRegistrySha256": "7233263bc6f04186eeaecff0f2719a7711d6c115eaa875f90ac952c1a97d0fde",
   "restGlobal": [
     "GET /api/artifacts/ingestion/approaches",
     "GET /api/artifacts/ingestion/docling/status",
@@ -292,8 +292,13 @@
     "swarm_traverse",
     "upload_artifact",
     "workflow_authoring_session",
+    "workflow_plan_run",
+    "workflow_run_follow",
+    "workflow_run_list",
     "workflow_run_monitor",
-    "workflow_run_start"
+    "workflow_run_results",
+    "workflow_run_start",
+    "workflow_run_stop"
   ],
   "mcpGraphScoped": [
     "agent_status",

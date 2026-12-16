@@ -4591,6 +4591,151 @@
       }
     },
     {
+      "name": "workflow_plan_run",
+      "description": "Run a plan document as it is now, in one call: reads the plan, starts it on Sophia Compute, and answers the run's first view (its steps, the model each runs on, what each is doing) and `next`, the workflow_run_follow call to watch it. Reading the plan is the approval: pass `digest` (from workflow_plan_read) only to pin the plan you read; a plan that has changed since is refused with its current digest. `inference` ({provider, model}, e.g. llamacpp/qwen3.8-27b) is the run's default model; a step's own model wins. `inputs` are the plan's inputs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "string"
+          },
+          "graph_id": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "document_id": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "object"
+          },
+          "inference": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              }
+            }
+          },
+          "autoStart": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "documentId"
+        ]
+      }
+    },
+    {
+      "name": "workflow_run_follow",
+      "description": "Wait for a run to move, then answer its view: one line per step in `summary` (state, model, what it is doing now, items so far), the full `view`, `ended`, and `next` (the call to make next). Pass the previous answer's `sinceSeq`; it answers as soon as the run moves past it, or after `waitMs` (default 30000, at most 60000). Without `sinceSeq` it answers at once. When `ended`, `next` is workflow_run_results.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "sinceSeq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "waitMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "workflow_run_results",
+      "description": "Every item a run's steps handed back, by step, oldest first, each with the sitting and model that made it. Readable while the run is going. `step` (a step id or label) or `collection` (the IRI a step produces) narrows it to one step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "workflow_run_list",
+      "description": "Recent runs, newest first: status, start and end, tokens, and for a plan its title, digest, approver, models and item count. `documentId` narrows it to one plan's runs; `graphId` to one graph; `status` (running, completed, failed, stopped…) to one state. `limit` defaults to 10, at most 50.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "graphId": {
+            "type": "string"
+          },
+          "graph_id": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "document_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      }
+    },
+    {
+      "name": "workflow_run_stop",
+      "description": "Stop a run now: its live sittings end, no more start, and it is marked stopped. A stopped run does not resume. `reason` is recorded.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
       "name": "semantic_search",
       "description": "Search the prepared local semantic index for a graph.",
       "inputSchema": {

@@ -1039,6 +1039,412 @@ fn encode_path_segment(value: &str) -> String {
     out
 }
 
+// ── Runs in the vocabulary people use (design-sophia-runs §2, 2026-12-16) ───────────────────────────────────────
+// workflow_plan_run starts a plan document as it is now; workflow_run_follow waits for the run to move and answers
+// its view (Choreograph's run view: steps, models, what each is doing, items as they land); workflow_run_results
+// gives every item; workflow_run_list the recent runs; workflow_run_stop stops one. The low-level tools stay.
+
+const FOLLOW_DEFAULT_WAIT_MS: u64 = 30_000;
+const FOLLOW_MAX_WAIT_MS: u64 = 60_000;
+
+/// Choreograph, started if it is not running (as workflow_run_start does), or why not, as a tool answer.
+async fn running_choreograph(
+    app: &AppHandle,
+    kind: &str,
+    auto_start: bool,
+) -> AppResult<Result<Arc<LoopbackState>, Value>> {
+    let state = local_loopback_state(app)?;
+    let mut service_status = state.services.status(CHOREOGRAPH_SERVICE_ID, &state.app);
+    if !matches!(service_status.state, LocalServiceState::Running) && auto_start {
+        match state
+            .services
+            .start(CHOREOGRAPH_SERVICE_ID, &state.app, &state.manifest)
+        {
+            Ok(status) => service_status = status,
+            Err(error) => {
+                return Ok(Err(json!({
+                    "kind": kind,
+                    "status": "service_unavailable",
+                    "serviceStatus": service_status,
+                    "error": error,
+                })))
+            }
+        }
+    }
+    if !matches!(service_status.state, LocalServiceState::Running) {
+        return Ok(Err(json!({
+            "kind": kind,
+            "status": "service_not_running",
+            "serviceStatus": service_status,
+            "message": "Sophia Compute is not running; a run starts it (autoStart, the default).",
+        })));
+    }
+    if let Err(error) = wait_for_choreograph_ready(&state).await {
+        return Ok(Err(json!({
+            "kind": kind,
+            "status": "service_unavailable",
+            "error": String::from(error),
+        })));
+    }
+    Ok(Ok(state))
+}
+
+fn required_run_id(arguments: &Value) -> AppResult<String> {
+    mcp_arg_string(arguments, &["runId", "run_id"])
+        .ok_or_else(|| AppError::validation("runId is required"))
+}
+
+/// One line per step, for an agent or a terminal: "the Reader: running, read document: note-1 (3 items)".
+fn view_summary(view: &Value) -> String {
+    let run = &view["run"];
+    let mut lines = vec![format!(
+        "{} — {}",
+        run["plan"]["title"]
+            .as_str()
+            .or_else(|| run["workflowName"].as_str())
+            .unwrap_or("run"),
+        run["status"].as_str().unwrap_or("?")
+    )];
+    for step in view["steps"].as_array().into_iter().flatten() {
+        let mut line = format!(
+            "  {}: {}",
+            step["label"].as_str().unwrap_or("a step"),
+            step["state"].as_str().unwrap_or("?")
+        );
+        if let Some(model) = step["model"]["model"].as_str() {
+            line.push_str(&format!(" [{model}]"));
+        }
+        if step["state"] == json!("running") {
+            if let Some(activity) = step["activity"]["summary"].as_str() {
+                line.push_str(&format!(", {activity}"));
+            }
+        }
+        let produced = step["produced"].as_u64().unwrap_or(0);
+        if produced > 0 {
+            line.push_str(&format!(" ({produced} item{})", if produced == 1 { "" } else { "s" }));
+        }
+        for problem in step["problems"].as_array().into_iter().flatten().take(2) {
+            if let Some(problem) = problem.as_str() {
+                line.push_str(&format!("\n    problem: {problem}"));
+            }
+        }
+        lines.push(line);
+    }
+    let totals = &view["totals"];
+    lines.push(format!(
+        "  {} item(s), {} tokens, {} tool calls, {:.0} s",
+        totals["produced"].as_u64().unwrap_or(0),
+        totals["tokens"].as_u64().unwrap_or(0),
+        totals["toolCalls"].as_u64().unwrap_or(0),
+        totals["wallMs"].as_f64().unwrap_or(0.0) / 1000.0
+    ));
+    lines.join("\n")
+}
+
+fn run_ended(view: &Value) -> bool {
+    view["run"]["status"]
+        .as_str()
+        .is_some_and(is_terminal_run_status)
+}
+
+fn follow_answer(kind: &str, run_id: &str, view: Value) -> Value {
+    let ended = run_ended(&view);
+    let seq = view["seq"].clone();
+    json!({
+        "kind": kind,
+        "status": view["run"]["status"],
+        "runId": run_id,
+        "ended": ended,
+        "summary": view_summary(&view),
+        "view": view,
+        "next": if ended {
+            json!({ "tool": "workflow_run_results", "arguments": { "runId": run_id } })
+        } else {
+            json!({ "tool": "workflow_run_follow", "arguments": { "runId": run_id, "sinceSeq": seq } })
+        },
+    })
+}
+
+async fn run_view_of(
+    state: &Arc<LoopbackState>,
+    run_id: &str,
+    query: Option<&str>,
+) -> AppResult<Result<Value, Value>> {
+    let path = format!("/api/workflows/runs/{}/view", encode_path_segment(run_id));
+    let upstream = choreograph_json_request(state, Method::GET, &path, query, None).await?;
+    Ok(if upstream.status.is_success() {
+        Ok(upstream.body)
+    } else {
+        Err(json!({ "httpStatus": upstream.status.as_u16(), "body": upstream.body }))
+    })
+}
+
+/// Start a plan document as it is now. Reading the plan is the approval (the holder of its current digest has
+/// approved it); `digest`, when given, must still be the current one, so a caller can pin what it read.
+pub async fn mcp_local_workflow_plan_run(app: AppHandle, arguments: &Value) -> AppResult<Value> {
+    const KIND: &str = "workflowPlanRun";
+    let graph_id = mcp_required_graph_id(arguments).map_err(AppError::validation)?;
+    let document_id = mcp_arg_string(arguments, &["documentId", "document_id"])
+        .ok_or_else(|| AppError::validation("documentId is required: the plan document to run"))?;
+    let auto_start = mcp_arg_bool(arguments, &["autoStart", "auto_start"], true);
+    if let Err(answer) = running_choreograph(&app, KIND, auto_start).await? {
+        return Ok(answer);
+    }
+    let plan = crate::workflow_plan_mcp::mcp_local_workflow_plan_read(
+        app.clone(),
+        &json!({ "graphId": graph_id, "documentId": document_id }),
+    )
+    .await?;
+    if plan["report"]["conforms"] != json!(true) {
+        return Ok(json!({
+            "kind": KIND,
+            "status": "plan_problems",
+            "graphId": graph_id,
+            "documentId": document_id,
+            "problems": plan["report"]["problems"],
+            "message": "The plan does not conform yet; workflow_plan_read shows it, workflow_plan_compose mends it.",
+        }));
+    }
+    let run = &plan["run"];
+    let Some(current) = run["digest"].as_str() else {
+        return Ok(json!({
+            "kind": KIND,
+            "status": "no_digest",
+            "graphId": graph_id,
+            "documentId": document_id,
+            "run": run,
+        }));
+    };
+    if let Some(pinned) = mcp_arg_string(arguments, &["digest"]) {
+        if pinned != current {
+            return Ok(json!({
+                "kind": KIND,
+                "status": "digest_mismatch",
+                "graphId": graph_id,
+                "documentId": document_id,
+                "digest": pinned,
+                "currentDigest": current,
+                "message": "The plan changed since that digest was read. Read it again (workflow_plan_read), then run the digest you have read.",
+            }));
+        }
+    }
+    let mut workflow_args = json!({
+        "definition": run["definition"],
+        "digest": current,
+        "inputs": arguments.get("inputs").cloned().unwrap_or_else(|| json!({})),
+    });
+    if let Some(inference) = arguments.get("inference").filter(|value| value.is_object()) {
+        workflow_args["inference"] = inference.clone();
+    }
+    let started = mcp_local_workflow_run_start(
+        app.clone(),
+        &json!({
+            "graphId": graph_id,
+            "workflowName": GRAPH_PLAN_WORKFLOW,
+            "autoStart": auto_start,
+            "workflowArgs": workflow_args,
+        }),
+    )
+    .await?;
+    let Some(run_id) = started["runId"].as_str().map(str::to_string) else {
+        return Ok(json!({
+            "kind": KIND,
+            "status": started["status"],
+            "graphId": graph_id,
+            "documentId": document_id,
+            "digest": current,
+            "response": started["response"],
+        }));
+    };
+    let state = local_loopback_state(&app)?;
+    let view = run_view_of(&state, &run_id, None).await?.unwrap_or(Value::Null);
+    let mut answer = follow_answer(KIND, &run_id, view);
+    answer["status"] = json!("started");
+    answer["graphId"] = json!(graph_id);
+    answer["documentId"] = json!(document_id);
+    answer["digest"] = json!(current);
+    answer["viewPath"] = json!(format!(
+        "/services/choreograph/api/workflows/runs/{}/view",
+        encode_path_segment(&run_id)
+    ));
+    Ok(answer)
+}
+
+/// Wait until the run moves past `sinceSeq` (or `waitMs` passes, at most 60 s), then answer its view. Loop it with
+/// the answer's `next` until `ended`; then workflow_run_results has every item.
+pub async fn mcp_local_workflow_run_follow(app: AppHandle, arguments: &Value) -> AppResult<Value> {
+    const KIND: &str = "workflowRunFollow";
+    let run_id = required_run_id(arguments)?;
+    let state = match running_choreograph(&app, KIND, false).await? {
+        Ok(state) => state,
+        Err(answer) => return Ok(answer),
+    };
+    let wait_ms = mcp_arg_u64(arguments, &["waitMs", "wait_ms"])
+        .unwrap_or(FOLLOW_DEFAULT_WAIT_MS)
+        .min(FOLLOW_MAX_WAIT_MS);
+    let query = mcp_arg_u64(arguments, &["sinceSeq", "since_seq", "since"])
+        .map(|since| format!("since={since}&wait={wait_ms}"));
+    match run_view_of(&state, &run_id, query.as_deref()).await? {
+        Ok(view) => Ok(follow_answer(KIND, &run_id, view)),
+        Err(upstream) => Ok(json!({
+            "kind": KIND,
+            "status": "upstream_error",
+            "runId": run_id,
+            "upstream": upstream,
+        })),
+    }
+}
+
+/// Every item the run's sittings handed back, by step, each with the sitting and model that made it. `step` (a step
+/// id or label) or `collection` (the IRI a step produces) narrows it to one step.
+pub async fn mcp_local_workflow_run_results(app: AppHandle, arguments: &Value) -> AppResult<Value> {
+    const KIND: &str = "workflowRunResults";
+    let run_id = required_run_id(arguments)?;
+    let state = match running_choreograph(&app, KIND, false).await? {
+        Ok(state) => state,
+        Err(answer) => return Ok(answer),
+    };
+    let path = format!("/api/workflows/runs/{}/results", encode_path_segment(&run_id));
+    let upstream = choreograph_json_request(&state, Method::GET, &path, None, None).await?;
+    if !upstream.status.is_success() {
+        return Ok(json!({
+            "kind": KIND,
+            "status": "upstream_error",
+            "runId": run_id,
+            "httpStatus": upstream.status.as_u16(),
+            "body": upstream.body,
+        }));
+    }
+    let mut body = upstream.body;
+    let step = mcp_arg_string(arguments, &["step"]);
+    let collection = mcp_arg_string(arguments, &["collection"]);
+    if step.is_some() || collection.is_some() {
+        let keep = |s: &Value| {
+            step.as_deref().is_some_and(|step| {
+                s["id"].as_str() == Some(step) || s["label"].as_str() == Some(step)
+            }) || collection
+                .as_deref()
+                .is_some_and(|collection| s["produces"].as_str() == Some(collection))
+        };
+        if let Some(steps) = body["steps"].as_array_mut() {
+            steps.retain(keep);
+        }
+    }
+    Ok(json!({
+        "kind": KIND,
+        "status": body["run"]["status"],
+        "runId": run_id,
+        "results": body,
+    }))
+}
+
+/// Recent runs, newest first: status, time, tokens, and for a plan its title, digest, approver and models.
+/// `documentId` narrows it to one plan's runs.
+pub async fn mcp_local_workflow_run_list(app: AppHandle, arguments: &Value) -> AppResult<Value> {
+    const KIND: &str = "workflowRunList";
+    let state = match running_choreograph(&app, KIND, false).await? {
+        Ok(state) => state,
+        Err(answer) => return Ok(answer),
+    };
+    let limit = mcp_arg_u64(arguments, &["limit"]).unwrap_or(10).clamp(1, 50);
+    let graph_id = mcp_arg_string(arguments, &["graphId", "graph_id"]);
+    let document_id = mcp_arg_string(arguments, &["documentId", "document_id"]);
+    // Filtering by plan happens here, after the list: ask for more so a page still fills.
+    let fetch = if document_id.is_some() { 50 } else { limit };
+    let mut query = format!("limit={fetch}");
+    if let Some(graph_id) = graph_id.as_deref() {
+        query.push_str(&format!("&graph_id={}", encode_path_segment(graph_id)));
+    }
+    if let Some(status) = mcp_arg_string(arguments, &["status"]) {
+        query.push_str(&format!("&status={}", encode_path_segment(&status)));
+    }
+    let upstream =
+        choreograph_json_request(&state, Method::GET, "/api/workflows/runs", Some(&query), None)
+            .await?;
+    if !upstream.status.is_success() {
+        return Ok(json!({
+            "kind": KIND,
+            "status": "upstream_error",
+            "httpStatus": upstream.status.as_u16(),
+            "body": upstream.body,
+        }));
+    }
+    let mut runs = Vec::new();
+    for run in upstream.body["runs"].as_array().into_iter().flatten() {
+        if runs.len() as u64 >= limit {
+            break;
+        }
+        let Some(run_id) = run["runId"].as_str() else {
+            continue;
+        };
+        let mut entry = json!({
+            "runId": run_id,
+            "workflowName": run["workflowName"],
+            "graphId": run["graphId"],
+            "status": run["status"],
+            "startedAt": run["startedAt"],
+            "endedAt": run["endedAt"],
+            "tokens": run["totalTokens"],
+        });
+        if run["workflowName"] == json!(GRAPH_PLAN_WORKFLOW) {
+            if let Ok(view) = run_view_of(&state, run_id, None).await? {
+                let plan = &view["run"]["plan"];
+                if let Some(document_id) = document_id.as_deref() {
+                    let workflow = plan["workflow"].as_str().unwrap_or("");
+                    if !workflow.ends_with(&format!(":{document_id}")) {
+                        continue;
+                    }
+                }
+                let models: BTreeSet<String> = view["steps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|step| {
+                        let model = step["model"]["model"].as_str()?;
+                        Some(match step["model"]["provider"].as_str() {
+                            Some(provider) => format!("{provider}/{model}"),
+                            None => model.to_string(),
+                        })
+                    })
+                    .collect();
+                entry["plan"] = plan.clone();
+                entry["approvedBy"] = view["run"]["approvedBy"].clone();
+                entry["models"] = json!(models);
+                entry["tokens"] = view["totals"]["tokens"].clone();
+                entry["items"] = view["totals"]["produced"].clone();
+                entry["wallMs"] = view["totals"]["wallMs"].clone();
+            }
+        } else if document_id.is_some() {
+            continue;
+        }
+        runs.push(entry);
+    }
+    Ok(json!({ "kind": KIND, "status": "ok", "count": runs.len(), "runs": runs }))
+}
+
+/// Stop a run now: its live sittings end, no more start, and it is marked stopped (as the pane's Stop does).
+pub async fn mcp_local_workflow_run_stop(app: AppHandle, arguments: &Value) -> AppResult<Value> {
+    const KIND: &str = "workflowRunStop";
+    let run_id = required_run_id(arguments)?;
+    let state = match running_choreograph(&app, KIND, false).await? {
+        Ok(state) => state,
+        Err(answer) => return Ok(answer),
+    };
+    let mut body = json!({});
+    if let Some(reason) = mcp_arg_string(arguments, &["reason"]) {
+        body["reason"] = json!(reason);
+    }
+    let path = format!("/api/workflows/runs/{}/stop", encode_path_segment(&run_id));
+    let upstream = choreograph_json_request(&state, Method::POST, &path, None, Some(body)).await?;
+    Ok(json!({
+        "kind": KIND,
+        "status": if upstream.status.is_success() { "stopped" } else { "upstream_error" },
+        "runId": run_id,
+        "httpStatus": upstream.status.as_u16(),
+        "response": upstream.body,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
