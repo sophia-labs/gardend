@@ -2269,9 +2269,9 @@ fn compose_names_models_for_the_workflow_and_a_step() {
         );
         assert_eq!(read["report"]["conforms"], true, "{}", read["report"]);
         let has = |s: &str, p: &str, o: &str| {
-            graph_rows(ctx, &draft)
-                .iter()
-                .any(|row| row["s"] == s && row["p"] == format!("<{WF}{p}>") && row["o"] == format!("\"{o}\""))
+            graph_rows(ctx, &draft).iter().any(|row| {
+                row["s"] == s && row["p"] == format!("<{WF}{p}>") && row["o"] == format!("\"{o}\"")
+            })
         };
         assert!(has(&workflow, "inferenceProvider", "llamacpp"));
         assert!(has(&workflow, "inferenceModel", "qwen3.8-27b"));
@@ -2284,12 +2284,24 @@ fn compose_names_models_for_the_workflow_and_a_step() {
             json!({ "documentId": id, "rationale": "Back to the host's default.", "moves": [{ "op": "set_inference" }] }),
         );
         assert!(!has(&workflow, "inferenceProvider", "llamacpp"));
-        assert!(has(&censor, "inferenceProvider", "anthropic"), "a step keeps its own");
+        assert!(
+            has(&censor, "inferenceProvider", "anthropic"),
+            "a step keeps its own"
+        );
 
         for (bad, why) in [
-            (json!({ "op": "set_inference", "provider": "ollama", "model": "qwen" }), "not one Choreograph routes"),
-            (json!({ "op": "set_inference", "provider": "llamacpp" }), "together"),
-            (json!({ "op": "set_inference", "provider": "llamacpp", "model": "qwen 27b" }), "not a model id"),
+            (
+                json!({ "op": "set_inference", "provider": "ollama", "model": "qwen" }),
+                "not one Choreograph routes",
+            ),
+            (
+                json!({ "op": "set_inference", "provider": "llamacpp" }),
+                "together",
+            ),
+            (
+                json!({ "op": "set_inference", "provider": "llamacpp", "model": "qwen 27b" }),
+                "not a model id",
+            ),
         ] {
             let error = call(
                 ctx,

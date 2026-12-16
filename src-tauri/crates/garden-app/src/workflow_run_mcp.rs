@@ -24,6 +24,36 @@ use tokio::time::{sleep, Duration, Instant};
 const WF_NS: &str = "http://mnemosyne.dev/workflow#";
 const PROV_NS: &str = "http://www.w3.org/ns/prov#";
 const CHOREOGRAPH_RUN_PATH: &str = "/api/workflows/run";
+const CHOREOGRAPH_GRAPH_PLAN_COMPILE_PATH: &str = "/api/graph-plans/compile";
+/// Choreograph's built-in runner of workflow documents (graph plans): not a workflow-book entry. Its validation is the
+/// plan compiler and the digest check, and Choreograph writes its run record itself.
+pub(crate) const GRAPH_PLAN_WORKFLOW: &str = "graph-plan-v1";
+
+/// Compile a workflow document's draft with Choreograph, the one compiler of record: its answer is
+/// `{conforms, digest, plan}` or `{conforms: false, problems}`. Only asks a Choreograph that is already running.
+pub(crate) async fn compile_graph_plan(app: &AppHandle, sparql: Value) -> Result<Value, String> {
+    let state = local_loopback_state(app).map_err(|error| error.to_string())?;
+    let status = state.services.status(CHOREOGRAPH_SERVICE_ID, &state.app);
+    if !matches!(status.state, LocalServiceState::Running) {
+        return Err("Choreograph is not running".to_string());
+    }
+    let upstream = choreograph_json_request(
+        &state,
+        Method::POST,
+        CHOREOGRAPH_GRAPH_PLAN_COMPILE_PATH,
+        None,
+        Some(json!({ "sparql": sparql })),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !upstream.status.is_success() {
+        return Err(format!(
+            "Choreograph answered {} (a Choreograph older than 2026-12-16 has no compile route)",
+            upstream.status
+        ));
+    }
+    Ok(upstream.body)
+}
 const CHOREOGRAPH_HEALTH_PATH: &str = "/health";
 const CHOREOGRAPH_READY_TIMEOUT_MS: u64 = 15_000;
 const CHOREOGRAPH_READY_POLL_MS: u64 = 200;
@@ -221,12 +251,23 @@ pub async fn mcp_local_workflow_run_start(app: AppHandle, arguments: &Value) -> 
         .ok_or_else(|| AppError::validation("workflowName is required"))?;
     let allow_invalid = mcp_arg_bool(arguments, &["allowInvalid", "allow_invalid"], false);
     let auto_start = mcp_arg_bool(arguments, &["autoStart", "auto_start"], true);
+    let graph_plan = workflow_name == GRAPH_PLAN_WORKFLOW;
 
-    let validation_args = json!({
-        "graphId": graph_id,
-        "workflowName": workflow_name,
-    });
-    let validation = mcp_local_workflow_book_validate(app.clone(), &validation_args)?;
+    let validation = if graph_plan {
+        // A graph plan is checked where it runs: Choreograph compiles the definition and refuses any digest but the
+        // current one. Holding that digest (from workflow_plan_read) is the approval, for an agent as for a person.
+        json!({
+            "passed": true,
+            "kind": "graphPlan",
+            "message": "graph plans are compiled and digest-checked by Choreograph when the run starts",
+        })
+    } else {
+        let validation_args = json!({
+            "graphId": graph_id,
+            "workflowName": workflow_name,
+        });
+        mcp_local_workflow_book_validate(app.clone(), &validation_args)?
+    };
     let validation_passed = validation
         .get("passed")
         .and_then(Value::as_bool)
@@ -301,7 +342,8 @@ pub async fn mcp_local_workflow_run_start(app: AppHandle, arguments: &Value) -> 
     } else {
         "upstream_error"
     };
-    let run_record = if upstream.status.is_success() {
+    // A graph plan's record is Choreograph's to write (workflow_run_record, into the plan's run graph).
+    let run_record = if upstream.status.is_success() && !graph_plan {
         run_id.map(|run_id| {
             let start_status = start_record_status(&upstream.body);
             record_workflow_run_start(

@@ -1235,7 +1235,41 @@ async fn read_result(app: &AppHandle, graph_id: &str, names: &PlanNames) -> AppR
         "problems": problems.iter().map(Problem::to_json).collect::<Vec<_>>(),
     });
     result["authoring"] = json!({ "recent": recent_events(&authoring) });
+    if problems.is_empty() {
+        result["run"] = run_view(app, names, &draft).await;
+    }
     Ok(result)
+}
+
+/// How to run the plan as it is now: Choreograph's digest of the draft, which `workflow_run_start` (workflowName
+/// `graph-plan-v1`) must name. Whoever holds it and starts the run has approved the plan. Without a running
+/// Choreograph there is no digest yet, and the view says why.
+async fn run_view(app: &AppHandle, names: &PlanNames, draft: &[Triple]) -> Value {
+    let bindings: Vec<Value> = draft
+        .iter()
+        .map(|triple| {
+            json!({
+                "s": crate::mcp_result_envelope::term_to_json(&triple.subject.to_string()),
+                "p": crate::mcp_result_envelope::term_to_json(&triple.predicate.to_string()),
+                "o": crate::mcp_result_envelope::term_to_json(&triple.object.to_string()),
+            })
+        })
+        .collect();
+    let sparql =
+        json!({ "head": { "vars": ["s", "p", "o"] }, "results": { "bindings": bindings } });
+    match crate::workflow_run_mcp::compile_graph_plan(app, sparql).await {
+        Ok(compiled) if compiled["conforms"] == json!(true) => json!({
+            "workflowName": crate::workflow_run_mcp::GRAPH_PLAN_WORKFLOW,
+            "definition": names.draft,
+            "digest": compiled["digest"],
+        }),
+        Ok(compiled) => json!({
+            "digest": null,
+            "problems": compiled["problems"],
+            "message": "Choreograph's compiler refuses this draft as it is",
+        }),
+        Err(reason) => json!({ "digest": null, "message": format!("no digest yet: {reason}") }),
+    }
 }
 
 /// What only this cell can see about the steps' classes (D4): each
