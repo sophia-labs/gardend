@@ -565,8 +565,11 @@ async fn build_run_body(
         (Some(explicit), None) => explicit,
         (None, None) => json!({}),
     };
+    // The graph's owner, as gardend names it to every service (x-graph-owner): Choreograph mints a plan step's being
+    // from it, so a run an agent starts here and the same plan started from the pane are the same beings.
     let mut body = json!({
         "graph_id": graph_id,
+        "graph_owner": crate::loopback_service_routes::GRAPH_OWNER,
         "workflow_name": workflow_name,
         "workflow_args": workflow_args,
     });
