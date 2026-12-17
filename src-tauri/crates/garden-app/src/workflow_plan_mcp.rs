@@ -1235,7 +1235,41 @@ async fn read_result(app: &AppHandle, graph_id: &str, names: &PlanNames) -> AppR
         "problems": problems.iter().map(Problem::to_json).collect::<Vec<_>>(),
     });
     result["authoring"] = json!({ "recent": recent_events(&authoring) });
+    if problems.is_empty() {
+        result["run"] = run_view(app, names, &draft).await;
+    }
     Ok(result)
+}
+
+/// How to run the plan as it is now: Choreograph's digest of the draft, which `workflow_run_start` (workflowName
+/// `graph-plan-v1`) must name. Whoever holds it and starts the run has approved the plan. Without a running
+/// Choreograph there is no digest yet, and the view says why.
+async fn run_view(app: &AppHandle, names: &PlanNames, draft: &[Triple]) -> Value {
+    let bindings: Vec<Value> = draft
+        .iter()
+        .map(|triple| {
+            json!({
+                "s": crate::mcp_result_envelope::term_to_json(&triple.subject.to_string()),
+                "p": crate::mcp_result_envelope::term_to_json(&triple.predicate.to_string()),
+                "o": crate::mcp_result_envelope::term_to_json(&triple.object.to_string()),
+            })
+        })
+        .collect();
+    let sparql =
+        json!({ "head": { "vars": ["s", "p", "o"] }, "results": { "bindings": bindings } });
+    match crate::workflow_run_mcp::compile_graph_plan(app, sparql).await {
+        Ok(compiled) if compiled["conforms"] == json!(true) => json!({
+            "workflowName": crate::workflow_run_mcp::GRAPH_PLAN_WORKFLOW,
+            "definition": names.draft,
+            "digest": compiled["digest"],
+        }),
+        Ok(compiled) => json!({
+            "digest": null,
+            "problems": compiled["problems"],
+            "message": "Choreograph's compiler refuses this draft as it is",
+        }),
+        Err(reason) => json!({ "digest": null, "message": format!("no digest yet: {reason}") }),
+    }
 }
 
 /// What only this cell can see about the steps' classes (D4): each
@@ -1458,6 +1492,11 @@ enum Move {
         order: i64,
     },
     UpsertStep(StepMove),
+    /// The model every step without its own runs on (`wf:inferenceProvider`
+    /// + `wf:inferenceModel` on the workflow); `None` clears it.
+    SetInference {
+        inference: Option<InferenceChoice>,
+    },
     UpsertSource(SourceMove),
     UpsertDestination(DestinationMove),
     Remove {
@@ -1485,6 +1524,67 @@ struct StepMove {
     item_binding: Option<ItemClassBinding>,
     /// The sources it reads (`wf:reads`), in the order given, each once.
     reads: Vec<String>,
+    /// The model it runs on, when it names its own.
+    inference: Option<InferenceChoice>,
+}
+
+/// A model, by the provider Choreograph's egress routes it through and that
+/// provider's model id (graph-plan.ts `GraphPlanInferenceV1`).
+#[derive(Debug, Clone)]
+struct InferenceChoice {
+    provider: String,
+    model: String,
+}
+
+/// Choreograph's `KNOWN_PROVIDERS` (provider-default.ts): a plan naming any
+/// other provider would not compile there, so compose refuses it here.
+const INFERENCE_PROVIDERS: &[&str] = &[
+    "openrouter",
+    "deepseek",
+    "lmstudio",
+    "llamacpp",
+    "anthropic",
+];
+
+/// graph-plan.ts `INFERENCE_MODEL`: `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`.
+fn inference_model_shaped(model: &str) -> bool {
+    let mut chars = model.chars();
+    model.len() <= 200
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "._:/@+-".contains(c))
+}
+
+/// `{provider, model}` (both, checked) or nothing.
+fn parse_inference(
+    at: &str,
+    provider: Option<&Value>,
+    model: Option<&Value>,
+) -> Result<Option<InferenceChoice>, String> {
+    let as_text = |value: Option<&Value>, field: &str| -> Result<Option<String>, String> {
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if !text.trim().is_empty() => {
+                Ok(Some(text.trim().to_string()))
+            }
+            Some(_) => Err(format!("{at}: {field} must be text")),
+        }
+    };
+    match (as_text(provider, "provider")?, as_text(model, "model")?) {
+        (None, None) => Ok(None),
+        (Some(provider), Some(model)) => {
+            if !INFERENCE_PROVIDERS.contains(&provider.as_str()) {
+                return Err(format!(
+                    "{at}: provider {provider:?} is not one Choreograph routes; use {}",
+                    INFERENCE_PROVIDERS.join(", ")
+                ));
+            }
+            if !inference_model_shaped(&model) {
+                return Err(format!("{at}: model {model:?} is not a model id"));
+            }
+            Ok(Some(InferenceChoice { provider, model }))
+        }
+        _ => Err(format!("{at}: give provider and model together")),
+    }
 }
 
 /// A step's class, as compose writes it (D4): `wf:itemClass <iri>`, and for a
@@ -1520,7 +1620,7 @@ struct DestinationMove {
 }
 
 const MOVE_OPS: &str =
-    "set_title, upsert_phase, upsert_step, upsert_source, upsert_destination or remove";
+    "set_title, set_inference, upsert_phase, upsert_step, upsert_source, upsert_destination or remove";
 
 fn parse_move(index: usize, value: &Value) -> Result<Move, String> {
     let object = value
@@ -1533,6 +1633,7 @@ fn parse_move(index: usize, value: &Value) -> Result<Move, String> {
     let at = format!("move {index} ({op})");
     let allowed: &[&str] = match op {
         "set_title" => &["op", "title"],
+        "set_inference" => &["op", "provider", "model"],
         "upsert_phase" => &["op", "id", "title", "order"],
         "upsert_step" => &[
             "op",
@@ -1549,6 +1650,7 @@ fn parse_move(index: usize, value: &Value) -> Result<Move, String> {
             "itemSchema",
             "itemClass",
             "reads",
+            "inference",
         ],
         "upsert_source" => &["op", "id", "label", "documentId", "fromBlock", "toBlock"],
         "upsert_destination" => &["op", "id", "label", "kind", "receives", "documentId"],
@@ -1630,6 +1732,9 @@ fn parse_move(index: usize, value: &Value) -> Result<Move, String> {
         "set_title" => Move::SetTitle {
             title: text("title")?,
         },
+        "set_inference" => Move::SetInference {
+            inference: parse_inference(&at, object.get("provider"), object.get("model"))?,
+        },
         "upsert_phase" => {
             let order = object
                 .get("order")
@@ -1688,6 +1793,21 @@ fn parse_move(index: usize, value: &Value) -> Result<Move, String> {
                     ))
                 }
             };
+            let inference = match object.get("inference") {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(choice)) => {
+                    if let Some(unknown) = choice.keys().find(|k| *k != "provider" && *k != "model")
+                    {
+                        return Err(format!("{at}: inference has an unknown field {unknown:?}; it takes provider, model"));
+                    }
+                    let parsed = parse_inference(&at, choice.get("provider"), choice.get("model"))?;
+                    if parsed.is_none() {
+                        return Err(format!("{at}: inference needs provider and model"));
+                    }
+                    parsed
+                }
+                Some(_) => return Err(format!("{at}: inference must be {{provider, model}}")),
+            };
             if item_class.is_some() && item_schema.is_some() {
                 return Err(format!(
                     "{at}: give itemClass or itemSchema, not both; a class derives its item schema"
@@ -1708,6 +1828,7 @@ fn parse_move(index: usize, value: &Value) -> Result<Move, String> {
                 item_class,
                 item_binding: None,
                 reads,
+                inference,
             })
         }
         "upsert_source" => Move::UpsertSource(SourceMove {
@@ -1809,6 +1930,34 @@ fn apply_moves(
                 ));
                 operations.push(insert_data(&names.draft, &added));
                 state.extend(added);
+            }
+            Move::SetInference { inference } => {
+                let predicates = [
+                    format!("{WF}inferenceProvider"),
+                    format!("{WF}inferenceModel"),
+                ];
+                state.retain(|t| {
+                    !(subject_iri(t) == Some(names.workflow.as_str())
+                        && predicates.iter().any(|p| t.predicate.as_str() == p))
+                });
+                for predicate in &predicates {
+                    operations.push(format!(
+                        "DELETE WHERE {{ GRAPH <{}> {{ <{}> <{predicate}> ?o }} }}",
+                        names.draft, names.workflow
+                    ));
+                }
+                if let Some(choice) = inference {
+                    let added = vec![
+                        Triple::new(
+                            workflow.clone(),
+                            iri(&predicates[0]),
+                            text(&choice.provider),
+                        ),
+                        Triple::new(workflow.clone(), iri(&predicates[1]), text(&choice.model)),
+                    ];
+                    operations.push(insert_data(&names.draft, &added));
+                    state.extend(added);
+                }
             }
             Move::UpsertPhase { id, title, order } => {
                 let item = names.item(id);
@@ -1965,6 +2114,18 @@ fn apply_moves(
                 }
                 for read in &step.reads {
                     added.push(Triple::new(subject.clone(), p("reads"), node_term(read)));
+                }
+                if let Some(choice) = &step.inference {
+                    added.push(Triple::new(
+                        subject.clone(),
+                        p("inferenceProvider"),
+                        text(&choice.provider),
+                    ));
+                    added.push(Triple::new(
+                        subject.clone(),
+                        p("inferenceModel"),
+                        text(&choice.model),
+                    ));
                 }
                 replace_subject(names, &mut state, &mut operations, &item, added);
             }

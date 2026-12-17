@@ -2249,6 +2249,44 @@
       ]
     },
     {
+      "name": "workflow_plan_run",
+      "status": "implemented-workflow-run-service-facade",
+      "scopes": [
+        "rdf.query",
+        "services.manage",
+        "services.proxy"
+      ]
+    },
+    {
+      "name": "workflow_run_follow",
+      "status": "implemented-workflow-run-service-facade",
+      "scopes": [
+        "services.proxy"
+      ]
+    },
+    {
+      "name": "workflow_run_results",
+      "status": "implemented-workflow-run-service-facade",
+      "scopes": [
+        "services.proxy"
+      ]
+    },
+    {
+      "name": "workflow_run_list",
+      "status": "implemented-workflow-run-service-facade",
+      "scopes": [
+        "services.proxy"
+      ]
+    },
+    {
+      "name": "workflow_run_stop",
+      "status": "implemented-workflow-run-service-facade",
+      "scopes": [
+        "services.manage",
+        "services.proxy"
+      ]
+    },
+    {
       "name": "semantic_search",
       "status": "implemented-if-indexed",
       "scopes": [

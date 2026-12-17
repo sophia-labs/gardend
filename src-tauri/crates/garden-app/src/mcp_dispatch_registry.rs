@@ -109,7 +109,11 @@ use crate::{
         mcp_local_workflow_plan_publish, mcp_local_workflow_plan_read,
         mcp_local_workflow_run_record,
     },
-    workflow_run_mcp::{mcp_local_workflow_run_monitor, mcp_local_workflow_run_start},
+    workflow_run_mcp::{
+        mcp_local_workflow_plan_run, mcp_local_workflow_run_follow, mcp_local_workflow_run_list,
+        mcp_local_workflow_run_monitor, mcp_local_workflow_run_results, mcp_local_workflow_run_start,
+        mcp_local_workflow_run_stop,
+    },
     workspace_projection_service::mcp_local_get_workspace,
 };
 use serde_json::Value;
@@ -1044,6 +1048,31 @@ fn tramp_workflow_run_monitor<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> M
     Box::pin(async move { mcp_local_workflow_run_monitor(app, args).await })
 }
 
+fn tramp_workflow_plan_run<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(async move { mcp_local_workflow_plan_run(app, args).await })
+}
+
+fn tramp_workflow_run_follow<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(async move { mcp_local_workflow_run_follow(app, args).await })
+}
+
+fn tramp_workflow_run_results<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(async move { mcp_local_workflow_run_results(app, args).await })
+}
+
+fn tramp_workflow_run_list<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(async move { mcp_local_workflow_run_list(app, args).await })
+}
+
+fn tramp_workflow_run_stop<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
+    let app = ctx.app.clone();
+    Box::pin(async move { mcp_local_workflow_run_stop(app, args).await })
+}
+
 fn tramp_semantic_search<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut<'a> {
     let app = ctx.app.clone();
     Box::pin(async move { mcp_local_semantic_search(app, args).map_err(AppError::internal) })
@@ -1661,6 +1690,26 @@ const REGISTRY: &[McpToolEntry] = &[
     McpToolEntry {
         name: "workflow_run_monitor",
         handler: tramp_workflow_run_monitor,
+    },
+    McpToolEntry {
+        name: "workflow_plan_run",
+        handler: tramp_workflow_plan_run,
+    },
+    McpToolEntry {
+        name: "workflow_run_follow",
+        handler: tramp_workflow_run_follow,
+    },
+    McpToolEntry {
+        name: "workflow_run_results",
+        handler: tramp_workflow_run_results,
+    },
+    McpToolEntry {
+        name: "workflow_run_list",
+        handler: tramp_workflow_run_list,
+    },
+    McpToolEntry {
+        name: "workflow_run_stop",
+        handler: tramp_workflow_run_stop,
     },
     McpToolEntry {
         name: "semantic_search",

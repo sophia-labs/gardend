@@ -2239,3 +2239,77 @@ fn recording_the_cast_registers_its_beings_before_any_memory_write() {
         assert_eq!(graph_lines(ctx, &format!("{workflow}:run:cast")), run);
     });
 }
+
+/// Models per workflow and per step (2026-12-16): compose writes the pair
+/// Choreograph compiles (`wf:inferenceProvider`, `wf:inferenceModel`), clears
+/// the workflow's with an empty `set_inference`, and refuses a provider
+/// Choreograph would not route or half a pair.
+#[test]
+fn compose_names_models_for_the_workflow_and_a_step() {
+    with_graph(|ctx| {
+        let (id, _) = create(ctx, "Freud on Qwen");
+        let workflow = format!("<urn:sophia:wf:{id}>");
+        let censor = format!("<urn:sophia:wf:{id}#censor>");
+        let draft = format!("urn:sophia:wf:{id}:draft");
+        let mut moves = freud_moves();
+        moves.as_array_mut().unwrap().push(json!({
+            "op": "set_inference", "provider": "llamacpp", "model": "qwen3.8-27b",
+        }));
+        let censor_move = moves
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|m| m["id"] == "censor")
+            .unwrap();
+        censor_move["inference"] = json!({ "provider": "anthropic", "model": "claude-opus-5-5" });
+        let read = ok(
+            ctx,
+            "workflow_plan_compose",
+            json!({ "documentId": id, "rationale": "Run it locally; check on Claude.", "moves": moves }),
+        );
+        assert_eq!(read["report"]["conforms"], true, "{}", read["report"]);
+        let has = |s: &str, p: &str, o: &str| {
+            graph_rows(ctx, &draft).iter().any(|row| {
+                row["s"] == s && row["p"] == format!("<{WF}{p}>") && row["o"] == format!("\"{o}\"")
+            })
+        };
+        assert!(has(&workflow, "inferenceProvider", "llamacpp"));
+        assert!(has(&workflow, "inferenceModel", "qwen3.8-27b"));
+        assert!(has(&censor, "inferenceProvider", "anthropic"));
+        assert!(has(&censor, "inferenceModel", "claude-opus-5-5"));
+
+        ok(
+            ctx,
+            "workflow_plan_compose",
+            json!({ "documentId": id, "rationale": "Back to the host's default.", "moves": [{ "op": "set_inference" }] }),
+        );
+        assert!(!has(&workflow, "inferenceProvider", "llamacpp"));
+        assert!(
+            has(&censor, "inferenceProvider", "anthropic"),
+            "a step keeps its own"
+        );
+
+        for (bad, why) in [
+            (
+                json!({ "op": "set_inference", "provider": "ollama", "model": "qwen" }),
+                "not one Choreograph routes",
+            ),
+            (
+                json!({ "op": "set_inference", "provider": "llamacpp" }),
+                "together",
+            ),
+            (
+                json!({ "op": "set_inference", "provider": "llamacpp", "model": "qwen 27b" }),
+                "not a model id",
+            ),
+        ] {
+            let error = call(
+                ctx,
+                "workflow_plan_compose",
+                json!({ "documentId": id, "rationale": "bad", "moves": [bad] }),
+            )
+            .expect_err("refused");
+            assert!(error.contains(why), "{error}");
+        }
+    });
+}
