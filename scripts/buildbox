@@ -196,9 +196,20 @@ cmd_browser() {
     build)
       command -v wasm-bindgen >/dev/null || die "install wasm-bindgen-cli 0.2.118"
       [[ $(wasm-bindgen --version) == 'wasm-bindgen 0.2.118' ]] || die "wasm-bindgen-cli must match 0.2.118"
-      logged browser-build "$CARGO" build --locked --release --target "$profile" --manifest-path "$mf" || return
+      # Browser artifacts are public. Rust panic locations otherwise carry
+      # the build account, absolute Cargo registry and checkout paths.
+      # Set flags for this child only. The separator preserves spaces in paths.
+      local flags=${CARGO_ENCODED_RUSTFLAGS:-} sep=$'\x1f'
+      if [[ -z $flags && -n ${RUSTFLAGS:-} ]]; then flags=${RUSTFLAGS// /$sep}; fi
+      flags="${flags:+$flags$sep}--remap-path-prefix=$HOME=/build"
+      flags+="$sep--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+      flags+="$sep--remap-path-prefix=$SRC=/gardend$sep--remap-path-prefix=$TARGET=/target"
+      CARGO_ENCODED_RUSTFLAGS="$flags" logged browser-build "$CARGO" build --locked --release --target "$profile" --manifest-path "$mf" || return
       mkdir -p "$out"
       logged browser-bindgen wasm-bindgen --target web --out-dir "$out" "$TARGET/$profile/release/gardend_browser.wasm" || return
+      if LC_ALL=C grep -aFq -e "$HOME/" -e "$BOX/" "$out/gardend_browser_bg.wasm"; then
+        die "local paths remain in the generated browser module"
+      fi
       CARGO="$CARGO" python3 "$SRC/browser/notices.py" > "$out/NOTICE.txt.new" || return
       mv "$out/NOTICE.txt.new" "$out/NOTICE.txt"
       printf '%s\n' "$out" ;;

@@ -17,7 +17,8 @@ python3 -B browser/check.py "$output"
 ```
 
 The build prints a local directory containing the JS module, WASM,
-TypeScript declarations and a notice file. The check loads the generated
+TypeScript declarations and a notice file. The browser build remaps Rust
+source paths, then checks the output for the build home and cache root. The check loads the generated
 module with Node 22.18+ and imports generated TriG datasets. It checks the
 actual read path, including independent named-graph and citation oracles
 shared with the native comparison. It makes no requests. Keep the
