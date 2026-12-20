@@ -199,7 +199,7 @@ cmd_browser() {
       logged browser-build "$CARGO" build --locked --release --target "$profile" --manifest-path "$mf" || return
       mkdir -p "$out"
       logged browser-bindgen wasm-bindgen --target web --out-dir "$out" "$TARGET/$profile/release/gardend_browser.wasm" || return
-      CARGO="$CARGO" python3 browser/notices.py > "$out/NOTICE.txt.new" || return
+      CARGO="$CARGO" python3 "$SRC/browser/notices.py" > "$out/NOTICE.txt.new" || return
       mv "$out/NOTICE.txt.new" "$out/NOTICE.txt"
       printf '%s\n' "$out" ;;
     *) die "usage: scripts/buildbox browser [build|test]" ;;
