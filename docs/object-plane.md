@@ -109,7 +109,43 @@ then that checkpoint becomes the base and the attempt reports an error, to be re
 **The directory form.** The capture's clean-store rule and the hydrated-clean proof both ask one thing of the base: is
 there a directory at `previous/{store}`? The object plane answers with a skeleton under its state dir: one empty
 directory per RocksDB store the base holds. Hydrate records the proof against that same path, so a store hydrated and
-then opened is clean at the first checkpoint and is carried forward, not backed up again.
+then opened can be carried forward at its first checkpoint.
+
+### A visit that changes no data
+
+The ordinary stop still drains leases, flushes rooms, ships the journal and
+captures the profile. A read can trigger a repair. HTTP method, principal
+and plan tell us nothing about whether it did.
+
+Two details matter when the previous checkpoint already covers the data.
+
+* A fresh process opens the job database and checks whether two operation
+  logs need pruning. Opening RocksDB for a read can give its internal files
+  new names. The Turso operation and the two JSONL prunes cannot affect
+  those stores. These three narrow transactions retain the normal file gate
+  and advance the global write epoch. Under the same bookkeeping lock,
+  only a still-current hydration proof advances with that epoch. Another
+  writer, an ordinary nested guard, missing store identity, a different
+  base, overflow or failed bookkeeping rules out this shortcut. Plain
+  files still take part in the comparison.
+* A checkpoint commit puts a marker in the journal. A complete, contiguous
+  replay containing **only** markers above a known watermark keeps the head
+  at its actual sequence. Its last effect can remain at the watermark.
+  A delete, ingest barrier or fragment counts even when the bytes on
+  disk look the same. A bare resume point has no such proof.
+
+The existing decision requires equal content and a base covering the cut.
+When both hold, the pointer stays put. There is no new manifest or marker.
+No floor advance, extra object namespace, format change or client hint is
+involved. A missing object or a competing epoch still has to pass the same
+checks as before.
+
+[QuietRead.lean](../proofs/rdf/QuietRead.lean) models the scope of nested
+transactions, the epoch argument, complete replay and the first new write.
+Run `scripts/check-rdf-page-models` with Lean 4.34.1. Its assumptions
+include the classification of the three file operations. Review changes
+to the job callback or a pruning routine against this contract. A call
+that can touch an RDF store must take the ordinary write guard.
 
 ## Hydrate
 

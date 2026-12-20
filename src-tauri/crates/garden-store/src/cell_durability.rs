@@ -209,9 +209,9 @@ struct StoreBackupEpoch {
 /// This is deliberately profile-scoped rather than store-scoped: Oxigraph
 /// stores are opened only after hydrate, so no live `Arc<Store>` identity
 /// exists yet. `store_epoch_to_backup` consumes the proof only when the live
-/// store path maps to the same relative directory under `snapshot_dir` and no
-/// Garden write epoch advanced after the copy began. Every ambiguity falls
-/// back to a real checkpoint.
+/// store path maps to the same relative directory under `snapshot_dir`. A write
+/// during hydrate invalidates it. Afterwards only explicitly file-only work
+/// can carry a still-current proof forward. All other writes invalidate it.
 #[derive(Debug, Clone)]
 struct HydratedProfileSeed {
     snapshot_dir: PathBuf,
@@ -276,8 +276,8 @@ pub fn begin_profile_hydration(profile_dir: &Path) -> Option<u64> {
 }
 
 /// Commit a clean-hydration proof only when no Garden write completed while
-/// the snapshot was being copied. A later write advances the same epoch and
-/// invalidates the proof when the store is first observed.
+/// the snapshot was being copied. Later transactions that may touch stores
+/// invalidate it even if no open store has been observed yet.
 pub fn finish_profile_hydration(
     profile_dir: &Path,
     snapshot_dir: &Path,
@@ -336,7 +336,11 @@ pub fn finish_profile_hydration(
 /// Mark every store already known to the durable flusher dirty after a broad
 /// Garden persistence transaction. Stores first opened later are dirty by
 /// construction when the flusher first observes their identity.
-fn mark_registered_stores_written(origin: DirtyOrigin, crdt_kind: Option<KnownCrdtKind>) {
+fn mark_registered_stores_written(
+    origin: DirtyOrigin,
+    crdt_kind: Option<KnownCrdtKind>,
+    scope: WriteScope,
+) {
     crate::rdf_store_service::note_all_stores_written();
     let trace = tracing_enabled();
     let Ok(mut bookkeeping) = store_backup_epochs().lock() else {
@@ -351,6 +355,15 @@ fn mark_registered_stores_written(origin: DirtyOrigin, crdt_kind: Option<KnownCr
         return;
     };
     let epoch = next_store_write_epoch();
+    if scope == WriteScope::AuxiliaryFiles && !STORE_DIRTY_UNKNOWN.load(Ordering::Acquire) {
+        // Under the very same lock as hydration, first observation and all
+        // ordinary completions. Do not let housekeeping bridge even one
+        // unaccounted-for epoch. Keep the normal scheduler signal, cache
+        // invalidation and conservative treatment of already known stores.
+        for seed in bookkeeping.hydrated_profiles.values_mut() {
+            seed.carry_across_files(epoch);
+        }
+    }
     for state in bookkeeping.stores.values_mut() {
         state.dirty = epoch;
     }
@@ -597,8 +610,23 @@ pub fn flush_gate() -> &'static RwLock<()> {
     GATE.get_or_init(|| RwLock::new(()))
 }
 
+impl HydratedProfileSeed {
+    fn carry_across_files(&mut self, epoch: u64) {
+        if self.clean_epoch.checked_add(1) == Some(epoch) {
+            self.clean_epoch = epoch;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteScope {
+    AuxiliaryFiles,
+    WholeProfile,
+}
+
 struct ThreadWriteGuardState {
     depth: usize,
+    scope: WriteScope,
     root: Option<std::sync::RwLockReadGuard<'static, ()>>,
     origin: Option<DirtyOrigin>,
 }
@@ -610,7 +638,7 @@ thread_local! {
     /// Keep the one real read guard in thread-local storage and hand nested
     /// callers lightweight depth tokens.
     static THREAD_WRITE_GUARD: RefCell<ThreadWriteGuardState> = const {
-        RefCell::new(ThreadWriteGuardState { depth: 0, root: None, origin: None })
+        RefCell::new(ThreadWriteGuardState { depth: 0, scope: WriteScope::WholeProfile, root: None, origin: None })
     };
 }
 
@@ -644,14 +672,14 @@ impl Drop for CellDurabilityWriteGuard {
                 // releasing the gate: if a waiting flush slips in first, it can
                 // acknowledge only the older epoch and this write remains dirty.
                 let origin = state.origin.take().unwrap_or(DirtyOrigin::Other);
-                mark_registered_stores_written(origin, None);
+                mark_registered_stores_written(origin, None, state.scope);
             }
         });
         self.active = false;
     }
 }
 
-fn acquire_write_guard(origin: DirtyOrigin) -> Option<CellDurabilityWriteGuard> {
+fn acquire_write_guard(origin: DirtyOrigin, scope: WriteScope) -> Option<CellDurabilityWriteGuard> {
     THREAD_WRITE_GUARD.with(|state| {
         let mut state = state.borrow_mut();
         if state.depth == 0 {
@@ -681,6 +709,11 @@ fn acquire_write_guard(origin: DirtyOrigin) -> Option<CellDurabilityWriteGuard> 
             };
             state.root = Some(root);
             state.origin = Some(origin);
+            state.scope = scope;
+        } else if scope == WriteScope::WholeProfile {
+            // A single ordinary nested token widens the entire transaction,
+            // including the case where the outer token is dropped first.
+            state.scope = WriteScope::WholeProfile;
         }
         state.depth = state.depth.saturating_add(1);
         Some(CellDurabilityWriteGuard {
@@ -710,7 +743,7 @@ pub fn write_guard() -> Option<CellDurabilityWriteGuard> {
     } else {
         DirtyOrigin::Other
     };
-    acquire_write_guard(origin)
+    acquire_write_guard(origin, WriteScope::WholeProfile)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -718,9 +751,37 @@ pub fn write_guard() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
     None
 }
 
+/// The only auxiliary writes reviewed for retaining a hydrated RDF base.
+/// Jobs use a separate Turso database. Pruning rewrites one JSONL file.
+/// These operations cannot write, rename or replace an RDF store. Any
+/// other operation (including an unknown callback) must use `write_guard`.
+#[derive(Clone, Copy)]
+pub enum AuxiliaryFile {
+    JobDatabase,
+    OperationJournalPrune,
+    CompletionLedgerPrune,
+}
+
+/// Same gate, epoch and file capture as `write_guard`. Only use around
+/// the named file transaction. The trace setting never selects the scope.
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn auxiliary_file_guard(file: AuxiliaryFile) -> Option<CellDurabilityWriteGuard> {
+    let origin = match file {
+        AuxiliaryFile::JobDatabase => DirtyOrigin::LocalJobDb,
+        AuxiliaryFile::OperationJournalPrune => DirtyOrigin::OperationJournal,
+        AuxiliaryFile::CompletionLedgerPrune => DirtyOrigin::OperationCompletionLedger,
+    };
+    acquire_write_guard(origin, WriteScope::AuxiliaryFiles)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn auxiliary_file_guard(_: AuxiliaryFile) -> Option<std::sync::RwLockReadGuard<'static, ()>> {
+    None
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn write_guard_for_test() -> Option<CellDurabilityWriteGuard> {
-    acquire_write_guard(DirtyOrigin::Other)
+    acquire_write_guard(DirtyOrigin::Other, WriteScope::WholeProfile)
 }
 
 /// Result of a flush attempt.
@@ -1771,8 +1832,8 @@ fn store_epoch_to_backup(
     // A cold process has no live store identity to carry across hydrate. The
     // profile seed proves that this exact relative store directory was copied
     // from the immutable snapshot that is still `previous_store_dir`, and the
-    // global epoch equality proves no Garden persistence completion landed
-    // between that copy and this first observation. This is the only path that
+    // epoch equality rules out a possible RDF mutation between that copy
+    // and this first observation. This is the only path that
     // may initialize a fresh identity as already backed up.
     let hydrated_clean_epoch = if STORE_DIRTY_UNKNOWN.load(Ordering::Acquire) {
         None
@@ -4375,6 +4436,49 @@ mod tests {
         let outcome = flush(&profile, &durable).unwrap();
         assert!(outcome.published);
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn auxiliary_work_can_only_extend_an_unbroken_hydration_proof() {
+        let mut seed = HydratedProfileSeed {
+            snapshot_dir: PathBuf::from("installed"),
+            clean_epoch: 17,
+        };
+        for epoch in 18..21 {
+            seed.carry_across_files(epoch);
+        }
+        assert_eq!(seed.clean_epoch, 20);
+        // 21 was a real write. No number of later file-only transactions
+        // can turn this seed into a clean proof again.
+        for epoch in 22..200 {
+            seed.carry_across_files(epoch);
+        }
+        assert_eq!(seed.clean_epoch, 20);
+        seed.clean_epoch = u64::MAX;
+        seed.carry_across_files(0);
+        assert_eq!(seed.clean_epoch, u64::MAX);
+    }
+
+    #[test]
+    fn auxiliary_work_cannot_narrow_a_mixed_write_guard_in_either_order() {
+        use WriteScope::{AuxiliaryFiles, WholeProfile};
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let scope = || THREAD_WRITE_GUARD.with(|s| s.borrow().scope);
+        for (outer, inner, expected) in [
+            (AuxiliaryFiles, WholeProfile, WholeProfile),
+            (WholeProfile, AuxiliaryFiles, WholeProfile),
+            (AuxiliaryFiles, AuxiliaryFiles, AuxiliaryFiles),
+        ] {
+            for outer_first in [true, false] {
+                let a = acquire_write_guard(DirtyOrigin::Other, outer).unwrap();
+                let b = acquire_write_guard(DirtyOrigin::Other, inner).unwrap();
+                assert_eq!(scope(), expected);
+                let (first, other) = if outer_first { (a, b) } else { (b, a) };
+                drop(first);
+                assert_eq!(scope(), expected);
+                drop(other);
+            }
+        }
     }
 
     #[test]

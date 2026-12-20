@@ -416,6 +416,38 @@ impl Journal {
     /// After replay: continue the sequence above everything the sink and the hydrated
     /// checkpoint hold. Refused once a record has been appended.
     pub fn resume(&self, point: ResumePoint) -> Result<(), JournalError> {
+        // A bare resume point has no evidence about individual records.
+        self.resume_inner(point, false)
+    }
+
+    /// Only the result of a complete replay can rule out effects between
+    /// the installed checkpoint and the head. Replay counts the bytes of
+    /// every batch with any non-marker record (including parts, barriers
+    /// and deletes) above the checkpoint. It verifies contiguity first.
+    fn resume_replayed(
+        &self,
+        after: JournalSeq,
+        report: &replay::ReplayReport,
+    ) -> Result<(), JournalError> {
+        let point = ResumePoint {
+            head: report.head,
+            floor: report.floor,
+            checkpoint: after,
+            uncovered_bytes: report.effect_bytes,
+            uncovered_since_ms: report.oldest_effect_sealed_ms,
+        };
+        let only_markers = after.0 > 0
+            && report.floor.0 <= after.0
+            && report.head.0 > after.0
+            && report.applied_through == report.head
+            && report.records as u64 == report.head.0 - after.0
+            && report.effect_bytes == 0
+            && report.dropped_parts == 0
+            && report.oldest_effect_sealed_ms.is_none();
+        self.resume_inner(point, only_markers)
+    }
+
+    fn resume_inner(&self, point: ResumePoint, only_markers: bool) -> Result<(), JournalError> {
         let mut state = self.shared.lock();
         usable(&state)?;
         if state.started {
@@ -426,9 +458,14 @@ impl Journal {
         let top = point.head.0.max(point.floor.0).max(point.checkpoint.0);
         state.next_seq = top + 1;
         state.durable = top;
-        // What the sink holds above the checkpoint changed the disk as far as anyone can
-        // tell, so the next checkpoint must claim it before the sink may drop it.
-        state.last_effect = top;
+        // Marker records still occupy sequence numbers. Keep the head
+        // and the floor unchanged. Only the comparison of the cut's last
+        // effect with the *existing* checkpoint may ignore these markers.
+        state.last_effect = if only_markers {
+            point.checkpoint.0
+        } else {
+            top
+        };
         state.checkpointed = point.floor.0.max(point.checkpoint.0);
         if point.floor.0 < point.checkpoint.0 {
             // The checkpoint covers records the sink still holds (or never saw): the sink

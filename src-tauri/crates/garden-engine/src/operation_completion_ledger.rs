@@ -190,7 +190,9 @@ pub fn prune_completion_ledger(app: &AppHandle, retention_days: u64) -> Result<u
 }
 
 fn prune_completion_ledger_at_path(path: &Path, retention_days: u64) -> Result<usize, String> {
-    let _durability_guard = crate::cell_durability::write_guard();
+    let _durability_guard = crate::cell_durability::auxiliary_file_guard(
+        crate::cell_durability::AuxiliaryFile::CompletionLedgerPrune,
+    );
     let _jsonl_guard = crate::jsonl_mutation_lock::acquire_jsonl_mutation_lock(path)?;
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,

@@ -74,7 +74,7 @@ use oxigraph::store::WriteTapEvent;
 use super::record::{check_relative, Record, MAX_RECORD_PAYLOAD};
 use super::replay::{self, Appliers, DocumentFinisher};
 use super::sink::JournalSink;
-use super::{Admission, Journal, JournalError, ResumePoint};
+use super::{Admission, Journal, JournalError};
 use crate::cell_durability::{Capture, HydrateMode, HydrateOutcome};
 use crate::cell_durability_trace::FlushTrace;
 use crate::durable_plane::{
@@ -579,13 +579,7 @@ impl<P: CheckpointLog> DurablePlane for JournaledPlane<P> {
         );
         *lock(&self.replayed_documents) = report.documents.iter().cloned().collect();
         self.journal
-            .resume(ResumePoint {
-                head: report.head,
-                floor: report.floor,
-                checkpoint: after,
-                uncovered_bytes: report.effect_bytes,
-                uncovered_since_ms: report.oldest_effect_sealed_ms,
-            })
+            .resume_replayed(after, &report)
             .map_err(|error| error.to_string())?;
         if std::mem::take(&mut *lock(&self.unbacked_profile)) {
             // The profile this process kept is on this disk only, like a bulk load: hold
