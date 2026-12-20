@@ -150,6 +150,84 @@ function errorResponse(description) {
   }
 }
 
+// W3C SPARQL Protocol §2.1. POST requests carry the query in the body.
+// A form can also supply dataset parameters in the body.
+function describeProtocol(operation, method) {
+  const iriList = { type: 'array', items: { type: 'string', format: 'iri' }, maxItems: 1024 }
+  const dataset = { 'default-graph-uri': iriList, 'named-graph-uri': iriList }
+  const query = { type: 'string', minLength: 1 }
+  operation.description =
+    'Private local SPARQL query on one Garden. The protocol dataset replaces FROM and FROM NAMED. ' +
+    'Use Accept to choose a result format. Results exceeding the server row limit or 16 MiB are refused.'
+  for (const [name, schema] of Object.entries(dataset)) {
+    operation.parameters.push({
+      name, in: 'query', style: 'form', explode: true, schema,
+      description: 'Repeat for each graph. A form may also supply these parameters in its body.',
+    })
+  }
+  if (method === 'get') {
+    operation.description += ' A GET without parameters returns the service description in RDF.'
+    operation.parameters.push({ name: 'query', in: 'query', schema: query })
+  } else {
+    operation.requestBody = {
+      required: true,
+      content: {
+        'application/sparql-query': { schema: query },
+        'application/x-www-form-urlencoded': {
+          schema: { type: 'object', required: ['query'], properties: { query, ...dataset } },
+          encoding: Object.fromEntries(Object.keys(dataset).map(name => [name, { style: 'form', explode: true }])),
+        },
+      },
+    }
+  }
+  const text = { schema: { type: 'string' } }
+  operation.responses[200] = {
+    description: 'Complete solution table or boolean for SELECT or ASK, RDF for CONSTRUCT or DESCRIBE',
+    content: {
+      'application/sparql-results+json': { schema: { type: 'object' } },
+      'application/sparql-results+xml': text,
+      'text/csv': text,
+      'text/tab-separated-values': text,
+      'application/n-triples': text,
+      'text/turtle': text,
+      'application/rdf+xml': text,
+    },
+  }
+  for (const [status, reason] of Object.entries({
+    401: 'Missing authorization',
+    406: 'No acceptable result representation',
+    413: 'Request exceeds 1 MiB',
+    415: 'Unsupported POST media type or charset',
+    422: 'Result exceeds the row or byte limit',
+    503: 'Query capacity exhausted',
+    504: 'Query deadline elapsed',
+  })) {
+    if (method === 'post' || status !== '415') operation.responses[status] = errorResponse(reason)
+  }
+}
+
+function describeGraphRead(operation) {
+  operation.description = 'Read one graph from the local store. Set exactly one of graph or default. HEAD returns the same headers without a body.'
+  operation.parameters.push(
+    { name: 'graph', in: 'query', schema: { type: 'string', format: 'iri' } },
+    { name: 'default', in: 'query', allowEmptyValue: true, schema: { type: 'string', maxLength: 0 } },
+  )
+  const text = { schema: { type: 'string' } }
+  operation.responses[200] = {
+    description: 'A complete graph, possibly empty',
+    content: { 'application/n-triples': text, 'text/turtle': text, 'application/rdf+xml': text },
+  }
+  for (const [status, reason] of Object.entries({
+    401: 'Missing authorization',
+    404: 'No graph by this name',
+    406: 'No acceptable RDF representation',
+    413: 'Request exceeds 1 MiB',
+    422: 'Graph exceeds the row or byte limit',
+    503: 'Query capacity exhausted',
+    504: 'Query deadline elapsed',
+  })) operation.responses[status] = errorResponse(reason)
+}
+
 function addOperation(paths, route) {
   const method = route.method.toLowerCase()
   const key = routeKey(route)
@@ -231,6 +309,8 @@ function addOperation(paths, route) {
     operation.parameters.push(...queryParametersByRoute[key])
   }
 
+  if (route.path === '/api/rdf/{graph_id}/data') describeGraphRead(operation)
+  if (route.path === '/api/rdf/{graph_id}/sparql') describeProtocol(operation, method)
   paths[route.path][method] = operation
 }
 

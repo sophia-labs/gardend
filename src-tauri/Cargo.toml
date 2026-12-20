@@ -307,6 +307,8 @@ security-framework.workspace = true
 [patch.crates-io]
 oxigraph = { path = "vendor/oxigraph" }
 spargebra = { path = "vendor/spargebra" }
+# Preserve the single implicit group on empty input. See vendor/sparopt.
+sparopt = { path = "vendor/sparopt" }
 
 # Dependencies are optimized in dev and test builds; our own crates are not (fast to rebuild after an edit). The tests
 # run against RocksDB, oxigraph and yrs; unoptimized, they made the storage tests take up to a minute each. Dependencies

@@ -6,18 +6,25 @@ mod cache;
 mod counts;
 mod plan;
 mod statements;
+mod tally;
+pub(crate) use tally::reduce_counts;
 #[cfg(test)]
 mod tests;
+mod traverse;
+#[cfg(test)]
+mod witnesses;
 
 use crate::rdf_query_service::{solutions_result, SparqlQueryResult};
 use crate::rdf_store_service::{graph_store_cached_quad_count, graph_store_revision};
 use cache::{Cache, LOCAL};
 use oxigraph::{
     sparql::CancellationToken,
-    store::{NamedGraphPosition, NamedGraphRange, Store},
+    store::{NamedGraphPosition, Store},
 };
 use plan::{Plan, Scan};
 use std::{collections::BTreeMap, sync::LazyLock};
+pub(crate) use traverse::Bindings;
+use traverse::Traversal;
 
 /// A cursor has a process-local signature. The store incarnation changes
 /// on eviction, the generation on Garden writes, and the sequence on any
@@ -53,6 +60,7 @@ struct Key {
     revision: String,
     offset: usize,
     limit: usize,
+    media: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -76,18 +84,98 @@ pub(super) struct Request<'a> {
 
 type Answer = Result<SparqlQueryResult, String>;
 
-/// A projection can make many rows identical. Always emit one row per
-/// match, formatting only the variables needed for this result.
-struct Bindings<'a> {
-    scan: &'a Scan,
-    values: BTreeMap<String, String>,
+fn cache_class(plan: &Plan) -> cache::Class {
+    match plan {
+        Plan::Counts => cache::Class::Counts,
+        Plan::Scan(p) if p.join.is_none() && matches!(p.object, plan::Object::Simple(_)) => {
+            cache::Class::Scan
+        }
+        _ => cache::Class::Join,
+    }
 }
 
-impl Bindings<'_> {
-    fn put(&mut self, name: &str, value: impl ToString) {
-        if self.scan.project_all || self.scan.variables.iter().any(|v| v == name) {
-            self.values.insert(name.to_owned(), value.to_string());
+/// Complete SPARQL Protocol SELECT responses share file and byte permits
+/// with native pages. A media type is part of the key. A protocol response
+/// never shares a frame, cursor or page size with a native result.
+pub(crate) struct Representation<'a> {
+    store: &'a Store,
+    key: Option<Key>,
+    plan: Plan,
+    limit: usize,
+}
+
+impl<'a> Representation<'a> {
+    pub(crate) fn for_select(
+        store: &'a Store,
+        graph_id: &str,
+        text: &str,
+        max_rows: usize,
+        media: &'static str,
+    ) -> Option<Self> {
+        if matches!(*MODE, Mode::Off) || graph_id.len() > 4096 {
+            return None;
         }
+        store.storage_sequence()?;
+        let plan = plan::plan(text)?;
+        let key = if matches!(*MODE, Mode::Local) {
+            revision(store, false).map(|revision| Key {
+                graph_id: graph_id.to_owned(),
+                query: text.to_owned(),
+                revision,
+                offset: 0,
+                limit: max_rows,
+                media: Some(media),
+            })
+        } else {
+            None
+        };
+        Some(Self {
+            store,
+            key,
+            plan,
+            limit: max_rows,
+        })
+    }
+
+    pub(crate) fn read(&self) -> Option<Vec<u8>> {
+        LOCAL.read_response(self.key.as_ref()?)
+    }
+
+    pub(crate) fn save(self, body: &[u8]) {
+        if let Some(key) = self.key {
+            if revision(self.store, false).as_ref() == Some(&key.revision) {
+                LOCAL.save_response(key, body, cache_class(&self.plan));
+            }
+        }
+    }
+
+    /// Only exact range plans can produce typed bindings without the
+    /// general evaluator. Counts and other complete answers still use it.
+    pub(crate) fn columns(&self) -> Option<&[String]> {
+        match &self.plan {
+            Plan::Scan(plan) => Some(&plan.variables),
+            _ => None,
+        }
+    }
+
+    /// Return false on the first extra solution. The protocol must then
+    /// discard the whole buffer. Never retain a half-written response.
+    pub(crate) fn stream(
+        &self,
+        cancel: &CancellationToken,
+        write: &mut dyn FnMut(Bindings<'_>) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let Plan::Scan(plan) = &self.plan else {
+            return Err("missing named-graph scan".into());
+        };
+        let traversal = Traversal {
+            store: self.store,
+            offset: 0,
+            limit: self.limit,
+            cancel,
+        };
+        let (truncated, _) = traversal.visit(plan, None, write)?;
+        Ok(!truncated)
     }
 }
 
@@ -99,6 +187,7 @@ impl Request<'_> {
             query: self.query.to_owned(),
             offset: self.offset,
             limit: self.limit,
+            media: None,
         }
     }
 
@@ -164,13 +253,7 @@ impl Request<'_> {
         let Some(plan) = self.plan(mode)? else {
             return fallback();
         };
-        let class = match &plan {
-            Plan::Counts => cache::Class::Counts,
-            Plan::Scan(p) if p.join.is_none() && matches!(p.object, plan::Object::Simple(_)) => {
-                cache::Class::Scan
-            }
-            _ => cache::Class::Join,
-        };
+        let class = cache_class(&plan);
         let scan = matches!(plan, Plan::Scan(_));
         let disk = matches!(mode, Mode::Local) && (scan || self.offset == 0);
         if !scan && !disk {
@@ -235,108 +318,26 @@ impl Request<'_> {
         )
     }
 
-    /// Unordered SPARQL permits this deterministic order. It must be the
-    /// same for resumed, cold and evicted pages. The first extra answer
-    /// identifies the start of the next page, including within a join.
     fn scan(
         &self,
         plan: Scan,
         resume: Option<Bookmark>,
     ) -> Result<(SparqlQueryResult, Option<Bookmark>), String> {
-        let snapshot = self
-            .store
-            .named_graph_snapshot()
-            .ok_or("missing named graph snapshot")?;
-        let start = resume.as_ref().map_or(0, |mark| mark.ordinal);
-        let mut skip = resume.as_ref().map_or(self.offset, |mark| mark.in_group);
+        let traversal = Traversal {
+            store: self.store,
+            offset: self.offset,
+            limit: self.limit,
+            cancel: self.cancel,
+        };
         let mut rows = Vec::with_capacity(self.limit.min(4096));
-        let mut next = None;
-        let mut truncated = false;
-        'ranges: for (ordinal, graph) in plan.graphs.iter().enumerate().skip(start) {
-            self.check()?;
-            let mut previous = resume
-                .as_ref()
-                .filter(|mark| mark.ordinal == ordinal)
-                .and_then(|mark| mark.after.clone());
-            let range = snapshot
-                .quads_after(
-                    NamedGraphRange {
-                        graph: graph.as_ref().map(|g| g.as_ref()),
-                        subject: plan.subject.iri(),
-                        predicate: plan.predicate.iri(),
-                        object: plan.object.iri(),
-                    },
-                    previous.as_ref(),
-                )
-                .ok_or("invalid named graph position")?;
-            for item in range {
-                self.check()?;
-                let (quad, position) = item.map_err(|e| format!("read SPARQL solution: {e}"))?;
-                let embedded = match &plan.object {
-                    plan::Object::Simple(_) => None,
-                    plan::Object::Triple(pattern) => {
-                        let Some(triple) = pattern.accept(&snapshot, &quad)? else {
-                            continue;
-                        };
-                        Some((pattern, triple))
-                    }
-                };
-                let mut in_group = 0;
-                let mut emit = |extra: Option<(
-                    &statements::Join,
-                    &oxigraph::model::Term,
-                    &oxigraph::model::Term,
-                )>| {
-                    if rows.len() == self.limit {
-                        return false;
-                    }
-                    in_group += 1;
-                    if skip > 0 {
-                        skip -= 1;
-                        return true;
-                    }
-                    let mut row = Bindings {
-                        scan: &plan,
-                        values: BTreeMap::new(),
-                    };
-                    plan.subject.bind(&mut row, &quad.subject);
-                    plan.predicate.bind(&mut row, &quad.predicate);
-                    if let Some((pattern, triple)) = embedded {
-                        pattern.bind(&mut row, triple);
-                    } else if let plan::Object::Simple(slot) = &plan.object {
-                        slot.bind(&mut row, &quad.object);
-                    }
-                    if let Some(variable) = &plan.graph {
-                        row.put(variable, &quad.graph_name);
-                    }
-                    if let Some((join, s, o)) = extra {
-                        row.put(&join.subject, s);
-                        row.put(&join.object, o);
-                    }
-                    rows.push(row.values);
-                    true
-                };
-                let consumed = match &plan.join {
-                    Some(join) => join.visit(self, &snapshot, &position, &quad, |s, o| {
-                        emit(Some((join, s, o)))
-                    })?,
-                    None => emit(None),
-                };
-                if !consumed {
-                    truncated = true;
-                    if previous.as_ref().is_none_or(NamedGraphPosition::is_compact) {
-                        next = Some(Bookmark {
-                            ordinal,
-                            after: previous,
-                            in_group,
-                        });
-                    }
-                    break 'ranges;
-                }
-                previous = Some(position);
-            }
-        }
-        let result = self.answer(plan.variables, rows, truncated)?;
-        Ok((result, if truncated { next } else { None }))
+        let (truncated, next) = traversal.visit(&plan, resume, &mut |row| {
+            rows.push(
+                row.iter()
+                    .map(|(name, term)| (name.to_owned(), term.to_string()))
+                    .collect(),
+            );
+            Ok(())
+        })?;
+        Ok((self.answer(plan.variables, rows, truncated)?, next))
     }
 }

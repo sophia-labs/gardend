@@ -1,6 +1,7 @@
 //! Complete COUNT answers for named graph inventories and Explorer's
 //! subject facets can be tiny, even when they read thousands of quads.
-//! The evaluator owns grouping, ordering, slicing and expression errors.
+//! tally.rs handles the bound graph keys. Ordering, slicing, expressions
+//! and all other groups remain with the evaluator.
 //! Reuse a whole answer only. No continuation depends on its row order.
 
 use spargebra::algebra::{
@@ -50,6 +51,9 @@ fn input(pattern: &P) -> bool {
         P::Graph { inner, .. } => graph(inner),
         P::Join { left, right } => match (left.as_ref(), right.as_ref()) {
             (P::Values { .. }, p) | (p, P::Values { .. }) => input(p),
+            (P::Graph { inner: a, .. }, P::Graph { inner: b, .. }) => {
+                matches!(a.as_ref(), P::Bgp { .. }) && matches!(b.as_ref(), P::Bgp { .. })
+            }
             _ => false,
         },
         P::Project { inner, .. } | P::Slice { inner, .. } | P::Distinct { inner } => input(inner),

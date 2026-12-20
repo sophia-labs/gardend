@@ -141,6 +141,38 @@ def inserts(n, graph_count, start=0, embedded=False):
             for graph, body in groups.items()) + "}"
 
 
+def witness_data(opts):
+    yield from inserts(opts.records, opts.graphs, embedded=opts.embedded)
+    if not opts.witnesses:
+        return
+    for start in range(0, opts.records, 320):
+        chunk = range(start, min(start + 320, opts.records))
+        def triple(i):
+            return f"b:person{i // 10} b:cites b:work{i % 301} .\n"
+        first = "".join(triple(i) for i in chunk)
+        second = "".join(triple(i) for i in chunk if i % 5 == 0)
+        if second:
+            second = "GRAPH b:proof2 {\n" + second + "}\n"
+        yield PREFIX + "INSERT DATA { GRAPH b:proof1 {\n" + first + "}\n" + second + "}"
+
+
+def witness_workloads(n, k, embedded):
+    report = ("?r rdf:reifies <<( ?s ?p ?o )>>" if embedded else
+              "?r a rdf:Statement ; rdf:subject ?s ; rdf:predicate ?p ; rdf:object ?o")
+    rows = n + (n - (n + 3) // 4) + (n + 4) // 5
+    body = "GRAPH ?g { " + report + " } GRAPH ?w { ?s ?p ?o }"
+    # Every report occurs in proof1, every fifth in proof2, and three of
+    # four in its own graph. Count only pairs that really occur.
+    pairs = k + len({i % k for i in range(n) if i % 4}) + len({i % k for i in range(0, n, 5)})
+    return {
+        "witnesses": (PREFIX + "SELECT ?r ?g ?w ?s ?p ?o WHERE { " + body + " }", rows),
+        "witnessNames": (PREFIX + "SELECT ?w WHERE { " + body + " }", rows),
+        "witnessTotal": (PREFIX + "SELECT (COUNT(*) AS ?n) WHERE { " + body + " }", 1),
+        "witnessCounts": (PREFIX + "SELECT ?g ?w (COUNT(?r) AS ?n) WHERE { " + body +
+                          " } GROUP BY ?g ?w ORDER BY DESC(?n) ?g ?w", pairs),
+    }
+
+
 def workloads(n, k, embedded=False):
     graphs = " ".join(G.format(i) for i in range(k))
     values = f"VALUES ?g {{ {graphs} }}"
@@ -246,6 +278,7 @@ def main():
                    help="Load and close the store before timing the first process, like the others")
     p.add_argument("--queries", help="Comma-separated query names")
     p.add_argument("--embedded", action="store_true", help="RDF 1.2 triple terms instead of rdf:Statement")
+    p.add_argument("--witnesses", action="store_true", help="Assert reports in extra graphs and find all witnesses")
     p.add_argument("--restart", action="store_true")
     p.add_argument("--check-lifecycle", action="store_true")
     opts = p.parse_args()
@@ -256,6 +289,8 @@ def main():
     if opts.reference:
         runs.insert(0, ("reference", opts.reference))
     queries = workloads(opts.records, opts.graphs, embedded=opts.embedded)
+    if opts.witnesses:
+        queries.update(witness_workloads(opts.records, opts.graphs, opts.embedded))
     lifecycle = queries["page"][0]
     if opts.queries:
         queries = {q: queries[q] for q in opts.queries.split(",")}
@@ -265,7 +300,7 @@ def main():
         if opts.preload:
             with Cell(Path(root), runs[0][1]) as db:
                 db.create()
-                writes = [db.update(u) for u in inserts(opts.records, opts.graphs, embedded=opts.embedded)]
+                writes = [db.update(u) for u in witness_data(opts)]
                 print(json.dumps(dict(mode="preload", ready=db.ready, load=round(sum(writes), 2),
                                       batches=len(writes))), flush=True)
         for run_id, (mode, binary) in enumerate(runs):
@@ -279,7 +314,7 @@ def main():
                     report(ready=db.ready, records=opts.records, graphs=opts.graphs)
                     if not opts.preload and not restart and not run_id:
                         db.create()
-                        writes = [db.update(u) for u in inserts(opts.records, opts.graphs, embedded=opts.embedded)]
+                        writes = [db.update(u) for u in witness_data(opts)]
                         report(load=round(sum(writes), 2), batches=len(writes))
                     if token:
                         refusal(db, lifecycle, token, "cursor")

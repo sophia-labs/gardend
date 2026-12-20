@@ -5,6 +5,7 @@
 use spargebra::algebra::GraphPattern::{self, Bgp, Graph, Join, Project, Values};
 use spargebra::term::{GroundTerm, NamedNode, NamedNodePattern, TermPattern};
 use spargebra::{Query, SparqlParser};
+use std::collections::HashSet;
 
 pub(super) enum Plan {
     Scan(Scan),
@@ -19,8 +20,14 @@ pub(super) struct Scan {
     /// One None denotes all named graphs. An empty VALUES yields no ranges.
     pub graphs: Vec<Option<NamedNode>>,
     pub variables: Vec<String>,
-    pub project_all: bool,
     pub graph: Option<String>,
+    pub witness: Option<String>,
+    /// Explicit FROM NAMED restricts both graph patterns independently.
+    pub witness_names: Option<HashSet<NamedNode>>,
+    /// User OFFSET/LIMIT apply to solutions after all joins. An HTTP
+    /// continuation is an offset *inside* this slice.
+    pub skip: usize,
+    pub take: Option<usize>,
     pub subject: Slot,
     pub predicate: Slot,
     pub object: Object,
@@ -62,7 +69,11 @@ impl Slot {
             Self::Bind(_) => None,
         }
     }
-    pub fn bind(&self, row: &mut super::Bindings<'_>, value: impl ToString) {
+    pub fn bind<'a>(
+        &self,
+        row: &mut super::Bindings<'a>,
+        value: impl Into<oxigraph::model::TermRef<'a>>,
+    ) {
         if let Self::Bind(name) = self {
             row.put(name, value);
         }
@@ -79,22 +90,76 @@ pub(super) fn plan(query: &str) -> Option<Plan> {
         return None;
     }
     let Query::Select {
-        dataset: None,
-        pattern,
-        ..
+        dataset, pattern, ..
     } = SparqlParser::new().parse_query(query).ok()?
     else {
         return None;
     };
-    if super::counts::inventory(&pattern) {
+    if dataset.is_none() && super::counts::inventory(&pattern) {
         return Some(Plan::Counts);
     }
+    let (inner, skip, take) = match pattern {
+        GraphPattern::Slice {
+            inner,
+            start,
+            length,
+        } => (*inner, start, length),
+        plain => (plain, 0, None),
+    };
+    let candidate = projection(inner)?;
+    let Plan::Scan(mut scan) = candidate else {
+        // Do not enlarge the set of reusable arbitrary evaluator results.
+        return (dataset.is_none() && skip == 0 && take.is_none()).then_some(candidate);
+    };
+    scan.skip = skip;
+    scan.take = take;
+    if let Some(ds) = dataset {
+        // Keep default merges, protocol overrides and implicit sets on
+        // their original path. A FROM NAMED list is a set. VALUES is a
+        // bag: filter the latter without losing order or multiplicity.
+        if !ds.default.is_empty() {
+            return None;
+        }
+        let names = ds.named?;
+        let mut allowed = HashSet::new();
+        let mut unique = Vec::new();
+        for name in names {
+            if allowed.insert(name.clone()) {
+                unique.push(Some(name));
+            }
+        }
+        if matches!(scan.graphs.as_slice(), [None]) {
+            scan.graphs = unique;
+        } else {
+            scan.graphs
+                .retain(|g| g.as_ref().is_some_and(|iri| allowed.contains(iri)));
+        }
+        if scan.witness.is_some() {
+            scan.witness_names = Some(allowed);
+        }
+    }
+    Some(Plan::Scan(scan))
+}
+
+fn projection(pattern: GraphPattern) -> Option<Plan> {
     let Project { inner, variables } = pattern else {
         return None;
     };
-    let (graph, values) = match inner.as_ref() {
+    projected(&inner, &variables)
+}
+
+/// Check a non-aggregate projection or the bound group/count columns
+/// of an inventory against exactly the same admissible graph patterns.
+pub(super) fn projected(
+    inner: &GraphPattern,
+    variables: &[spargebra::term::Variable],
+) -> Option<Plan> {
+    let (graph, values) = match inner {
         graph @ Graph { .. } => (graph, None),
         Join { left, right } => match (left.as_ref(), right.as_ref()) {
+            (a @ Graph { .. }, b @ Graph { .. }) => {
+                return witnesses(a, b, variables).or_else(|| witnesses(b, a, variables));
+            }
             (graph @ Graph { .. }, values @ Values { .. })
             | (values @ Values { .. }, graph @ Graph { .. }) => (graph, Some(values)),
             _ => return None,
@@ -116,9 +181,47 @@ pub(super) fn plan(query: &str) -> Option<Plan> {
             patterns,
             values,
             variables.iter().map(|v| v.as_str().to_owned()).collect(),
+            None,
         )
         .map_or(Plan::CompleteOnly, Plan::Scan),
     )
+}
+
+/// The second GRAPH must consist of the exact described triple. The
+/// witness variable must be fresh. A projection may omit either name.
+/// No filter, optional, graph list or additional join can be ignored.
+fn witnesses(
+    description: &GraphPattern,
+    assertion: &GraphPattern,
+    variables: &[spargebra::term::Variable],
+) -> Option<Plan> {
+    let Graph { name, inner } = description else {
+        return None;
+    };
+    let Bgp { patterns } = inner.as_ref() else {
+        return None;
+    };
+    let Graph {
+        name: NamedNodePattern::Variable(witness),
+        inner,
+    } = assertion
+    else {
+        return None;
+    };
+    let Bgp { patterns: checks } = inner.as_ref() else {
+        return None;
+    };
+    let [triple] = checks.as_slice() else {
+        return None;
+    };
+    scan(
+        name,
+        patterns,
+        None,
+        variables.iter().map(|v| v.as_str().to_owned()).collect(),
+        Some((witness, triple)),
+    )
+    .map(Plan::Scan)
 }
 
 fn scan(
@@ -126,6 +229,7 @@ fn scan(
     patterns: &[spargebra::term::TriplePattern],
     values: Option<&GraphPattern>,
     variables: Vec<String>,
+    assertion: Option<(&spargebra::term::Variable, &spargebra::term::TriplePattern)>,
 ) -> Option<Scan> {
     use super::statements::{Embedded, Join as Reification};
     let (pattern, join, asserted) = match patterns {
@@ -136,6 +240,18 @@ fn scan(
             let (anchor, checks) = Reification::recognize(patterns)?;
             (anchor, Some(checks), false)
         }
+    };
+    let witness = if let Some((variable, triple)) = assertion {
+        let matches = match &join {
+            Some(join) => join.describes(pattern, triple),
+            None => Embedded::describes(pattern, triple),
+        };
+        if !matches {
+            return None;
+        }
+        Some(variable.as_str().to_owned())
+    } else {
+        None
     };
     let subject = Slot::term(&pattern.subject)?;
     let object = match &pattern.object {
@@ -179,6 +295,9 @@ fn scan(
         Object::Simple(_) => (),
         Object::Triple(t) => t.variables(&mut expected),
     }
+    if let Some(w) = witness.as_deref() {
+        expected.push(w);
+    }
     if let Some(g) = graph.as_deref() {
         expected.push(g);
     }
@@ -192,6 +311,7 @@ fn scan(
     let mut projected: Vec<_> = variables.iter().map(String::as_str).collect();
     projected.sort_unstable();
     if projected.is_empty()
+        || projected.len() > super::traverse::MAX_BINDINGS
         || expected.windows(2).any(|w| w[0] == w[1])
         || projected.windows(2).any(|w| w[0] == w[1])
         || !projected.iter().all(|v| expected.binary_search(v).is_ok())
@@ -199,10 +319,13 @@ fn scan(
         return None;
     }
     Some(Scan {
-        project_all: projected.len() == expected.len(),
         graphs,
         variables,
         graph,
+        witness,
+        witness_names: None,
+        skip: 0,
+        take: None,
         subject,
         predicate,
         object,

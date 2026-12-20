@@ -116,8 +116,15 @@ impl PageFile {
             },
         )
         .ok()?;
-        let compressed = zstd::bulk::compress(&raw.0, 1).ok()?;
-        (compressed.len() <= MAX_BYTES).then_some((compressed, raw.0.len()))
+        Self::compress(&raw.0)
+    }
+
+    fn compress(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
+        if raw.len() > MAX_RAW {
+            return None;
+        }
+        let compressed = zstd::bulk::compress(raw, 1).ok()?;
+        (compressed.len() <= MAX_BYTES).then_some((compressed, raw.len()))
     }
 
     fn empty(class: Class) -> Option<Self> {
@@ -168,6 +175,10 @@ impl PageFile {
 
 impl Reader {
     fn read(&self) -> Option<Page> {
+        serde_json::from_slice(&self.bytes()?).ok()
+    }
+
+    fn bytes(&self) -> Option<Vec<u8>> {
         let Self(handle, span) = self;
         let mut bytes = vec![0; span.len];
         {
@@ -182,7 +193,7 @@ impl Reader {
         if raw.len() != span.raw_len {
             return None;
         }
-        serde_json::from_slice(&raw).ok()
+        Some(raw)
     }
 }
 
@@ -308,15 +319,33 @@ impl Cache {
         self.reader(key)?.read()
     }
 
-    pub fn save(&self, mut key: Key, result: &SparqlQueryResult, class: Class) {
+    pub fn read_response(&self, key: &Key) -> Option<Vec<u8>> {
+        key.media?;
+        self.reader(key)?.bytes()
+    }
+
+    pub fn save_response(&self, key: Key, body: &[u8], class: Class) {
+        if key.media.is_none() || (body.len() < 8192 && class != Class::Counts) {
+            return;
+        }
+        if let Some((frame, len)) = PageFile::compress(body) {
+            self.save_frame(key, &frame, len, class);
+        }
+    }
+
+    pub fn save(&self, key: Key, result: &SparqlQueryResult, class: Class) {
         let Some((bytes, raw_len)) = PageFile::pack(result, class) else {
             return;
         };
+        self.save_frame(key, &bytes, raw_len, class);
+    }
+
+    fn save_frame(&self, mut key: Key, bytes: &[u8], raw_len: usize, class: Class) {
         let offset = std::mem::take(&mut key.offset);
         let Some(mut file) = take_writer(&self.files, &key, offset, bytes.len(), class) else {
             return;
         };
-        if file.append(offset, &bytes, raw_len).is_none() {
+        if file.append(offset, bytes, raw_len).is_none() {
             return;
         }
         if let Ok(mut files) = self.files.lock() {

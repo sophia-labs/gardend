@@ -1,0 +1,210 @@
+//! Both the native cursor and SPARQL Protocol read these typed rows.
+//! A projection can make many rows identical. Emit once per match, in
+//! projection order, without a round trip through strings or a row buffer.
+
+use super::{plan, statements, Bookmark, Scan};
+use oxigraph::{
+    model::{GraphName, TermRef},
+    sparql::CancellationToken,
+    store::{NamedGraphPosition, NamedGraphRange, Store},
+};
+
+// At most graph + subject + predicate + three embedded components + witness.
+// The planner rejects any projection larger than this fixed array.
+pub(super) const MAX_BINDINGS: usize = 7;
+
+pub(crate) struct Bindings<'a> {
+    scan: &'a Scan,
+    values: [Option<TermRef<'a>>; MAX_BINDINGS],
+}
+
+impl<'a> Bindings<'a> {
+    pub(super) fn put(&mut self, name: &str, value: impl Into<TermRef<'a>>) {
+        if let Some(i) = self.scan.variables.iter().position(|v| v == name) {
+            self.values[i] = Some(value.into());
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, TermRef<'_>)> {
+        self.scan
+            .variables
+            .iter()
+            .zip(self.values)
+            .filter_map(|(k, v)| v.map(|term| (k.as_str(), term)))
+    }
+}
+
+pub(super) struct Traversal<'a> {
+    pub store: &'a Store,
+    pub offset: usize,
+    pub limit: usize,
+    pub cancel: &'a CancellationToken,
+}
+
+impl Traversal<'_> {
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            Err("read SPARQL solution: query cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Unordered SPARQL permits this deterministic order. It must be the
+    /// same for resumed, cold and evicted pages. The first extra answer
+    /// identifies the start of the next page, including within a join.
+    pub(super) fn visit(
+        &self,
+        plan: &Scan,
+        resume: Option<Bookmark>,
+        write: &mut dyn FnMut(Bindings<'_>) -> Result<(), String>,
+    ) -> Result<(bool, Option<Bookmark>), String> {
+        self.check()?;
+        let remaining = plan.take.map(|n| n.saturating_sub(self.offset));
+        if remaining == Some(0) || plan.graphs.is_empty() {
+            return Ok((false, None));
+        }
+        let snapshot = self
+            .store
+            .named_graph_snapshot()
+            .ok_or("missing named graph snapshot")?;
+        let start = resume.as_ref().map_or(0, |mark| mark.ordinal);
+        // A saved position has already consumed both the user's OFFSET and
+        // all previous pages. A cold replay pays for both exactly once.
+        let mut skip = resume
+            .as_ref()
+            .map_or(plan.skip.saturating_add(self.offset), |mark| mark.in_group);
+        let mut emitted = 0;
+        let mut failed = None;
+        let mut next = None;
+        let mut truncated = false;
+        'ranges: for (ordinal, graph) in plan.graphs.iter().enumerate().skip(start) {
+            self.check()?;
+            let mut previous = resume
+                .as_ref()
+                .filter(|mark| mark.ordinal == ordinal)
+                .and_then(|mark| mark.after.clone());
+            let range = snapshot
+                .quads_after(
+                    NamedGraphRange {
+                        graph: graph.as_ref().map(|g| g.as_ref()),
+                        subject: plan.subject.iri(),
+                        predicate: plan.predicate.iri(),
+                        object: plan.object.iri(),
+                    },
+                    previous.as_ref(),
+                )
+                .ok_or("invalid named graph position")?;
+            for item in range {
+                self.check()?;
+                let (quad, position) = item.map_err(|e| format!("read SPARQL solution: {e}"))?;
+                let embedded = match &plan.object {
+                    plan::Object::Simple(_) => None,
+                    plan::Object::Triple(pattern) => {
+                        let Some(triple) = pattern.accept(&snapshot, &quad)? else {
+                            continue;
+                        };
+                        Some((pattern, triple))
+                    }
+                };
+                let source = match &quad.graph_name {
+                    GraphName::NamedNode(iri) => TermRef::from(iri),
+                    GraphName::BlankNode(blank) => TermRef::from(blank),
+                    GraphName::DefaultGraph => return Err("default graph in named range".into()),
+                };
+                let mut in_group = 0;
+                let mut emit =
+                    |extra: Option<(
+                        &statements::Join,
+                        &oxigraph::model::Term,
+                        &oxigraph::model::Term,
+                    )>,
+                     witness: Option<&oxigraph::model::NamedOrBlankNode>| {
+                        if let Some(allowed) = &plan.witness_names {
+                            let Some(oxigraph::model::NamedOrBlankNode::NamedNode(name)) = witness
+                            else {
+                                return true;
+                            };
+                            if !allowed.contains(name) {
+                                return true;
+                            }
+                        }
+                        if emitted == self.limit {
+                            return false;
+                        }
+                        in_group += 1;
+                        if skip > 0 {
+                            skip -= 1;
+                            return true;
+                        }
+                        let mut row = Bindings {
+                            scan: plan,
+                            values: [None; MAX_BINDINGS],
+                        };
+                        plan.subject.bind(&mut row, &quad.subject);
+                        plan.predicate.bind(&mut row, &quad.predicate);
+                        if let Some((pattern, triple)) = embedded {
+                            pattern.bind(&mut row, triple);
+                        } else if let plan::Object::Simple(slot) = &plan.object {
+                            slot.bind(&mut row, &quad.object);
+                        }
+                        if let Some(variable) = &plan.graph {
+                            row.put(variable, source);
+                        }
+                        if let (Some(variable), Some(source)) = (&plan.witness, witness) {
+                            row.put(variable, source);
+                        }
+                        if let Some((join, s, o)) = extra {
+                            row.put(&join.subject, s);
+                            row.put(&join.object, o);
+                        }
+                        if let Err(error) = write(row) {
+                            failed = Some(error);
+                            return false;
+                        }
+                        emitted += 1;
+                        // At the end of the user's LIMIT even a further
+                        // valid solution cannot justify another cursor.
+                        Some(emitted) != remaining
+                    };
+                let consumed = match &plan.join {
+                    Some(join) => join.visit(
+                        self,
+                        &snapshot,
+                        &position,
+                        &quad,
+                        plan.witness.is_some(),
+                        |s, o, g| emit(Some((join, s, o)), g),
+                    )?,
+                    None if plan.witness.is_some() => {
+                        let (_, triple) = embedded.ok_or("missing embedded statement")?;
+                        statements::sources(self, &snapshot, triple.as_ref(), |g| {
+                            emit(None, Some(g))
+                        })?
+                    }
+                    None => emit(None, None),
+                };
+                if let Some(error) = failed.take() {
+                    return Err(error);
+                }
+                if !consumed {
+                    if Some(emitted) == remaining {
+                        break 'ranges;
+                    }
+                    truncated = true;
+                    if previous.as_ref().is_none_or(NamedGraphPosition::is_compact) {
+                        next = Some(Bookmark {
+                            ordinal,
+                            after: previous,
+                            in_group,
+                        });
+                    }
+                    break 'ranges;
+                }
+                previous = Some(position);
+            }
+        }
+        self.check()?;
+        Ok((truncated, if truncated { next } else { None }))
+    }
+}

@@ -117,13 +117,19 @@ fn graph_route_under_door(path: &str, rest: String) -> String {
     format!("/g/{raw_graph}{rest}")
 }
 
-/// The one bare route that names its graph in its path but has no REST
-/// policy class (a cell does not serve it): a local graph operation. Under
-/// the door, and for a token limited to some graphs, it reaches only the
-/// graph its path names; its handler checks its own scopes.
 use crate::loopback_session_door::is_session_route;
 
 const GRAPH_OPERATION_ROUTE: &str = "/g/{graph_id}/operations/{operation_id}/invoke";
+
+/// These routes bind their graph in the path and have no hosted grant.
+/// The local door enforces graph equality and the token's graph set. Each
+/// handler also authenticates the required capability.
+fn is_local_graph_path(matched: &str) -> bool {
+    matched == GRAPH_OPERATION_ROUTE
+        || matched == crate::loopback_sparql_protocol::ROUTE
+        || matched == crate::loopback_sparql_protocol::DATA_ROUTE
+        || is_session_route(matched)
+}
 
 fn split_prefix(path: &str) -> Option<(String, String, String)> {
     let rest = path.strip_prefix("/o/")?;
@@ -314,7 +320,7 @@ fn door_rest(
             )),
         };
     }
-    if matched == GRAPH_OPERATION_ROUTE || is_session_route(matched) {
+    if is_local_graph_path(matched) {
         let named =
             crate::cell_graph_boundary::path_parameter(matched, request.uri().path(), "{graph_id}");
         return match named {
@@ -387,7 +393,7 @@ fn token_graphs_rest(
                 &format!("it may not reach \"{graph}\""),
             ));
         }
-        if matched == GRAPH_OPERATION_ROUTE || is_session_route(matched) {
+        if is_local_graph_path(matched) {
             return Ok(());
         }
     }

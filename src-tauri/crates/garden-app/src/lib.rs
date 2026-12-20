@@ -540,6 +540,7 @@ pub mod loopback_self_host_routes;
 pub mod loopback_semantic_routes;
 pub mod loopback_server;
 pub mod loopback_service_routes;
+mod loopback_sparql_protocol;
 pub mod loopback_time_travel_routes;
 pub mod loopback_web_import_routes;
 pub mod loopback_wire_routes;

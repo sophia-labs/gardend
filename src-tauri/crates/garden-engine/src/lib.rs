@@ -232,6 +232,7 @@ pub mod semantic_models;
 pub mod semantic_search_projection;
 pub mod sparql_admission;
 pub mod sparql_cursor;
+pub mod sparql_protocol;
 #[doc(hidden)]
 pub use garden_base::storage_atomic;
 #[doc(hidden)]

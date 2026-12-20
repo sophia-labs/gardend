@@ -461,6 +461,24 @@ impl Store {
         }
     }
 
+    /// Read one graph, distinguishing a missing name from an empty graph.
+    /// Both the name lookup and the quad iterator use the same snapshot.
+    /// The default graph always exists.
+    pub fn graph_quads(
+        &self,
+        name: GraphNameRef<'_>,
+    ) -> Result<Option<QuadIter<'static>>, StorageError> {
+        let reader = self.storage.snapshot();
+        let graph = EncodedTerm::from(name);
+        if !name.is_default_graph() && !reader.contains_named_graph(&graph)? {
+            return Ok(None);
+        }
+        Ok(Some(QuadIter {
+            iter: reader.quads_for_pattern(None, None, None, Some(&graph)),
+            reader,
+        }))
+    }
+
     /// Returns all the quads contained in the store.
     ///
     /// Usage example:
@@ -1697,6 +1715,12 @@ impl<'a> IntoIterator for &'a Transaction<'_> {
 #[derive(Clone)]
 pub struct NamedGraphPosition(EncodedQuad);
 
+/// An opaque graph name in one read snapshot. It can be counted or
+/// grouped without looking up the strings of the other three terms.
+/// Resolve it only in the snapshot from which it was obtained.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NamedGraphId(EncodedTerm);
+
 impl NamedGraphPosition {
     /// Retain at most four encoded triples per bookmark, including
     /// nested RDF 1.2 triple terms. Larger values can still be paged by
@@ -1780,6 +1804,31 @@ impl NamedGraphSnapshot {
         rows.map(move |row| self.decode_term(&row?.object))
     }
 
+    /// Return the named graphs asserting this one triple at this snapshot.
+    /// Subject, predicate and object are bound, so RocksDB can read the
+    /// compact SPOG range. The default graph cannot bind a GRAPH variable.
+    pub fn assertion_sources<'a>(
+        &'a self,
+        triple: TripleRef<'_>,
+    ) -> impl Iterator<Item = Result<NamedOrBlankNode, StorageError>> + use<'a> {
+        let rows = self.reader.quads_for_pattern(
+            Some(&EncodedTerm::from(triple.subject)),
+            Some(&EncodedTerm::from(triple.predicate)),
+            Some(&EncodedTerm::from(triple.object)),
+            None,
+        );
+        rows.filter_map(move |row| {
+            let row = match row {
+                Err(error) => return Some(Err(error)),
+                Ok(row) => row,
+            };
+            if row.graph_name.is_default_graph() {
+                return None;
+            }
+            Some(self.decode_named_or_blank_node(&row.graph_name))
+        })
+    }
+
     /// Check a concrete assertion against the same snapshot as the scan.
     pub fn contains(&self, quad: QuadRef<'_>) -> Result<bool, StorageError> {
         self.reader.contains(&EncodedQuad::from(quad))
@@ -1793,6 +1842,34 @@ impl NamedGraphSnapshot {
         after: Option<&NamedGraphPosition>,
     ) -> Option<impl Iterator<Item = Result<(Quad, NamedGraphPosition), StorageError>> + use<'a>>
     {
+        let iter = self.encoded_range(pattern, after)?;
+        Some(iter.map(move |row| {
+            let row = row?;
+            Ok((self.decode_quad(&row)?, NamedGraphPosition(row)))
+        }))
+    }
+
+    /// One name per matching quad, including repeated names. This has
+    /// the same snapshot and prefix checks as quads_after. It performs
+    /// no dictionary lookups for subjects, predicates or objects.
+    pub fn matching_graphs<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+    ) -> Option<impl Iterator<Item = Result<NamedGraphId, StorageError>> + use<'a>> {
+        let iter = self.encoded_range(pattern, None)?;
+        Some(iter.map(|row| Ok(NamedGraphId(row?.graph_name))))
+    }
+
+    /// Decode a graph name once per group, including a blank graph name.
+    pub fn graph_name(&self, id: &NamedGraphId) -> Result<NamedOrBlankNode, StorageError> {
+        self.decode_named_or_blank_node(&id.0)
+    }
+
+    fn encoded_range<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+        after: Option<&NamedGraphPosition>,
+    ) -> Option<impl Iterator<Item = Result<EncodedQuad, StorageError>> + use<'a>> {
         let range = crate::storage::EncodedGraphRange {
             graph: pattern.graph.map(EncodedTerm::from),
             terms: [pattern.subject, pattern.predicate, pattern.object]
@@ -1804,7 +1881,7 @@ impl NamedGraphSnapshot {
             if !range.matches(&row) {
                 return Err(CorruptionError::new("Iterator left its named graph range").into());
             }
-            Ok((self.decode_quad(&row)?, NamedGraphPosition(row)))
+            Ok(row)
         }))
     }
 }

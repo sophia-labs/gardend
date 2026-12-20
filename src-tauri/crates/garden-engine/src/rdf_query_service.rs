@@ -222,14 +222,19 @@ fn execute_sparql_query_inner_hiding(
     if let Some(cancellation) = cancellation.as_ref() {
         evaluator = evaluator.with_cancellation_token(cancellation.clone());
     }
-    let parsed = crate::named_graph_algebra::parse(query)
+    let mut parsed = crate::named_graph_algebra::parse(query)
         .map_err(|error| format!("parse SPARQL query: {error}"))?;
+    if hidden_graphs.is_empty() {
+        if let Some(cancel) = &cancellation {
+            crate::rdf_pages::reduce_counts(store, &mut parsed, query.len(), cancel)?;
+        }
+    }
     let mut prepared = evaluator.for_query(parsed);
     if !hidden_graphs.is_empty() {
         hide_named_graphs(store, prepared.dataset_mut(), hidden_graphs)?;
     }
     let results = prepared
-        .on_store(store)
+        .on_store_with_default_merge(store, cancellation.clone())
         .execute()
         .map_err(|error| format!("execute SPARQL query: {error}"))?;
 

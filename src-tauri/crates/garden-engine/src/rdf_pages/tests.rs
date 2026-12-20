@@ -71,6 +71,8 @@ fn only_independent_named_graph_patterns_can_seek() {
     for query in [
         A,
         SCAN,
+        "SELECT * { GRAPH <urn:a> { ?s ?p ?o } } LIMIT 1",
+        "SELECT * FROM NAMED <urn:g> WHERE { GRAPH ?g { ?s ?p ?o }}",
         "SELECT ?s WHERE { GRAPH <urn:a> { ?s ?p ?o } }",
         "SELECT * { GRAPH <urn:a> { ?s a ?o } }",
         "SELECT * { GRAPH ?g { ?s ?p ?o } }",
@@ -95,14 +97,15 @@ fn only_independent_named_graph_patterns_can_seek() {
     }
     for query in [
         "ASK { GRAPH ?g { ?s ?p ?o } }",
-        "SELECT * FROM NAMED <urn:g> WHERE { GRAPH ?g { ?s ?p ?o }}",
         "SELECT ?s { GRAPH ?g { ?s ?p ?o } FILTER(rand() < .5) }",
         "SELECT (UUID() AS ?x) { GRAPH ?g { ?s ?p ?o }}",
         "SELECT DISTINCT ?g { GRAPH ?g {} }",
         "SELECT * { GRAPH <urn:a> { ?s ?p ?o } } ORDER BY ?p",
-        "SELECT * { GRAPH <urn:a> { ?s ?p ?o } } LIMIT 1",
         "SELECT * { SERVICE <urn:a> { GRAPH <urn:b> { ?s ?p ?o } }}",
         "SELECT * { ?s ?p ?o } # GRAPH <urn:a> { ?s ?p ?o }",
+        "SELECT * FROM <urn:a> FROM NAMED <urn:g> { GRAPH ?g { ?s ?p ?o } } LIMIT 1",
+        "SELECT * { GRAPH ?g { ?s ?p ?o } } ORDER BY ?s LIMIT 2 OFFSET 1",
+        "SELECT * { GRAPH ?g { ?s ?p ?o FILTER (RAND() < 0.5) } } LIMIT 3",
         "not SPARQL",
     ] {
         assert!(plan::plan(query).is_none(), "{query}");
@@ -315,7 +318,7 @@ fn every_iri_binding_pattern_matches_stock_oxigraph() {
 
 #[test]
 fn no_foreign_positions_or_cross_snapshot_reads() {
-    use oxigraph::model::NamedNodeRef;
+    use oxigraph::{model::NamedNodeRef, store::NamedGraphRange};
     let (dir, store) = fixture(2);
     let a = NamedGraphRange {
         graph: Some(NamedNodeRef::new("urn:a").unwrap()),

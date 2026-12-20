@@ -1,3 +1,4 @@
+use super::default_merge::{Merge, Quads};
 #[cfg(feature = "rdf-12")]
 use crate::storage::numeric_encoder::EncodedTriple;
 use crate::storage::numeric_encoder::{
@@ -13,11 +14,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::hash::BuildHasherDefault;
+use std::rc::Rc;
 #[cfg(feature = "rdf-12")]
 use std::sync::Arc;
 
 pub struct DatasetView<'a> {
-    reader: StorageReader<'a>,
+    reader: Rc<StorageReader<'a>>,
+    pub(super) merge: Option<Rc<Merge>>,
     dictionary: ReadDictionary,
     extra: RefCell<HashMap<StrHash, String, BuildHasherDefault<StrHashHasher>>>,
 }
@@ -25,7 +28,8 @@ pub struct DatasetView<'a> {
 impl<'a> DatasetView<'a> {
     pub fn new(reader: StorageReader<'a>) -> Self {
         Self {
-            reader,
+            reader: Rc::new(reader),
+            merge: None,
             dictionary: ReadDictionary::default(),
             extra: RefCell::new(HashMap::default()),
         }
@@ -51,26 +55,30 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         object: Option<&EncodedTerm>,
         graph_name: Option<Option<&EncodedTerm>>,
     ) -> impl Iterator<Item = Result<InternalQuad<EncodedTerm>, StorageError>> + use<'a> {
-        self.reader
-            .quads_for_pattern(
+        let quads = match (&self.merge, graph_name) {
+            (Some(merge), Some(None)) => {
+                Quads::Merged(merge.scan(&self.reader, subject, predicate, object))
+            }
+            _ => Quads::Stored(self.reader.quads_for_pattern(
                 subject,
                 predicate,
                 object,
                 graph_name.map(|graph_name| graph_name.unwrap_or(&EncodedTerm::DefaultGraph)),
-            )
-            .map(|quad| {
-                let quad = quad?;
-                Ok(InternalQuad {
-                    subject: quad.subject,
-                    predicate: quad.predicate,
-                    object: quad.object,
-                    graph_name: if quad.graph_name.is_default_graph() {
-                        None
-                    } else {
-                        Some(quad.graph_name)
-                    },
-                })
+            )),
+        };
+        quads.map(|quad| {
+            let quad = quad?;
+            Ok(InternalQuad {
+                subject: quad.subject,
+                predicate: quad.predicate,
+                object: quad.object,
+                graph_name: if quad.graph_name.is_default_graph() {
+                    None
+                } else {
+                    Some(quad.graph_name)
+                },
             })
+        })
     }
 
     fn internal_named_graphs(
@@ -194,7 +202,7 @@ impl StrLookup for DatasetView<'_> {
         Ok(if let Some(value) = self.extra.borrow().get(key) {
             Some(value.clone())
         } else {
-            self.dictionary.lookup(&self.reader, key)?
+            self.dictionary.lookup(&*self.reader, key)?
         })
     }
 }

@@ -127,6 +127,13 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
     } else {
         router
     };
+    // Hosted reads require a verified cell lease and the cell's private
+    // route marker. The public visitor surface has no protocol access.
+    let router = if local_door || state.cell_graph.is_enabled() {
+        router.merge(crate::loopback_rdf_routes::private_protocol_router())
+    } else {
+        router
+    };
 
     // Self-host: a path no route matches gets `/self-host.json` or the UI
     // (with the SPA fallback for browser navigations). Without self-host the

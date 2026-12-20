@@ -34,8 +34,9 @@ use crate::{
     },
     rdf_query_service::SparqlQueryResult,
     rdf_service::{
-        run_sparql_query_service_controlled, run_sparql_query_service_shared,
-        run_sparql_update_service, MutationResult, SparqlInput, SparqlUpdateInput,
+        evaluate_seeded_query, run_sparql_query_service_controlled,
+        run_sparql_query_service_shared, run_sparql_update_service, MutationResult, SparqlInput,
+        SparqlUpdateInput,
     },
 };
 use oxigraph::sparql::CancellationToken;
@@ -168,9 +169,6 @@ pub async fn run_external_sparql_query(
     input: SparqlInput,
     requested: ExternalSparqlOptions,
 ) -> AppResult<SparqlQueryResult> {
-    let admission = app
-        .try_state::<SparqlAdmission>()
-        .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
     // A public request does not see what is in the Trash (W6, sealed exam C1).
     let visitor = crate::public_request::current_public_request().is_some();
     let hidden_graphs = if visitor {
@@ -189,14 +187,65 @@ pub async fn run_external_sparql_query(
         .as_deref()
         .map(|cursor| crate::sparql_cursor::open(cursor, &input.graph_id, &fingerprint))
         .transpose()?;
-    let limits = admission.effective_query_limits(ExternalSparqlOptions {
+    let requested = ExternalSparqlOptions {
         max_rows: requested
             .max_rows
             .or(page.as_ref().map(|page| page.page_size)),
         ..requested
-    });
+    };
     let graph_id = input.graph_id.clone();
     let page_offset = page.as_ref().map(|page| page.offset);
+    let worker_hidden = hidden_graphs;
+    let (mut result, revision, page_size) = run_admitted_graph_read(
+        app,
+        graph_id.clone(),
+        requested,
+        move |store, max_rows, cancellation| {
+            let (result, revision) = evaluate_seeded_query(
+                store,
+                &input,
+                max_rows,
+                page.as_ref(),
+                cancellation,
+                visitor.then_some(worker_hidden.as_slice()),
+            )?;
+            Ok((result, revision, max_rows))
+        },
+    )
+    .await?;
+    result.offset = page_offset;
+    if result.truncated && result.result_type == "solutions" {
+        if let Some(revision) = revision.as_deref() {
+            result.next = Some(crate::sparql_cursor::mint(
+                &graph_id,
+                &fingerprint,
+                page_offset.unwrap_or(0) + result.rows.len(),
+                page_size,
+                revision,
+            ));
+        }
+    }
+    Ok(result)
+}
+
+/// Shared scheduling for the native and SPARQL Protocol readers. Both consume
+/// the same permit through serialization of their result values. The callback
+/// runs once, only after the seed is current, and returns an owned reply.
+/// Callers must authorize and bind the graph and enforce any visitor mask.
+pub(crate) async fn run_admitted_graph_read<T: Send + 'static>(
+    app: AppHandle,
+    graph_id: String,
+    requested: ExternalSparqlOptions,
+    read: impl Fn(&oxigraph::store::Store, usize, CancellationToken) -> AppResult<T>
+        + Send
+        + Sync
+        + 'static,
+) -> AppResult<T> {
+    let admission = app
+        .try_state::<SparqlAdmission>()
+        .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
+    let limits = admission.effective_query_limits(requested);
+    let read = Arc::new(read);
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + limits.timeout;
     // A query only reads, so it takes the SHARED lifecycle lease: it still
@@ -215,12 +264,8 @@ pub async fn run_external_sparql_query(
         let mut cancel_on_drop = CancelOnDrop::new(cancellation.clone());
         let worker_cancellation = cancellation.clone();
         let worker_app = app.clone();
-        let worker_input = SparqlInput {
-            graph_id: input.graph_id.clone(),
-            query: input.query.clone(),
-        };
-        let worker_page = page.clone();
-        let worker_hidden = hidden_graphs.clone();
+        let worker_graph = graph_id.clone();
+        let worker_read = Arc::clone(&read);
         let max_rows = limits.max_rows;
 
         let mut worker = tokio::task::spawn_blocking(crate::telemetry::blocking(move || {
@@ -230,21 +275,17 @@ pub async fn run_external_sparql_query(
                     let _shared = shared;
                     run_sparql_query_service_shared(
                         worker_app,
-                        worker_input,
-                        max_rows,
-                        worker_page,
+                        &worker_graph,
                         worker_cancellation,
-                        visitor.then_some(worker_hidden.as_slice()),
+                        |store, token| worker_read(store, max_rows, token),
                     )
                 }
                 QueryLease::HotWrite(graph_lease) => {
                     let result = run_sparql_query_service_controlled(
                         worker_app,
-                        worker_input,
-                        max_rows,
-                        worker_page,
+                        &worker_graph,
                         worker_cancellation,
-                        visitor.then_some(worker_hidden.as_slice()),
+                        |store, token| worker_read(store, max_rows, token),
                     );
                     if result.is_ok() {
                         if let Some(graph_lease) = graph_lease.as_ref() {
@@ -260,25 +301,12 @@ pub async fn run_external_sparql_query(
         match tokio::time::timeout_at(deadline, &mut worker).await {
             Ok(joined) => {
                 cancel_on_drop.disarm();
-                let Some((mut result, revision)) = joined.map_err(join_error)?? else {
+                let Some(result) = joined.map_err(join_error)?? else {
                     // The shared attempt found the seed stale and wrote
                     // nothing; its permit and lease are released.
                     escalate = true;
                     continue;
                 };
-                let offset = page_offset.unwrap_or(0);
-                result.offset = page_offset;
-                if result.truncated && result.result_type == "solutions" {
-                    if let Some(revision) = revision.as_deref() {
-                        result.next = Some(crate::sparql_cursor::mint(
-                            &graph_id,
-                            &fingerprint,
-                            offset + result.rows.len(),
-                            limits.max_rows,
-                            revision,
-                        ));
-                    }
-                }
                 return Ok(result);
             }
             Err(_) => {

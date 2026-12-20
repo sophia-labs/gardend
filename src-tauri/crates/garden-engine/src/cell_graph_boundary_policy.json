@@ -1,7 +1,7 @@
 {
-  "restSurfaceSha256": "220bd948200a819b11dfd14af6c1b3aa3bea08919728230663114da109bd5d2e",
+  "restSurfaceSha256": "f74c34a23d85805783fde62a309141a020fa75cfb716159e36c7fedd86839ddd",
   "mcpSurfaceSha256": "ac249b4256bfad84194c8e1a42ef4e76d98ffed1bc0268b6095f10fb1e3e169f",
-  "effectRegistrySha256": "6a7ce39a723bffbaa73b35e47be87ec18e55ccb7967de7185f2c6d209ce0f3cb",
+  "effectRegistrySha256": "e17375d712ddaee31916a84ba894e7631c9d3f831a02225a4f76e046e56eecf6",
   "restGlobal": [
     "GET /api/artifacts/ingestion/approaches",
     "GET /api/artifacts/ingestion/docling/status",
@@ -152,7 +152,10 @@
     "GET /navigation/{graph_id}/trash",
     "DELETE /navigation/{graph_id}/trash/{artifact_id}",
     "POST /navigation/{graph_id}/trash/{artifact_id}/restore",
-    "GET /navigation/{graph_id}/file-views"
+    "GET /navigation/{graph_id}/file-views",
+    "GET /api/rdf/{graph_id}/data",
+    "GET /api/rdf/{graph_id}/sparql",
+    "POST /api/rdf/{graph_id}/sparql"
   ],
   "restBodyGraph": [
     "POST /api/graphs/query",

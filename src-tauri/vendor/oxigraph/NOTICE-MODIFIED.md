@@ -20,6 +20,18 @@ ingests. It changed two further files to reuse short dictionary strings within a
 - `src/storage/numeric_encoder.rs`
 - `src/sparql/dataset.rs`
 
+`Store::graph_quads` in `src/store.rs` checks graph existence and opens its iterator on a single
+snapshot for read-only Graph Store HTTP requests.
+
 See `docs/rdf-pages.md` for the supported shapes, checks and limits. These changes introduce
 no new column families, file formats or write records. The package is resolved through
 `[patch.crates-io]` in `src-tauri/Cargo.toml`.
+
+Garden also modifies `src/sparql/mod.rs`, `src/sparql/dataset.rs` and adds
+`src/sparql/default_merge.rs` to implement a query-local RDF merge for a read
+with multiple default sources. It uses the existing indexes in one snapshot
+and separate, transient blank-node scopes. It changes no stored byte.
+
+The named-graph snapshot in src/store.rs can yield just the graph
+identifier for each match in an existing range. A count can resolve the
+name once per group without decoding every other term in the dictionary.

@@ -212,8 +212,37 @@ fn normalize(p: &mut P, names: &mut BTreeSet<String>, next: &mut usize, in_named
             normalize(inner, names, next, in_named) && order_variables(expression)
         }
         P::Reduced { inner } | P::Slice { inner, .. } => normalize(inner, names, next, in_named),
-        P::Group { inner, .. } => {
+        P::Group {
+            inner, aggregates, ..
+        } => {
             normalize(inner, names, next, in_named);
+            // SPARQL 1.1 §18.5.1.7 concatenates with an untagged
+            // separator (even a singleton is concatenated with "").
+            // spareval can return the input language on a whole group.
+            // Apply STR to the aggregate output before HAVING or SELECT.
+            // Converting its input would wrongly conflate DISTINCT
+            // values with equal text but different languages.
+            use spargebra::algebra::{AggregateExpression as A, AggregateFunction as F, Function};
+            let mut labels = Vec::new();
+            for (target, agg) in aggregates {
+                if matches!(
+                    agg,
+                    A::FunctionCall {
+                        name: F::GroupConcat { .. },
+                        ..
+                    }
+                ) {
+                    let temp = fresh_name(names, next);
+                    labels.push((std::mem::replace(target, temp.clone()), temp));
+                }
+            }
+            for (variable, temp) in labels {
+                *p = P::Extend {
+                    inner: Box::new(std::mem::take(p)),
+                    variable,
+                    expression: E::FunctionCall(Function::Str, vec![E::Variable(temp)]),
+                };
+            }
             false
         }
         // Paths and SERVICE stay with the evaluator.

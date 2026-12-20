@@ -35,10 +35,11 @@ FROM build-base AS dependency-cache
 ARG CARGO_JOBS=4
 COPY --from=planner /build/recipe.json /build/recipe.json
 # The recipe holds the workspace members only (cargo-chef 0.1.77 skeletonizes `workspace()`), but
-# src-tauri/Cargo.toml patches oxigraph and spargebra. Cook needs their
+# src-tauri/Cargo.toml patches oxigraph, spargebra and sparopt. Cook needs their
 # actual sources beside the skeleton.
 COPY src-tauri/vendor/oxigraph/ /build/src-tauri/vendor/oxigraph/
 COPY src-tauri/vendor/spargebra/ /build/src-tauri/vendor/spargebra/
+COPY src-tauri/vendor/sparopt/ /build/src-tauri/vendor/sparopt/
 # cargo-chef 0.1.77 knows only `--examples` (plural); the singular `--example gardend` only ever passed because the registry cache kept this layer warm (2026-08-25 native run).
 RUN cargo chef cook --release -j "$CARGO_JOBS" \
     --no-default-features --features headless --examples \
@@ -84,10 +85,11 @@ run_tests() {
         }
     done
 }
-run_tests garden-app crdt_engine::import_archive_ops::preservation_v2::tests:: document_legacy_history::
+run_tests garden-app crdt_engine::import_archive_ops::preservation_v2::tests:: document_legacy_history:: loopback_sparql_protocol::
 test "$(grep -c '^test crdt_engine::import_archive_ops::preservation_v2::tests::.* \.\.\. ok$' /tmp/regression.log)" -ge 46
 test "$(grep -c '^test document_legacy_history::.* \.\.\. ok$' /tmp/regression.log)" -ge 2
-run_tests garden-engine rdf_pages::
+run_tests garden-engine rdf_pages:: sparql_protocol::
+grep -qF 'test rdf_pages::witnesses::source_join_matches_both_reifications_with_or_without_a_local_assertion ... ok' /tmp/regression.log
 grep -qF 'test rdf_pages::tests::page_boundaries_bags_and_evicted_positions_match_the_evaluator ... ok' /tmp/regression.log
 run_tests garden-store durable_plane::object::
 grep -qF 'test durable_plane::object::tests::transport_hydrate_shared_ranges_verify_members_and_skip_gaps ... ok' /tmp/regression.log

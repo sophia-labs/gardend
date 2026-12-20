@@ -566,16 +566,43 @@ if (
   fail('REST wire payload selectors must be guarded before enqueue')
 }
 
-const pathPolicy = boundarySource.indexOf('RestPolicy::PathGraph =>')
-const pathEffect = boundarySource.indexOf('authorize_rest_effect(', pathPolicy)
-const pathOwner = boundarySource.indexOf('authorize_graph_id(graph_id)', pathPolicy)
-if (!(pathPolicy >= 0 && pathEffect > pathPolicy && pathEffect < pathOwner)) {
-  fail('REST path scope authorization must precede owner comparison')
+// bind_rest returns a pure decision shared with the local door. No branch
+// may reveal a graph mismatch or dispatch before authorizing the effect.
+const httpBoundary = read('src-tauri/crates/garden-app/src/cell_graph_boundary_http.rs')
+const middleware = httpBoundary.indexOf('async fn cell_graph_boundary_middleware(')
+const decision = httpBoundary.indexOf('let (policy, verdict) = match state.cell_graph.bind_rest(', middleware)
+const pathPolicy = httpBoundary.indexOf('RestPolicy::PathGraph =>', decision)
+const jobPolicy = httpBoundary.indexOf('RestPolicy::JobGraph =>', pathPolicy)
+if (!(middleware >= 0 && decision > middleware && pathPolicy > decision && jobPolicy > pathPolicy) ||
+    httpBoundary.slice(decision, pathPolicy).match(/\bverdict\b/g)?.length !== 1 ||
+    !boundarySource.includes('Some(named) if named.trim() == graph_id => Ok(())') ||
+    !boundarySource.includes('Some(_) => Err(CellGraphBoundaryError::GraphMismatch)')) {
+  fail('REST path binding must check the graph and defer its verdict')
 }
-const extractor = boundarySource.indexOf('async fn from_request')
-const extractorEffect = boundarySource.indexOf('authorize_rest_effect(', extractor)
-const extractorOwner = boundarySource.indexOf('scope_graph_arguments(', extractor)
-if (!(extractor >= 0 && extractorEffect > extractor && extractorEffect < extractorOwner)) {
+for (const [kind, body] of [
+  ['path', httpBoundary.slice(pathPolicy, jobPolicy)],
+  ['job', httpBoundary.slice(jobPolicy, httpBoundary.indexOf('\n}', jobPolicy))],
+]) {
+  const check = body.indexOf('if let Err(response) = state.cell_graph.authorize_rest_effect(')
+  const refused = body.indexOf('return response;', check)
+  const verdict = body.search(/\bverdict\b/)
+  const dispatch = body.indexOf('run_with_cell_lease(')
+  if (!(check >= 0 && refused > check && verdict > refused && dispatch > verdict)) {
+    fail('REST ' + kind + ' authorization must precede the graph verdict and dispatch')
+  }
+}
+// An address on the local, non-cell branch can also call scope_graph_arguments.
+// Check the hosted branch specifically, beginning after the local return.
+const extractor = httpBoundary.indexOf('async fn from_request')
+const local = httpBoundary.indexOf('if !loopback_state.cell_graph.is_enabled()', extractor)
+const hosted = httpBoundary.indexOf('let method = request.method().clone()', local)
+const extractBody = httpBoundary.slice(hosted, middleware)
+const effect = extractBody.indexOf('loopback_state.cell_graph.authorize_rest_effect(')
+const granted = extractBody.indexOf(')?;', effect)
+const owner = extractBody.indexOf('scope_graph_arguments(')
+if (!(extractor >= 0 && local > extractor && hosted > local && middleware > hosted &&
+      effect >= 0 && granted > effect && owner > granted &&
+      extractBody.startsWith('scope_graph_arguments(owner_graph_id,', owner))) {
   fail('REST body scope authorization must precede owner comparison')
 }
 if (

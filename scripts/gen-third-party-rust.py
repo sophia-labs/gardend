@@ -143,8 +143,8 @@ def render(rows: list) -> str:
         "--locked --format-version=1 --no-default-features --features headless "
         "--filter-platform x86_64-unknown-linux-gnu`, walking the resolved "
         "dependency graph from the `garden` package over normal + build edges "
-        "and excluding dev-dependencies and workspace members). Vendored Oxigraph "
-        "and spargebra remain in this inventory. Prefer running a real `cargo-about` "
+        "and excluding dev-dependencies and workspace members). Vendored Oxigraph, "
+        "spargebra and sparopt remain in this inventory. Prefer running a real `cargo-about` "
         "or `cargo-license` pass instead when either is available, and "
         "regenerate whenever `src-tauri/Cargo.lock` changes."
     )

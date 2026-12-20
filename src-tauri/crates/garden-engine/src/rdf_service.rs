@@ -21,7 +21,7 @@ use crate::{
     },
     sparql_admission::run_external_sparql_query,
 };
-use oxigraph::sparql::CancellationToken;
+use oxigraph::{sparql::CancellationToken, store::Store};
 use serde::Deserialize;
 
 pub use crate::rdf_document_tree::document_tree_triples;
@@ -122,64 +122,58 @@ pub fn run_sparql_query_service(
     execute_sparql_query_capped(&store, &input.query).map_err(AppError::rdf)
 }
 
-/// Controlled external-boundary variant. The caller owns admission, deadline,
-/// blocking-executor placement, and the graph lifecycle lease.
-///
-/// Returns the store revision read before evaluation (for minting `next`).
-/// A `page` from a cursor is refused as stale when the revision moved.
-pub(super) fn run_sparql_query_service_controlled(
+/// The hot-write path can walk the seed. The caller owns admission, the
+/// deadline, the blocking worker and the graph lifecycle lease.
+pub(super) fn run_sparql_query_service_controlled<T>(
     app: AppHandle,
-    input: SparqlInput,
-    max_rows: usize,
-    page: Option<crate::sparql_cursor::PageStart>,
+    graph_id: &str,
     cancellation: CancellationToken,
-    visitor_mask: Option<&[String]>,
-) -> AppResult<(SparqlQueryResult, Option<String>)> {
-    let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
+    read: impl FnOnce(&Store, CancellationToken) -> AppResult<T>,
+) -> AppResult<T> {
+    let graph_dir = existing_graph_dir(&app, graph_id).map_err(AppError::storage)?;
     ensure_graph_store_seeded_with_cancellation(&graph_dir, &cancellation)
         .map_err(AppError::rdf)?;
-    evaluate_seeded_query(input, max_rows, page, cancellation, visitor_mask, graph_dir)
+    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
+    read(&store, cancellation)
 }
 
-/// The query under the SHARED lifecycle lease: it never walks the seed.
-/// `Ok(None)`: the seed markers are stale (a document was saved since), so the
-/// walk, which writes the store, is needed; the caller retakes the hot-write
-/// lease and runs [`run_sparql_query_service_controlled`].
-pub(super) fn run_sparql_query_service_shared(
+/// A shared lease never walks the seed. Return None before calling the
+/// reader if the caller must retry with the hot-write lease.
+pub(super) fn run_sparql_query_service_shared<T>(
     app: AppHandle,
-    input: SparqlInput,
-    max_rows: usize,
-    page: Option<crate::sparql_cursor::PageStart>,
+    graph_id: &str,
     cancellation: CancellationToken,
-    visitor_mask: Option<&[String]>,
-) -> AppResult<Option<(SparqlQueryResult, Option<String>)>> {
-    let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
+    read: impl FnOnce(&Store, CancellationToken) -> AppResult<T>,
+) -> AppResult<Option<T>> {
+    let graph_dir = existing_graph_dir(&app, graph_id).map_err(AppError::storage)?;
     if !ensure_graph_store_seeded_without_walk(&graph_dir, &cancellation).map_err(AppError::rdf)? {
         return Ok(None);
     }
-    evaluate_seeded_query(input, max_rows, page, cancellation, visitor_mask, graph_dir).map(Some)
+    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
+    read(&store, cancellation).map(Some)
 }
 
-fn evaluate_seeded_query(
-    input: SparqlInput,
+/// The native API uses a stable page order, a visibility-specific revision
+/// and signed cursors. Its worker checks the revision again on continuation.
+pub(super) fn evaluate_seeded_query(
+    store: &Store,
+    input: &SparqlInput,
     max_rows: usize,
-    page: Option<crate::sparql_cursor::PageStart>,
+    page: Option<&crate::sparql_cursor::PageStart>,
     cancellation: CancellationToken,
     visitor_mask: Option<&[String]>,
-    graph_dir: std::path::PathBuf,
 ) -> AppResult<(SparqlQueryResult, Option<String>)> {
-    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
     // The fingerprint binds the exact hidden list. Equal visibility
     // uses the same continuation order and revision under either role.
     let masked = visitor_mask.is_some_and(|names| !names.is_empty());
-    let revision = crate::rdf_pages::revision(&store, masked);
-    if let Some(page) = page.as_ref() {
+    let revision = crate::rdf_pages::revision(store, masked);
+    if let Some(page) = page {
         crate::sparql_cursor::require_revision(page, revision.as_deref())?;
     }
-    let offset = page.as_ref().map_or(0, |page| page.offset);
+    let offset = page.map_or(0, |page| page.offset);
     let fallback = || {
         execute_sparql_query_capped_with_control(
-            &store,
+            store,
             &input.query,
             max_rows,
             offset,
@@ -189,7 +183,7 @@ fn evaluate_seeded_query(
     };
     let result = match &revision {
         Some(revision) => crate::rdf_pages::Request {
-            store: &store,
+            store,
             revision,
             graph_id: &input.graph_id,
             query: &input.query,
@@ -203,8 +197,8 @@ fn evaluate_seeded_query(
     .map_err(AppError::rdf)?;
     // The shared lease permits unrelated writes. If a commit raced the
     // second snapshot, a cursor cannot safely use that page.
-    if let Some(page) = page.as_ref() {
-        let current = crate::rdf_pages::revision(&store, masked);
+    if let Some(page) = page {
+        let current = crate::rdf_pages::revision(store, masked);
         crate::sparql_cursor::require_revision(page, current.as_deref())?;
     }
     Ok((result, revision))

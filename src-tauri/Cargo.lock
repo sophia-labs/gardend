@@ -7921,8 +7921,6 @@ dependencies = [
 [[package]]
 name = "sparopt"
 version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aed7a854b8ea67618f8ce69aabb0e904d7704226060e9d5a2930eb3136c3fa3b"
 dependencies = [
  "oxrdf",
  "rand 0.9.4",

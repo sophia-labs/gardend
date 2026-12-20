@@ -989,7 +989,9 @@ impl GraphPattern {
         variables: Vec<Variable>,
         aggregates: Vec<(Variable, AggregateExpression)>,
     ) -> Self {
-        if inner.is_empty() {
+        // An implicit group over no solutions still returns one row, e.g.
+        // COUNT(*) = 0. Only grouping by a key needs a row to make a group.
+        if !variables.is_empty() && inner.is_empty() {
             return Self::empty();
         }
         Self::Group {

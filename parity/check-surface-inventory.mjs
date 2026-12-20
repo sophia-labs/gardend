@@ -34,7 +34,8 @@ const rustSourcePath = (relativePath) => {
   return found[0]
 }
 const localMcpCatalogPath = rustSourcePath('mcp_tool_catalog.json')
-const rustLoopbackScopesPath = rustSourcePath('loopback_scopes.rs')
+// The app re-exports these definitions. Inspect the authoritative rules.
+const rustLoopbackScopesPath = path.join(prototypeRoot, 'src-tauri/crates/garden-engine/src/loopback_scopes.rs')
 const rustLoopbackTokenGrantsPath = rustSourcePath('loopback_token_grants.rs')
 const rustMcpDispatchRegistryPath = rustSourcePath('mcp_dispatch_registry.rs')
 const rustLoopbackScopeCatalogPaths = [
@@ -271,16 +272,19 @@ function findMatchingBrace(source, openBraceIndex) {
   return -1
 }
 
-function parseLoopbackHandlerBodies(source) {
+function parseLoopbackHandlerBodies(source, filePath) {
   const functions = new Map()
-  const fnRegex = /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(loopback_[A-Za-z0-9_]+)\s*\(/g
+  const fnRegex = /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(loopback_[A-Za-z0-9_]+|list_graph_entries|text_mutation_route|read|write|reset)\s*\(/g
   let match
   while ((match = fnRegex.exec(source))) {
     const openBraceIndex = source.indexOf('{', match.index)
     if (openBraceIndex === -1) continue
     const closeBraceIndex = findMatchingBrace(source, openBraceIndex)
     if (closeBraceIndex === -1) continue
-    functions.set(match[1], source.slice(openBraceIndex, closeBraceIndex + 1))
+    const css = ['read', 'write', 'reset'].includes(match[1])
+    if (!css || path.basename(filePath) === 'loopback_custom_css_routes.rs') {
+      functions.set(match[1], source.slice(openBraceIndex, closeBraceIndex + 1))
+    }
     fnRegex.lastIndex = closeBraceIndex + 1
   }
   return functions
@@ -304,7 +308,7 @@ function parseScopesFromHandlerBody(body, stringConsts = new Map()) {
   for (const match of body.matchAll(/loopback_token_has_scope\s*\(([^)]*)\)/g)) {
     addScopesFromCall(match[1])
   }
-  for (const match of body.matchAll(/require_loopback_scopes\s*\([\s\S]*?&\s*\[([\s\S]*?)\]\s*,?\s*\)/g)) {
+  for (const match of body.matchAll(/(?:require_loopback_scopes|authorized_loopback_caller)\s*\([^;{}]*?&\s*\[([\s\S]*?)\]\s*,?\s*\)/g)) {
     for (const scopeMatch of match[1].matchAll(/"([^"]+)"/g)) {
       addScope(scopeMatch[1])
     }
@@ -577,7 +581,7 @@ const rustLoopbackStringConsts = new Map()
 for (const filePath of loopbackRouteFiles) {
   const source = await fs.readFile(filePath, 'utf8')
   localLoopbackRoutes.push(...parseLocalLoopbackRoutes(source, filePath))
-  for (const [name, body] of parseLoopbackHandlerBodies(source)) {
+  for (const [name, body] of parseLoopbackHandlerBodies(source, filePath)) {
     handlerBodies.set(name, body)
   }
   for (const [name, value] of parseRustStringConsts(source)) {
@@ -585,8 +589,27 @@ for (const filePath of loopbackRouteFiles) {
   }
 }
 const localRouteKeys = new Set(localLoopbackRoutes.map(routeKey))
+const protocolPath = rustSourcePath('loopback_sparql_protocol.rs')
+const protocolSource = await fs.readFile(protocolPath, 'utf8')
+const protocolHandlers = parseLoopbackHandlerBodies(protocolSource, protocolPath)
+function protocolScopes(handler, kind) {
+  const wrapper = protocolHandlers.get(handler) ?? ''
+  const auth = protocolSource.indexOf('authorized_loopback_caller(request.headers(), state, &[scope])')
+  const graph = protocolSource.indexOf('!caller.reaches_graph(&graph)')
+  const body = protocolSource.indexOf('to_bytes(body, max)')
+  const scope = protocolSource.match(new RegExp('Route::' + kind + '\\s*=>\\s*"([^"]+)"'))
+  if (!wrapper.includes('respond(&state, graph, request, Route::' + kind + ')') ||
+      !scope || !(scope.index < auth && auth < graph && graph < body)) {
+    throw new Error('Missing local protocol scope or graph check for ' + handler)
+  }
+  return [scope[1]]
+}
 const specialHandlerScopes = new Map([
   ['loopback_health', []],
+  // The local SPARQL Protocol reader resolves the caller and checks its
+  // bound graph as well as its scope before reading a form or query.
+  ['loopback_protocol_query', protocolScopes('loopback_protocol_query', 'Query')],
+  ['loopback_graph_store_read', protocolScopes('loopback_graph_store_read', 'Graph')],
   // The emporium cell handlers don't use the `loopback_*` naming, so register
   // them here — the same hook `loopback_mcp` uses — for the route-scope drift
   // check. The vocab GET routes are intentionally auth-free (they serve
@@ -793,7 +816,7 @@ if (!crdtOperationTool) {
     tool: 'crdt_operation',
     error: 'local surface crdt_operation entry missing',
   })
-} else if (!arraysEqual(crdtOperationTool.scopes, rustCrdtOperationScopeUnion)) {
+} else if (!arraysEqual([...crdtOperationTool.scopes].sort(), [...rustCrdtOperationScopeUnion].sort())) {
   mcpToolScopeDrift.push({
     tool: 'crdt_operation',
     error: 'local surface scope union differs from Rust CRDT operation rules',
@@ -810,8 +833,30 @@ const staleDeclaredRoutes = [...localDeclaredRouteKeys]
   .filter((key) => !localRouteKeys.has(key))
   .sort()
 
+// Some local-only handlers sit outside the hosted effect registry. Keep
+// their routes, handler names and conditional checks explicit. An invocation
+// needs rdf.query and either operations.invoke or both service scopes.
+const standaloneInvocation = 'POST /g/{graph_id}/operations/{operation_id}/invoke'
+const invocations = localLoopbackRoutes.filter((row) => routeKey(row) === standaloneInvocation)
+const invocationBody = handlerBodies.get('loopback_invoke_graph_operation') ?? ''
+const invocationGuards = [
+  'require_loopback_scope(&headers, &state, "rdf.query")',
+  'if !caller.holds(OPERATIONS_INVOKE_SCOPE)',
+  'require_loopback_scope(&headers, &state, SERVICES_PROXY_SCOPE)',
+  'if !caller.holds(SERVICES_MANAGE_SCOPE)',
+  'open_api_store(&state.app, &graph_id)',
+]
+let previous = -1
+for (const guard of invocationGuards) {
+  const index = invocationBody.indexOf(guard)
+  if (invocations.length !== 1 || invocations[0].handler !== 'loopback_invoke_graph_operation' ||
+      index <= previous || localDeclaredRouteKeys.has(standaloneInvocation)) {
+    throw new Error('Local operation route, ordered checks or hosted registry changed at ' + guard)
+  }
+  previous = index
+}
 const undeclaredLocalRoutes = [...localRouteKeys]
-  .filter((key) => !localDeclaredRouteKeys.has(key))
+  .filter((key) => key !== standaloneInvocation && !localDeclaredRouteKeys.has(key))
   .sort()
 
 const implementedDeclaredRouteKeys = [...localDeclaredRouteKeys].filter((key) => {

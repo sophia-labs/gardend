@@ -29,6 +29,7 @@ structure Key where
   query : String
   offset : Nat
   limit : Nat
+  media : Option String
 deriving DecidableEq
 
 variable {Row : Type}
@@ -110,6 +111,16 @@ theorem cannot_resurrect (k : Key) (old : ∀ e ∈ c, e.1.snapshot ≠ k.snapsh
   | none => rfl
   | some p => exact False.elim (old _ (exact_hit k p h).2 rfl)
 
+/-- A native page uses none. A protocol frame uses the selected result
+format. Even when the text, caller and data are unchanged, a frame from
+one representation cannot satisfy a request for a different one. -/
+theorem other_format (k : Key) (different : ∀ e ∈ c, e.1.media ≠ k.media) :
+    hit k c = none := by
+  cases h : hit k c with
+  | none => rfl
+  | some p => exact False.elim (different _ (exact_hit k p h).2 rfl)
+
+#print axioms other_format
 #print axioms preserve
 #print axioms reachable_faithful
 #print axioms exact_hit

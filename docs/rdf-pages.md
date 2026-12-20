@@ -58,9 +58,11 @@ SELECT ?r ?reportedIn ?assertedIn WHERE {
 }
 ```
 
-The row is `ex:margin`, `ex:letter`, `ex:print`. The general evaluator handles this
-last query. Graph membership tells us where to look. It supplies no guarantee
-of authorship or truth.
+The row is `ex:margin`, `ex:letter`, `ex:print`. Graph membership tells us
+where to look. It supplies no guarantee of authorship or truth. To compare
+editions in a notebook, see [Reading a Garden from an RDF client](sparql-read-protocol.md).
+Use the [dataset merge](sparql-read-protocol.md#merging-sources) when both
+sources should instead contribute to one graph.
 
 ## A page request
 
@@ -110,12 +112,33 @@ are eligible. It also recognizes these joins, fully within one snapshot.
 - A triple term in object position with a variable subject and object and a
   variable or fixed predicate. An additional identical triple pattern requests
   the assertion. The engine also accepts this pattern ahead of the description.
+- The described triple in a second GRAPH with a fresh name variable, as in
+  the example above. For each report, scan the subject, predicate and object
+  prefix in SPOG to bind the final graph component. The result includes
+  the reporting graph itself if it asserts the triple. It excludes the unnamed
+  default graph. A join can start with either clause. A page can end partway
+  through one report's witnesses. [The join model](../proofs/rdf/Witness.lean)
+  preserves the result sequence and multiplicity. [The page model](../proofs/rdf/GraphPage.lean)
+  handles interruptions within groups.
+
+A `FROM NAMED` list without any default sources can further restrict the
+scan. Intersect the requested names with the list once. Retain every VALUES
+occurrence in its original order. Restrict the graph of a matching assertion
+independently. A blank graph name can appear on an unrestricted scan but
+cannot equal one of the IRIs in a `FROM NAMED` clause.
+
+For an unordered outer OFFSET and LIMIT, apply both after the joins.
+`OFFSET 20 LIMIT 6` with four-row pages returns positions 21–24 and
+25–26 of that run. The saved position has already consumed the first 20.
+A cold replay skips them exactly once. The second response ends at the
+query limit even if the same report has more witnesses. For a particular
+ordering choose ORDER BY and the standard evaluator.
 
 Repeated variables, extra joins, unbound projections and expressions keep the evaluator.
 Only a complete answer at offset zero may be reused from that path, for the
 selected named basic patterns and [count inventories](../src-tauri/crates/garden-engine/src/rdf_pages/counts.rs).
 The latter include Explorer's capped homepage facets. Grouping, counts, filters,
-ordering, slicing and error behavior stay with the evaluator. A bounded sample is
+ordering, slices on these counts and error behavior stay with the evaluator. A bounded sample is
 still a sample. Volatile functions, `SERVICE`, dataset overrides, arbitrary
 expressions and partial general answers never enter the local page files.
 
@@ -308,6 +331,11 @@ proofs as failures and prints axiom dependencies.
 | GraphRouting | Routing is idempotent, preserves triples and mixed destinations, and checks the resulting names. |
 | PageCache | Under arbitrary retirement, replay and replacement a hit gives the answer for that key. Public requests miss. |
 | PageFile | A successful append yields the new frame and preserves every earlier valid slice. Permit bounds imply a byte bound. The replacement policy always has an eligible victim and chooses the oldest one. |
+| Witness | An exact SPOG range preserves which named graphs assert each reported triple, including multiplicity under projection. |
+| NamedSlice | Both sides of the join respect the graph set. The user slice and page offsets compose on a cold scan and after resume. A next page exists exactly when both the source and the slice have another row. |
+| Merge | Earlier-source membership suppresses duplicate ground triples. Source-qualified blank names preserve identity locally and separate distinct sources. |
+| Protocol | Selection of a representation and an all-or-nothing response under size bounds. |
+| HostedRead | The two admission decisions compose under the model's credential, lease and routing assumptions. |
 | PackRanges | Joining touching intervals preserves the union of bytes, covers each member, never increases requested length and yields correct relative offsets. |
 
 The models assume an injective, prefix-free encoding of index terms, RocksDB's

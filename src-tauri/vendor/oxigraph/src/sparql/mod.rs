@@ -4,6 +4,7 @@
 
 mod algebra;
 mod dataset;
+mod default_merge;
 mod error;
 #[cfg(feature = "http-client")]
 mod http;
@@ -583,6 +584,27 @@ impl PreparedSparqlQuery {
         let reader = store.storage().snapshot();
         let queryable_dataset = DatasetView::new(reader);
         self.on_queryable_dataset(queryable_dataset)
+    }
+
+    /// Bind a Garden read with a caller-selected default dataset. A query
+    /// with multiple FROM sources reads an RDF merge in one snapshot.
+    /// A single default, named graphs, and the explicit union setting keep
+    /// their existing behavior. Pass the evaluator's cancellation token.
+    pub fn on_store_with_default_merge(
+        mut self,
+        store: &Store,
+        cancellation: Option<CancellationToken>,
+    ) -> BoundPreparedSparqlQuery<'static> {
+        let Some(names) = self.dataset.default_graph_graphs().filter(|v| v.len() > 1) else {
+            return self.on_store(store);
+        };
+        let mut view = DatasetView::new(store.storage().snapshot());
+        view.merge = Some(default_merge::Merge::new(names, cancellation));
+        // The bridge serves one virtual default graph. It must see neither
+        // a second pass of the FROM list nor a change to the named dataset.
+        self.dataset
+            .set_default_graph(vec![oxrdf::GraphName::DefaultGraph]);
+        self.on_queryable_dataset(view)
     }
 
     /// Bind the prepared query to the [`Transaction`] it should be evaluated on.

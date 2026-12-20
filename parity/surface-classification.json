@@ -348,6 +348,18 @@
       "classification": "implemented",
       "note": "Local-only low-level RDF adapter; hosted export aliases still need wrappers."
     },
+    "GET /api/rdf/{graph_id}/data": {
+      "classification": "implemented",
+      "note": "Private local Graph Store HTTP read of one default or named graph."
+    },
+    "GET /api/rdf/{graph_id}/sparql": {
+      "classification": "implemented",
+      "note": "Private local SPARQL Protocol query over a single Garden."
+    },
+    "POST /api/rdf/{graph_id}/sparql": {
+      "classification": "implemented",
+      "note": "Private local SPARQL Protocol query in a form or direct body."
+    },
     "POST /api/sparql/query": {
       "classification": "implemented",
       "note": "Local SPARQL read alias over the shared admitted/cancellable Oxigraph path."
@@ -594,6 +606,25 @@
     "write_document": "implemented"
   },
   "localMcpExtensions": {
+    "agent_self_image": "implemented",
+    "agent_status": "implemented",
+    "create_artifact_text": "implemented",
+    "custom_css": "implemented",
+    "datasheet_facts": "implemented",
+    "datasheet_import": "implemented",
+    "find": "implemented",
+    "read_custom_css": "implemented",
+    "read_scan_text": "implemented",
+    "scan_text_layer": "implemented",
+    "status": "implemented",
+    "swarm_load": "implemented",
+    "swarm_query": "implemented",
+    "swarm_query_named": "implemented",
+    "swarm_save_query": "implemented",
+    "swarm_semantic_search": "implemented",
+    "swarm_traverse": "implemented",
+    "write_artifact_text": "implemented",
+    "write_custom_css": "implemented",
     "prepare_semantic_model": "implemented",
     "refresh_semantic_index": "implemented",
     "backfill_memory_projection": "implemented",

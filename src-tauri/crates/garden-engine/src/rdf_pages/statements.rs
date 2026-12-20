@@ -3,9 +3,9 @@
 //! for an assertion in the same graph. Evaluate the SPARQL bag even for
 //! incomplete or multi-valued records. Never synthesize a new RDF fact.
 
-use super::Request;
+use super::Traversal;
 use oxigraph::{
-    model::{vocab::rdf, NamedOrBlankNodeRef, Quad, QuadRef, Term},
+    model::{vocab::rdf, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, QuadRef, Term, TripleRef},
     store::{NamedGraphPosition, NamedGraphSnapshot, StorageError},
 };
 use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern};
@@ -77,16 +77,27 @@ impl Join {
         ))
     }
 
+    pub fn describes(&self, anchor: &TriplePattern, triple: &TriplePattern) -> bool {
+        matches!(&triple.subject, TermPattern::Variable(v) if v.as_str() == self.subject)
+            && matches!(&triple.object, TermPattern::Variable(v) if v.as_str() == self.object)
+            && match (&anchor.object, &triple.predicate) {
+                (TermPattern::NamedNode(a), NamedNodePattern::NamedNode(b)) => a == b,
+                (TermPattern::Variable(a), NamedNodePattern::Variable(b)) => a == b,
+                _ => false,
+            }
+    }
+
     /// Stream the product with constant retained space and cancellation
     /// between probes. An RDF object in a description need not be a legal
     /// subject or predicate in an assertion.
     pub fn visit(
         &self,
-        request: &Request<'_>,
+        request: &Traversal<'_>,
         snapshot: &NamedGraphSnapshot,
         position: &NamedGraphPosition,
         record: &Quad,
-        mut emit: impl FnMut(&Term, &Term) -> bool,
+        with_sources: bool,
+        mut emit: impl FnMut(&Term, &Term, Option<&NamedOrBlankNode>) -> bool,
     ) -> Result<bool, String> {
         let graph = record.graph_name.as_ref();
         if self.typed
@@ -107,7 +118,7 @@ impl Join {
             for object in snapshot.objects(position, rdf::OBJECT) {
                 request.check()?;
                 let object = object.map_err(read_error)?;
-                if self.asserted {
+                if self.asserted || with_sources {
                     let Term::NamedNode(predicate) = &record.object else {
                         return Ok(true);
                     };
@@ -116,20 +127,47 @@ impl Join {
                         Term::BlankNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
                         _ => break,
                     };
-                    if !snapshot
-                        .contains(QuadRef::new(s, predicate.as_ref(), object.as_ref(), graph))
-                        .map_err(read_error)?
+                    if self.asserted
+                        && !snapshot
+                            .contains(QuadRef::new(s, predicate.as_ref(), object.as_ref(), graph))
+                            .map_err(read_error)?
                     {
                         continue;
                     }
+                    if with_sources {
+                        let triple = TripleRef::new(s, predicate.as_ref(), object.as_ref());
+                        if !sources(request, snapshot, triple, |g| {
+                            emit(&subject, &object, Some(g))
+                        })? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
                 }
-                if !emit(&subject, &object) {
+                if !emit(&subject, &object, None) {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
     }
+}
+
+/// One solution per named graph that actually contains the triple.
+/// A matching graph may be the very one that reported it.
+pub(super) fn sources(
+    request: &Traversal<'_>,
+    snapshot: &NamedGraphSnapshot,
+    triple: TripleRef<'_>,
+    mut emit: impl FnMut(&NamedOrBlankNode) -> bool,
+) -> Result<bool, String> {
+    for row in snapshot.assertion_sources(triple) {
+        request.check()?;
+        if !emit(&row.map_err(read_error)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn read_error(error: StorageError) -> String {
@@ -197,7 +235,7 @@ impl Embedded {
         Ok(Some(triple))
     }
 
-    pub fn bind(&self, row: &mut super::Bindings<'_>, triple: &oxigraph::model::Triple) {
+    pub fn bind<'a>(&self, row: &mut super::Bindings<'a>, triple: &'a oxigraph::model::Triple) {
         row.put(&self.subject, &triple.subject);
         if let NamedNodePattern::Variable(v) = &self.predicate {
             row.put(v.as_str(), &triple.predicate);
