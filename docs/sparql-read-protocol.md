@@ -167,8 +167,13 @@ After authorization, only complete results of the same stable SELECT shapes
 described in [the page guide](rdf-pages.md) may use the existing anonymous
 page files. The key includes the selected media type and the row ceiling.
 Requests with a protocol dataset override always bypass this optimization.
-Other queries, errors, partial results, descriptions and graph downloads
-stay off this path. An eligible response must also fit the existing 8 MiB
+A complete Graph Store read can reuse a separate frame keyed by graph id,
+storage revision, selected graph IRI (empty for the default graph), media
+type and row ceiling. The representation namespace separates graph bytes
+from table bytes. Graph absence, errors, partial results, other queries
+and service descriptions bypass the cache. The server checks authorization
+before lookup and cancellation on a hit.
+An eligible response must also fit the existing 8 MiB
 raw and 1 MiB compressed frame limits. Skip responses below 8 KiB except
 for counts. All readers share the same file and storage budgets. A cache
 loss affects performance only.

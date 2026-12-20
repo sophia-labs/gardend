@@ -132,6 +132,16 @@ are eligible. It also recognizes these joins, fully within one snapshot.
   `rdf:predicate` may be a variable or an IRI. Probe the subject and object
   ranges for that record and graph. Preserve the SPARQL product even for
   multiple values. The reader can flag an ambiguous record separately.
+  In local mode a wide first page may switch from point probes to a
+  temporary table of the two properties after 64 candidate anchors.
+  This requires a single scan range, a variable object and at least
+  1,024 requested rows. Read the predicate ranges in storage order.
+  Keep lists keyed by graph and record, including multiple values. Stop
+  at four times the requested page width, at most 16,384 field values,
+  8,192 records, 1,024 graphs and 2 MiB of term text. If any bound would
+  be exceeded, discard the table and keep probing. A partial table cannot
+  answer a negative lookup. Resumption can use point probes at the same
+  bookmark even when the earlier page switched strategies.
 - A triple term in object position with a variable subject and object and a
   variable or fixed predicate. An additional identical triple pattern requests
   the assertion. The engine also accepts this pattern ahead of the description.
@@ -149,6 +159,25 @@ are eligible. It also recognizes these joins, fully within one snapshot.
   through one report's witnesses. [The join model](../proofs/rdf/Witness.lean)
   preserves the result sequence and multiplicity. [The page model](../proofs/rdf/GraphPage.lean)
   handles interruptions within groups.
+
+An assertion can also have a *fixed* graph or use the very variable
+bound by a report's citation. In the latter case the report's own row
+selects the witness graph. A fact asserted in an unrelated source cannot
+satisfy the join. Try the query below with two reports of one statement.
+Make both cite a third source, then remove the assertion there. A search
+for the statement anywhere can still succeed while this one returns zero.
+
+```sparql
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+SELECT ?report ?source ?object WHERE {
+  GRAPH ?edition {
+    ?report rdf:subject ?subject ; rdf:predicate ?property ;
+            rdf:object ?object ; prov:wasDerivedFrom ?source .
+  }
+  GRAPH ?source { ?subject ?property ?object }
+}
+```
 
 A `FROM NAMED` list without any default sources can further restrict the
 scan. Intersect the requested names with the list once. Retain every VALUES
@@ -379,13 +408,25 @@ Do not infer the original spelling of a number from a stored value.
 `--check-regressions --syntax` accepts only this specific existing difference
 from the focused suite. It leaves the strict counts unchanged.
 
-With `--extended --syntax`, 322 of 340 published answers matched in each
+With `--extended --syntax`, 324 of 340 published answers matched in each
 engine mode. Unmodified PyOxigraph 0.5.9 matched 303. Both modes retained
-every control match. The 18 differences comprise the numeric case above,
-four DISTINCT suite cases, one OPTIONAL filter, eleven aggregate cases and
+every control match. The 16 differences comprise the numeric case above,
+four DISTINCT suite cases, one OPTIONAL filter, nine aggregate cases and
 one grouping case. The extended run matched all 547 grammar expectations.
 It exits unsuccessfully until every published answer matches. These are
 selected manifests, not a SPARQL conformance certificate.
+
+Adding `--expressions --syntax` gives 561 of 601 strict result matches
+and 547 of 547 grammar checks. On the same cases the PyOxigraph control
+matched 539 results. With and without the local accelerator, all 601
+pass/fail decisions agreed. A failed strict result remains a failure even
+when a typed value is numerically equal. Distinguish spelling loss on
+insertion, evaluation, and serialization. Equality of pass counts alone
+would not test containment of the control matches.
+
+The independent update comparison opened, changed and reopened 92 disk
+datasets. The engine matched 92. With Garden's routing and permissions
+applied, 84 matched strictly and 92 followed the product contract.
 
 ### Measurements during development
 
@@ -431,6 +472,9 @@ proofs as failures and prints axiom dependencies.
 | NamedSlice | Both sides of the join respect the graph set. The user slice and page offsets compose on a cold scan and after resume. A next page exists exactly when both the source and the slice have another row. |
 | Tally | Group counts agree with selecting matching solutions. Repeated input ranges retain multiplicity and an empty implicit group has count zero. |
 | Merge | Earlier-source membership suppresses duplicate ground triples. Source-qualified blank names preserve identity locally and separate distinct sources. |
+| Parts | Switching from probes to complete per-graph field lists preserves ordering and pages, including orphaned records. |
+| Citation | The witness probe uses the citation from the same row. An assertion in an uncited graph cannot affect the answer. |
+| CellIdle | In-flight reads block sleep. Verified foreground work advances the clock. Refusals and quiet polls leave it alone. |
 | Protocol | Selection of a representation and an all-or-nothing response under size bounds. |
 | HostedRead | The two admission decisions compose under the model's credential, lease and routing assumptions. |
 | PackRanges | Joining touching intervals preserves the union of bytes, covers each member, never increases requested length and yields correct relative offsets. |
