@@ -1,7 +1,7 @@
 use crate::app_runtime::AppHandle;
 use crate::{
     rdf::parse_rdf_format,
-    rdf_service::{load_rdf, RdfLoadInput},
+    rdf_service::{RdfLoadInput, RdfLoadOptions},
 };
 use std::path::Path;
 
@@ -50,28 +50,38 @@ pub(super) fn import_rdf_into_graph(
     filename: String,
     mime_type: String,
     bytes: Vec<u8>,
+    options: RdfLoadOptions,
 ) -> Result<serde_json::Value, String> {
     let data = rdf_import_utf8_data(bytes)?;
-    let result = load_rdf(
-        app,
-        RdfLoadInput {
-            graph_id: graph_id.clone(),
-            data,
-            format: mime_type.clone(),
-            base_iri: None,
-            target_graph_iri: None,
-        },
-    )?;
+    let receipt = options
+        .load(
+            app,
+            RdfLoadInput {
+                graph_id: graph_id.clone(),
+                data,
+                format: mime_type.clone(),
+                base_iri: None,
+                target_graph_iri: None,
+            },
+        )
+        .map_err(|e| e.message())?;
 
-    Ok(serde_json::json!({
+    let mut reply = serde_json::json!({
         "graph_id": graph_id.clone(),
         "graphId": graph_id,
         "filename": filename,
         "mime_type": mime_type.clone(),
         "mimeType": mime_type,
-        "quad_count": result.quad_count,
-        "quadCount": result.quad_count,
-    }))
+        "quad_count": receipt.result.quad_count,
+        "quadCount": receipt.result.quad_count,
+    });
+    if let Some(mode) = receipt.dataset_mode {
+        reply["datasetMode"] = mode.into();
+    }
+    if let Some(checked) = receipt.checked_literals {
+        reply["checkedLiterals"] = checked.into();
+    }
+    Ok(reply)
 }
 
 fn rdf_import_utf8_data(bytes: Vec<u8>) -> Result<String, String> {

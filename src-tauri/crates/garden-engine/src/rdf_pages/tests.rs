@@ -1001,6 +1001,37 @@ fn subquery_solution_modifiers_apply_per_visible_graph() {
     assert_eq!(result.rows[1]["s"], "<urn:s3>");
     let hidden = &["urn:b".to_owned()];
     assert_eq!(query(sliced, hidden).rows, result.rows[..1]);
+    // The projection used to drop the name on the other side of
+    // ORDER BY STR(?s). A later join with VALUES could assign a's
+    // first row to both sources. A source's own order is decisive.
+    let selected = sliced.replace(
+        "WHERE { GRAPH",
+        "WHERE { VALUES ?g { <urn:a> <urn:b> } GRAPH",
+    );
+    for order in [
+        "STR(?s)",
+        "LCASE(STR(?s))",
+        "IF(BOUND(?s), ?s, ?o)",
+        "ASC(STRLEN(STR(?s)) + 1) STR(?s)",
+        "COALESCE(?missing, ?s)",
+    ] {
+        for text in [sliced, selected.as_str()] {
+            let ordered = text.replace("ORDER BY ?s", &format!("ORDER BY {order}"));
+            assert_eq!(query(&ordered, &[]).rows, result.rows, "{ordered}");
+            assert_eq!(query(&ordered, hidden).rows, result.rows[..1], "{ordered}");
+        }
+    }
+    let scalar = selected
+        .replace("SELECT ?s {", "SELECT ?s (STR(?s) AS ?label) {")
+        .replace(
+            "?s <urn:p> ?o",
+            "?s <urn:p> ?o FILTER(isIRI(?s) && STR(?o) IN (\"urn:x\", \"urn:y\"))",
+        )
+        .replace("ORDER BY ?s", "ORDER BY STR(?s)");
+    let rows = query(&scalar, &[]).rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["label"], "\"urn:s2\"");
+    assert_eq!(rows[1]["label"], "\"urn:s3\"");
     assert_eq!(
         query(
             &sliced.replace("* WHERE", "* FROM NAMED <urn:b> WHERE"),

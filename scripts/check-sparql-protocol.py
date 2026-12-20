@@ -127,7 +127,11 @@ def protocol(db, cases):
             assert status // 100 in codes, f"expected {codes}, received {status}"
             if family == "RDF":
                 assert mime == "application/n-triples"
-                rdf.Graph().parse(data=raw, format="nt")
+                graph = rdf.Graph().parse(data=raw, format="nt")
+                if name == "query_content_type_construct":
+                    base = f"http://127.0.0.1:{db.port}" + PATH.format(stores[dataset]).rsplit("/", 1)[0]
+                    expected = (rdf.URIRef(base + "/s"), rdf.URIRef(base + "/p"), rdf.Literal(1))
+                    assert list(graph) == [expected], list(graph)
             elif family:
                 assert mime == JSON
                 result = json.loads(raw)
@@ -341,6 +345,18 @@ def application(db):
                                                    graphs=["client"], expires="30m"))
         return obj["secret"]
     limited, wrong_scope = grant("read-only"), grant("authoring")
+    endpoint = f"http://127.0.0.1:{db.port}" + route
+    for prologue, expected in [
+        ("", endpoint.rsplit("/", 1)[0] + "/a"),
+        ("BASE <relative/> ", endpoint.rsplit("/", 1)[0] + "/relative/a"),
+        ("BASE <https://example.invalid/> ", "https://example.invalid/a"),
+    ]:
+        args = urlencode(dict(query=prologue + 'SELECT (<a> AS ?t) (IRI("a") AS ?i) WHERE {}'))
+        status, mime, raw = call(db, "GET", route + "?" + args, token=limited)
+        assert (status, mime) == (200, JSON), (status, raw)
+        row, = json.loads(raw)["results"]["bindings"]
+        assert {term["value"] for term in row.values()} == {expected} and len(row) == 2, row
+    print("PASS endpoint default, relative and absolute BASE including IRI()")
     query = "SELECT ?n WHERE { GRAPH <urn:a> { <urn:s> <urn:name> ?n } }"
     select = "?" + urlencode(dict(query=query))
     assert call(db, "GET", route + select, token="")[0] == 401

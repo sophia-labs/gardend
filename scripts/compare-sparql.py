@@ -123,6 +123,12 @@ def queries(n, k, embedded, witnesses=False):
     inside = f"VALUES ?g {{ {graph_list} }}"
     table["first"] = (work["PREFIX"] + "SELECT ?g ?r { " + inside +
                       " GRAPH ?g { SELECT ?r { ?r prov:wasDerivedFrom ?w } ORDER BY ?r LIMIT 1 } }", k)
+    # A sub-SELECT inside GRAPH is evaluated on each active graph.
+    # The two engines may agree on the wrong answer. Check against the
+    # generated inputs independently of implementation or physical order.
+    table["firstString"] = (table["first"][0].replace("ORDER BY ?r", "ORDER BY STR(?r)"), k)
+    table["localCount"] = (work["PREFIX"] + "SELECT ?g ?n { " + inside +
+                           " GRAPH ?g { SELECT (COUNT(*) AS ?n) { ?r prov:wasDerivedFrom ?w } } }", k)
     table["zeros"] = (work["PREFIX"] + "SELECT ?g ?n { " + inside +
                       " GRAPH ?g { SELECT (COUNT(*) AS ?n) { ?r b:absent ?w } } }", k)
     # Only generated RDF terms occur in the selected joins. The physical
@@ -147,7 +153,37 @@ def report(**fields):
     print(json.dumps(fields, ensure_ascii=False), flush=True)
 
 
-def measure(endpoint, name, table, repeats, observed):
+def check_graphs(raw, label, n, k):
+    if label not in ("first", "firstString", "localCount", "zeros"):
+        return None
+    rows = json.loads(raw)["results"]["bindings"]
+    by_graph = {r.get("g", {}).get("value"): r for r in rows}
+    if len(rows) != k or len(by_graph) != k:
+        return "expected one row per graph"
+    for j in range(k):
+        graph = f"urn:bench:g{j}"
+        row = by_graph.get(graph)
+        if not row:
+            return f"no answer for {graph}"
+        members = range(j, n, k)
+        if label in ("first", "firstString"):
+            got = row.get("r", {}).get("value")
+            candidates = [f"urn:bench:r{i}" for i in members]
+            # SPARQL does not define a total order between IRIs. For
+            # STR(?r), require the actual minimum in codepoint order.
+            if got not in candidates:
+                return f"{got} was never in {graph}"
+            if label == "firstString" and got != min(candidates):
+                return f"first in {graph}: expected {min(candidates)}, got {got}"
+        else:
+            got = row.get("n", {}).get("value")
+            want = 0 if label == "zeros" else len(members)
+            if got != str(want):
+                return f"count in {graph}: expected {want}, got {got}"
+    return None
+
+
+def measure(endpoint, name, table, opts, observed, problems):
     port, path, auth = endpoint
     headers = {**auth, "Accept": JSON, "Content-Type": "application/sparql-query",
                "Accept-Encoding": "identity"}
@@ -156,7 +192,8 @@ def measure(endpoint, name, table, repeats, observed):
         for label, (query, count) in table.items():
             body = query.encode()
             times = []
-            for i in range(repeats + 1):
+            reason = None
+            for i in range(opts.repeats + 1):
                 start = time.perf_counter_ns()
                 client.request("POST", path, body, headers)
                 reply = client.getresponse()
@@ -165,10 +202,17 @@ def measure(endpoint, name, table, repeats, observed):
                 if reply.status != 200 or reply.getheader("Content-Type", "").split(";")[0] != JSON:
                     raise ValueError((name, label, reply.status, raw[:220]))
                 rows, digest = signature(raw)
+                reason = check_graphs(raw, label, opts.records, opts.graphs)
                 if count is not None and rows != count:
-                    raise ValueError((name, label, "rows", rows, count))
-                if observed.setdefault(label, digest) != digest:
-                    raise ValueError((name, label, "solution multiset differs"))
+                    reason = f"expected {count} rows, got {rows}"
+                if reason is None and observed.setdefault(label, digest) != digest:
+                    reason = "solution multiset differs"
+                if reason:
+                    problems.add(label)
+                    report(server=name, query=label, error=reason, repetition=i)
+                    break
+            if label in problems:
+                continue
             report(server=name, query=label, rows=rows, bytes=len(raw), sha256=digest,
                    first_ms=times[0], median_ms=statistics.median(times[1:]), repeated_ms=times[1:])
     finally:
@@ -214,12 +258,17 @@ def main():
             for update in batches:
                 db.update(update)
         signatures = {}
+        problems = set()
         for name in order:
             start = time.perf_counter_ns()
             with (fuseki(jena, java, jar) if name == "fuseki" else garden(cell, binary, opts.pages)) as endpoint:
                 report(server=name, ready_ms=round((time.perf_counter_ns() - start) / 1e6, 3))
-                measure(endpoint, name, chosen, opts.repeats, signatures)
-        report(compared=len(signatures), ok=True)
+                measure(endpoint, name, chosen, opts, signatures, problems)
+        # A result printed before its comparison partner ran may now be
+        # ineligible too. Only matched queries contribute comparable times.
+        report(compared=len(chosen) - len(problems), rejected=sorted(problems), ok=not problems)
+        if problems:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

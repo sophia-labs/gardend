@@ -3396,7 +3396,7 @@
     },
     {
       "name": "rdf_load",
-      "description": "Load RDF data into a local graph.",
+      "description": "Add RDF to a graph. By default, load one graph into targetGraphIri or the user layer. Set preserveGraphs to keep the default and named graphs in a dataset. Set rejectNormalizedLiterals to refuse a change to any parsed literal before loading. quadCount gives the resulting store total.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -3419,6 +3419,14 @@
           },
           "targetGraphIri": {
             "type": "string"
+          },
+          "preserveGraphs": {
+            "type": "boolean",
+            "description": "Use each input quad's graph, including the unnamed default. Omit targetGraphIri. Reserved graphs are refused."
+          },
+          "rejectNormalizedLiterals": {
+            "type": "boolean",
+            "description": "Check parsed literal terms against the storage encoder, including nested objects. Refuse the entire input on a difference."
           }
         }
       }

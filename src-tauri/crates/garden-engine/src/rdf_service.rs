@@ -1,3 +1,6 @@
+mod load_options;
+pub use load_options::{RdfLoadOptions, RdfLoadReceipt};
+
 use crate::app_runtime::AppHandle;
 #[cfg(any(test, feature = "test-support"))]
 use crate::document_service::{
@@ -90,7 +93,9 @@ pub fn mcp_local_rdf_load(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
-    let result = load_rdf_service(app, rdf_load_input_from_mcp_args(arguments))?;
+    let options = RdfLoadOptions::deserialize(arguments)
+        .map_err(|e| AppError::validation(format!("invalid RDF load options: {e}")))?;
+    let result = options.load(app, rdf_load_input_from_mcp_args(arguments))?;
     serde_json::to_value(result)
         .map_err(|error| AppError::serialization(format!("serialize rdf load result: {error}")))
 }
@@ -448,6 +453,25 @@ mod tests {
                 0,
                 "no RDF request has run against this store yet"
             );
+
+            for (field, target) in [
+                ("rejectNormalizedLiterals", serde_json::Value::Null),
+                ("preserveGraphs", serde_json::json!("urn:other")),
+            ] {
+                let result = mcp_local_rdf_load(
+                    app.clone(),
+                    &serde_json::json!({
+                        "graphId": graph_id, "format": "nq",
+                        "preserveGraphs": true, "rejectNormalizedLiterals": true,
+                        "targetGraphIri": target,
+                        "data": r#"<urn:a> <urn:p> "001"^^<http://www.w3.org/2001/XMLSchema#integer> <urn:g> ."#,
+                    }),
+                );
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), crate::app_error::AppErrorKind::Validation);
+                assert!(error.message_ref().contains(field));
+                assert_eq!(crate::rdf_seed_service::reseed_count(&store_path), 0);
+            }
 
             let reserved_input = RdfLoadInput {
                 graph_id: graph_id.to_string(),

@@ -6,6 +6,7 @@ use crate::{
     multipart_pending_upload::stream_field_to_pending_upload,
     paths::{cleanup_pending_upload_file, existing_graph_dir},
     rdf_import_service::{detect_rdf_import_mime, import_rdf_into_graph},
+    rdf_service::RdfLoadOptions,
     runtime_config::LOCAL_UPLOAD_MAX_BYTES,
     storage::read_bytes,
 };
@@ -15,6 +16,17 @@ use axum::{
     response::Response,
 };
 use std::{path::PathBuf, sync::Arc};
+
+// A trailing field can refuse the import, or the client can disconnect
+// while that field is read. Keep the completed file owned until its bytes
+// have been copied, and remove it on every error and cancellation path.
+struct StagedRdf(PathBuf);
+
+impl Drop for StagedRdf {
+    fn drop(&mut self) {
+        cleanup_pending_upload_file(&self.0);
+    }
+}
 
 pub(super) async fn loopback_hosted_import_rdf(
     State(state): State<Arc<LoopbackState>>,
@@ -32,7 +44,9 @@ pub(super) async fn loopback_hosted_import_rdf(
 
     let mut filename: Option<String> = None;
     let mut format_override: Option<String> = None;
-    let mut pending_path: Option<PathBuf> = None;
+    let mut preserve = None;
+    let mut strict = None;
+    let mut staged = None;
     let mut size_bytes: usize = 0;
 
     loop {
@@ -64,9 +78,7 @@ pub(super) async fn loopback_hosted_import_rdf(
                 Ok(upload) => upload,
                 Err(error) => return loopback_error(error.status, &error.message),
             };
-            if let Some(previous_path) = pending_path.replace(upload.path) {
-                cleanup_pending_upload_file(&previous_path);
-            }
+            staged = Some(StagedRdf(upload.path));
             filename = Some(field_filename);
             size_bytes = upload.bytes_written;
             continue;
@@ -81,6 +93,22 @@ pub(super) async fn loopback_hosted_import_rdf(
                 )
             }
         };
+        let field_option = match name.as_str() {
+            "preserveGraphs" => Some(&mut preserve),
+            "rejectNormalizedLiterals" => Some(&mut strict),
+            _ => None,
+        };
+        if let Some(slot) = field_option {
+            let value = text.parse::<bool>().ok();
+            if slot.is_some() || value.is_none() {
+                return loopback_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("expected one true or false for {name}"),
+                );
+            }
+            *slot = value;
+            continue;
+        }
         if text.is_empty() {
             continue;
         }
@@ -89,29 +117,31 @@ pub(super) async fn loopback_hosted_import_rdf(
         }
     }
 
-    let Some(pending_path) = pending_path else {
+    let options = RdfLoadOptions {
+        preserve_graphs: preserve.unwrap_or(false),
+        reject_normalized_literals: strict.unwrap_or(false),
+    };
+    let Some(file) = staged else {
         return loopback_error(StatusCode::BAD_REQUEST, "missing multipart file field");
     };
     if size_bytes == 0 {
-        cleanup_pending_upload_file(&pending_path);
         return loopback_error(StatusCode::BAD_REQUEST, "Empty file uploaded");
     }
     let filename = filename.unwrap_or_else(|| "import.rdf".to_string());
     let mime_type = match detect_rdf_import_mime(&filename, format_override) {
         Ok(mime_type) => mime_type,
         Err(error) => {
-            cleanup_pending_upload_file(&pending_path);
             return loopback_error(StatusCode::BAD_REQUEST, &error);
         }
     };
-    let bytes = match read_bytes(&pending_path) {
+    let bytes = match read_bytes(&file.0) {
         Ok(bytes) => bytes,
         Err(error) => {
-            cleanup_pending_upload_file(&pending_path);
             return loopback_app_error(error);
         }
     };
 
+    drop(file);
     let started_at_ms = epoch_millis();
     // Recorded in the source ledger on a graph under source authority
     // (`source_sync::record_authored_write`); unchanged elsewhere.
@@ -122,10 +152,11 @@ pub(super) async fn loopback_hosted_import_rdf(
         &graph_id,
         "rdfImport",
         crate::source_sync::AuthoredScope::UserGraphs,
-        async { import_rdf_into_graph(writer, import_graph_id, filename, mime_type, bytes) },
+        async {
+            import_rdf_into_graph(writer, import_graph_id, filename, mime_type, bytes, options)
+        },
     )
     .await;
-    cleanup_pending_upload_file(&pending_path);
     let record = match state.jobs.insert_finished(
         "import_rdf",
         Some(graph_id),

@@ -81,7 +81,7 @@ export const responseSchemaByRoute = {
   'POST /api/graphs/update': 'MutationResult',
   'POST /graphs/query': 'SparqlQueryResult',
   'POST /graphs/update': 'MutationResult',
-  'POST /api/rdf/load': 'MutationResult',
+  'POST /api/rdf/load': 'RdfLoadReceipt',
   'POST /api/rdf/dump': 'RdfDumpResult',
   'POST /api/crdt/operations': 'CrdtOperationResult',
   'GET /api/semantic/model/status': 'SemanticModelStatus',

@@ -7,6 +7,8 @@ RDF permits both a description and a statement about an unasserted triple.
 See [RDF 1.2 Concepts](https://www.w3.org/TR/rdf12-concepts/#section-triple-terms)
 and the [W3C dataset note](https://www.w3.org/TR/rdf11-datasets/).
 
+For data entry, see [Importing sources without merging them](rdf-datasets.md).
+
 ## Queries you can try
 
 Run this update in a disposable Garden. The prefixes name two independent graphs.
@@ -418,12 +420,13 @@ proofs as failures and prints axiom dependencies.
 | Pattern | Each choice of bound positions yields exactly the required prefix predicate. Projection preserves the number and positions of rows. |
 | GraphPage | Strict seek, upper bound with carry, full suffix, graph multiplicity, contiguous page splits and partial-group resume. |
 | Statement | Product cardinality, typed and untyped descriptions, embedded terms, assertion checks and independence from other graphs. |
-| GraphScope | Late name binding for independent groups, OPTIONAL, local slices, marker counts and empty DISTINCT counts. Disjoint MINUS and identity paths with visible graphs. |
+| GraphScope | Late name binding for independent groups, OPTIONAL, scalar filters, sorted slices, source membership, marker counts and empty DISTINCT counts. Disjoint MINUS and identity paths with visible graphs. |
 | GraphRouting | Routing is idempotent, preserves triples and mixed destinations, and checks the resulting names. |
 | PageCache | Under arbitrary retirement, replay and replacement a hit gives the answer for that key. Public requests miss. |
 | PageFile | A successful append yields the new frame and preserves every earlier valid slice. Permit bounds imply a byte bound. The replacement policy always has an eligible victim and chooses the oldest one. |
 | Witness | An exact SPOG range preserves which named graphs assert each reported triple, including multiplicity under projection. |
 | Attribution | One fresh variable joined on the same graph, report and property preserves the projected bag when the inner loops swap. Multiplicity is a product. |
+| DatasetLoad | Per-term round trips distribute across the preflight batches. One forbidden destination or changed parsed literal rejects the entire input. |
 | NamedClear | Draining positive-width batches terminates and removes every selected quad while preserving empty graph names. The size of the catalogue cannot measure progress. |
 | NamedSlice | Both sides of the join respect the graph set. The user slice and page offsets compose on a cold scan and after resume. A next page exists exactly when both the source and the slice have another row. |
 | Tally | Group counts agree with selecting matching solutions. Repeated input ranges retain multiplicity and an empty implicit group has count zero. |

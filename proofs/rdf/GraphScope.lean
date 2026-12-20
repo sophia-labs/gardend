@@ -117,6 +117,51 @@ theorem slice_exact (visible : List Term) (ordered : Term → List (Row Term Pay
   rw [← late_exact]
   simp only [localSlice, late, tag, List.map_take, List.map_drop]
 
+/-- A scalar expression sees just the public columns of its row. The
+definition covers arbitrary deterministic filters and sort expressions.
+The particular comparison (including its policy on ties) is a parameter. -/
+def selectHere (rows : List (Row Term Payload))
+    (keep : Row Term Payload → Bool)
+    (le : Row Term Payload → Row Term Payload → Bool)
+    (start size : Nat) :=
+  (((rows.filter keep).mergeSort le).drop start).take size
+
+omit [DecidableEq Term] in
+/-- Tagging a source before scalar filtering, sorting and slicing leaves
+the ordered bag for that source unchanged, even with equal sort keys. -/
+theorem scalar_carrier (g : Term) (rows : List (Row Term Payload))
+    (keep : Row Term Payload → Bool)
+    (le : Row Term Payload → Row Term Payload → Bool)
+    (start size : Nat) :
+    let tagged := (rows.map (Prod.mk g)).filter (fun pair => keep pair.2)
+    let sorted := tagged.mergeSort (fun a b => le a.2 b.2)
+    (sorted.drop start).take size =
+      (selectHere rows keep le start size).map (Prod.mk g) := by
+  dsimp only [selectHere]
+  rw [List.filter_map, List.map_take, List.map_drop]
+  have sort_eq := List.map_mergeSort (l := rows.filter keep)
+    (f := Prod.mk g) (r := le) (s := fun a b => le a.2 b.2)
+    (fun _ _ _ _ => rfl)
+  rw [sort_eq]
+  rfl
+
+/-- In particular every reported payload comes from that graph itself.
+Enumerating names after a global LIMIT does not have this property. -/
+theorem source_owns_row (visible : List Term) (rows : Term → List (Row Term Payload))
+    (keep : Row Term Payload → Bool)
+    (le : Row Term Payload → Row Term Payload → Bool)
+    (start size : Nat) (g : Term) (p : Payload)
+    (shown : (g, p) ∈ graph visible
+      (fun h => selectHere (rows h) keep le start size)) :
+    g ∈ visible ∧ ((none, p) ∈ rows g ∨ (some g, p) ∈ rows g) := by
+  rw [← late_exact] at shown
+  obtain ⟨visible_g, from_g⟩ := visible_only _ _ _ _ shown
+  have original : ∀ r ∈ selectHere (rows g) keep le start size, r ∈ rows g := by
+    intro r member
+    have sorted := List.mem_of_mem_drop (List.mem_of_mem_take member)
+    exact (List.mem_filter.mp (List.mem_mergeSort.mp sorted)).1
+  exact ⟨visible_g, Or.imp (original _) (original _) from_g⟩
+
 /-- In particular the empty input of a visible source still contributes
 one ungrouped COUNT row. A missing source contributes none. -/
 theorem count_all (visible : List Term) (rows : Term → List Payload) :
@@ -237,6 +282,8 @@ theorem distinct_count [DecidableEq Payload] (rows : List Payload) :
 #print axioms path_unique
 #print axioms path_in_graph
 #print axioms slice_exact
+#print axioms scalar_carrier
+#print axioms source_owns_row
 #print axioms count_all
 #print axioms disjoint_minus
 #print axioms independent

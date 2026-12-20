@@ -209,7 +209,7 @@ fn normalize(p: &mut P, names: &mut BTreeSet<String>, next: &mut usize, in_named
         }
         P::Project { inner, .. } | P::Distinct { inner } => normalize(inner, names, next, in_named),
         P::OrderBy { inner, expression } => {
-            normalize(inner, names, next, in_named) && order_variables(expression)
+            normalize(inner, names, next, in_named) && local_order(expression)
         }
         P::Reduced { inner } | P::Slice { inner, .. } => normalize(inner, names, next, in_named),
         P::Group {
@@ -289,25 +289,23 @@ fn basic(p: &P) -> bool {
     matches!(p, P::Bgp { patterns } if !patterns.is_empty())
 }
 
-fn order_variables(order: &[OrderExpression]) -> bool {
+fn local_order(order: &[OrderExpression]) -> bool {
     use OrderExpression::{Asc, Desc};
-    order
-        .iter()
-        .all(|o| matches!(o, Asc(E::Variable(_)) | Desc(E::Variable(_))))
+    order.iter().all(|o| match o {
+        Asc(expr) | Desc(expr) => local_scalar(expr),
+    })
 }
 
 /// The outer GRAPH owns this SELECT and its modifiers. Accept a local
-/// basic pattern with filters, variable ordering, projection and counts.
+/// basic pattern with scalar filters, ordering, projection and counts.
 /// A deeper SELECT, SERVICE, path or nested GRAPH has its own scope.
 fn local_input(inner: &P) -> bool {
     use spargebra::algebra::{AggregateExpression as A, AggregateFunction as F};
     match inner {
-        P::OrderBy { inner, expression } => order_variables(expression) && local_input(inner),
+        P::OrderBy { inner, expression } => local_order(expression) && local_input(inner),
         P::Extend {
-            inner,
-            expression: E::Variable(_),
-            ..
-        } => local_input(inner),
+            inner, expression, ..
+        } => local_scalar(expression) && local_input(inner),
         P::Group {
             inner, aggregates, ..
         } => {
@@ -323,12 +321,17 @@ fn local_input(inner: &P) -> bool {
                 )
             }) && local_input(inner)
         }
-        P::Filter { inner, expr } => local_filter(expr) && local_input(inner),
+        P::Filter { inner, expr } => local_scalar(expr) && local_input(inner),
         _ => basic(inner),
     }
 }
 
-fn local_filter(e: &E) -> bool {
+/// A scalar sees only the row supplied by this graph. The fresh private
+/// carrier cannot occur in a client expression. Keep graph-dependent
+/// EXISTS, volatile calls and extensions outside this rewrite. In particular
+/// ORDER BY STR(?x) must retain its graph exactly like ORDER BY ?x.
+fn local_scalar(e: &E) -> bool {
+    use spargebra::algebra::Function;
     match e {
         E::Variable(_) | E::NamedNode(_) | E::Literal(_) | E::Bound(_) => true,
         E::Equal(a, b)
@@ -338,9 +341,27 @@ fn local_filter(e: &E) -> bool {
         | E::GreaterOrEqual(a, b)
         | E::LessOrEqual(a, b)
         | E::And(a, b)
-        | E::Or(a, b) => local_filter(a) && local_filter(b),
-        E::Not(e) => local_filter(e),
-        _ => false,
+        | E::Add(a, b)
+        | E::Subtract(a, b)
+        | E::Multiply(a, b)
+        | E::Divide(a, b)
+        | E::Or(a, b) => local_scalar(a) && local_scalar(b),
+        E::Not(e) | E::UnaryPlus(e) | E::UnaryMinus(e) => local_scalar(e),
+        E::In(value, list) => local_scalar(value) && list.iter().all(local_scalar),
+        E::If(cond, yes, no) => local_scalar(cond) && local_scalar(yes) && local_scalar(no),
+        E::Coalesce(list) => list.iter().all(local_scalar),
+        E::FunctionCall(f, args) => {
+            !matches!(
+                f,
+                Function::BNode
+                    | Function::Rand
+                    | Function::Now
+                    | Function::Uuid
+                    | Function::StrUuid
+                    | Function::Custom(_)
+            ) && args.iter().all(local_scalar)
+        }
+        E::Exists(_) => false,
     }
 }
 

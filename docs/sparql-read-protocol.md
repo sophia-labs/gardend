@@ -73,6 +73,12 @@ The engine requires its lease and checks the bound graph and operation
 again. A public link or a direct engine path cannot opt in. Locally, an
 optional door address and the token's graph set must also agree with the path.
 
+- [Base IRI](https://www.w3.org/TR/sparql11-protocol/#base-iri). A
+  relative IRI in a query resolves against the authorized service URL,
+  without the query string. The HTTP Host header does not supply the
+  address. An explicit `BASE` in the query takes precedence. A relative
+  `BASE` resolves against the service URL first. Use absolute IRIs when
+  moving a query between workspaces.
 - [Query protocol](https://www.w3.org/TR/sparql11-protocol/#query-operation).
   Submit exactly one UTF-8 query. A form uses
   `application/x-www-form-urlencoded` and a `query` field. A direct POST

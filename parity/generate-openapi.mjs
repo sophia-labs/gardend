@@ -1275,6 +1275,19 @@ const components = {
         warnings: { type: 'array', items: { type: 'string' } },
       },
     },
+    RdfLoadReceipt: {
+      type: 'object',
+      required: ['ok', 'quadCount'],
+      properties: {
+        ok: { type: 'boolean' },
+        quadCount: { type: 'integer', description: 'Total quads in the store after the load.' },
+        datasetMode: { type: 'boolean', description: 'Present and true for preserveGraphs.' },
+        checkedLiterals: {
+          type: 'integer', minimum: 0,
+          description: 'Parsed literal occurrences verified before the load. Present for rejectNormalizedLiterals.',
+        },
+      },
+    },
     RdfLoadRequest: {
       type: 'object',
       required: ['graphId', 'data', 'format'],
@@ -1284,6 +1297,14 @@ const components = {
         format: { type: 'string' },
         baseIri: { type: 'string' },
         targetGraphIri: { type: 'string' },
+        preserveGraphs: {
+          type: 'boolean', default: false,
+          description: 'Keep each quad in its supplied graph, including the default. Omit targetGraphIri.',
+        },
+        rejectNormalizedLiterals: {
+          type: 'boolean', default: false,
+          description: 'Refuse the entire load if storage would change a parsed literal.',
+        },
       },
     },
     RdfDumpRequest: {
@@ -1303,6 +1324,14 @@ const components = {
         format: {
           type: ['string', 'null'],
           description: 'Optional RDF MIME type override such as text/turtle or application/trig.',
+        },
+        preserveGraphs: {
+          type: 'boolean', default: false,
+          description: 'Keep each quad in its supplied graph, including the default.',
+        },
+        rejectNormalizedLiterals: {
+          type: 'boolean', default: false,
+          description: 'Refuse the entire load if storage would change a parsed literal.',
         },
       },
       additionalProperties: true,

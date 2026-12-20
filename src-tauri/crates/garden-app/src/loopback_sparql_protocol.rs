@@ -90,6 +90,9 @@ async fn respond(state: &LoopbackState, graph: String, request: Request, route: 
         return loopback_error(StatusCode::BAD_REQUEST, &message);
     }
 
+    let Ok(endpoint) = oxigraph::model::NamedNode::new(uri) else {
+        return loopback_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid service URL");
+    };
     let (parts, body) = request.into_parts();
     let search = parts.uri.query().unwrap_or_default();
     let max = input::MAX_REQUEST_BYTES.saturating_sub(search.len());
@@ -114,9 +117,6 @@ async fn respond(state: &LoopbackState, graph: String, request: Request, route: 
             Err((status, message)) => return loopback_error(status, message),
         },
         Route::Query if method == Method::GET && search.is_empty() && body.is_empty() => {
-            let Ok(endpoint) = oxigraph::model::NamedNode::new(uri) else {
-                return loopback_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid service URL");
-            };
             Read::Description {
                 endpoint,
                 format: choices.graph,
@@ -128,7 +128,11 @@ async fn respond(state: &LoopbackState, graph: String, request: Request, route: 
                 Err((status, message)) => return loopback_error(status, message),
             };
             Read::Query(ProtocolQuery {
-                text: input.text,
+                // SPARQL Protocol §2.3. The service supplies a base before
+                // the prologue. Any client BASE then takes precedence. Use
+                // only the checked endpoint, never Host, search or request
+                // text. Its serialized IRI is part of the exact cache key.
+                text: format!("BASE {endpoint}\n{}", input.text),
                 dataset: input.dataset,
                 solutions: choices.solutions,
                 graph: choices.graph,
