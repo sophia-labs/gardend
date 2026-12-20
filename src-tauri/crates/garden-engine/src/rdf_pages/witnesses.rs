@@ -146,6 +146,82 @@ fn source_join_matches_both_reifications_with_or_without_a_local_assertion() {
     evict_graph_store(dir.path()).unwrap();
 }
 
+fn add_attributes(store: &Store) {
+    SparqlEvaluator::new()
+        .parse_update(
+            r#"INSERT DATA {
+            GRAPH <urn:catalogue> {
+              <urn:r> <urn:source> <urn:edition>, "citation"@en .
+              <urn:other> <urn:source> <urn:no_report> .
+            }
+            GRAPH <urn:c> { <urn:r> <urn:source> <urn:archive> . }
+            GRAPH <urn:a> { <urn:r> <urn:source> <urn:no_report> . }
+            <urn:r> <urn:source> <urn:not_named> .
+        }"#,
+        )
+        .unwrap()
+        .on_store(store)
+        .execute()
+        .unwrap();
+}
+
+#[test]
+fn attribution_preserves_report_scope_and_multiplies_witnesses_even_when_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_graph_store(dir.path()).unwrap();
+    populate(&store);
+    add_attributes(&store);
+    for (body, descriptions) in [(STAR, 37), (TERM, 11)] {
+        let report = format!("GRAPH ?g {{ ?r <urn:source> ?src . {body} }}");
+        let check = "GRAPH ?w { ?s ?p ?o }";
+        compare(
+            &store,
+            &format!("{RDF} SELECT * {{ {report} }}"),
+            descriptions,
+        );
+        // Six assertion matches for the catalogue report × two attributions,
+        // and one for the other report. Same IRI in a third graph has none.
+        compare(
+            &store,
+            &format!("{RDF} SELECT * {{ {report} {check} }}"),
+            13,
+        );
+        compare(
+            &store,
+            &format!("{RDF} SELECT ?r {{ {check} {report} }}"),
+            13,
+        );
+        compare(&store, &format!("{RDF} SELECT ?o FROM NAMED <urn:catalogue> FROM NAMED <urn:a> {{ {report} {check} }}"), 8);
+        let local = format!("GRAPH ?g {{ {body} ; <urn:source> ?src . ?s ?p ?o }}");
+        compare(&store, &format!("{RDF} SELECT ?src ?g {{ {local} }}"), 2);
+        compare(
+            &store,
+            &format!("{RDF} SELECT ?w ?src {{ {local} {check} }}"),
+            8,
+        );
+        compare(
+            &store,
+            &format!(
+                "{RDF} SELECT ?src {{ VALUES ?g {{ <urn:catalogue> <urn:catalogue> }} {local} }}"
+            ),
+            4,
+        );
+        for extra in [
+            "?r <urn:source> ?w",
+            "?r <urn:source> ?s",
+            "?r <urn:source> ?g",
+            "?x <urn:source> ?src",
+            "?r ?meta ?src",
+            "?r <urn:source> <urn:edition>",
+            "?r <urn:source> ?src . ?r <urn:date> ?when",
+        ] {
+            let q = format!("{RDF} SELECT ?r {{ GRAPH ?g {{ {body} . {extra} }} {check} }}");
+            assert!(!matches!(plan::plan(&q), Some(Plan::Scan(_))), "{q}");
+        }
+    }
+    evict_graph_store(dir.path()).unwrap();
+}
+
 #[test]
 fn a_source_probe_never_drops_extra_conditions_or_correlation() {
     for report in [STAR, TERM] {
@@ -281,6 +357,7 @@ fn count_reduction_observes_bag_keys_scope_cancellation_and_empty_groups() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_graph_store(dir.path()).unwrap();
     populate(&store);
+    add_attributes(&store);
     let check = |body: &str, expected: bool| {
         let query = format!("{RDF} {body}");
         let mut parsed = crate::named_graph_algebra::parse(&query).unwrap();
@@ -301,6 +378,8 @@ fn count_reduction_observes_bag_keys_scope_cancellation_and_empty_groups() {
     for form in [STAR, TERM] {
         let description = format!("GRAPH ?g {{ {form} }}");
         let join = format!("{description} GRAPH ?w {{ ?s ?p ?o }}");
+        let attributed =
+            format!("GRAPH ?g {{ {form} ; <urn:source> ?src }} GRAPH ?w {{ ?s ?p ?o }}");
         for text in [
             format!("SELECT (COUNT(*) AS ?n) WHERE {{ {description} }}"),
             format!("SELECT ?g (COUNT(?o) AS ?n) WHERE {{ {description} }} GROUP BY ?g"),
@@ -308,6 +387,8 @@ fn count_reduction_observes_bag_keys_scope_cancellation_and_empty_groups() {
                 "SELECT ?g (COUNT(?w) AS ?n) WHERE {{ {join} }} GROUP BY ?g ORDER BY ?g LIMIT 1"
             ),
             format!("SELECT (COUNT(?g) AS ?n) WHERE {{ {join} }}"),
+            format!("SELECT (COUNT(?src) AS ?n) WHERE {{ {attributed} }}"),
+            format!("SELECT ?g (COUNT(*) AS ?n) WHERE {{ {attributed} }} GROUP BY ?g"),
         ] {
             check(&text, true);
         }

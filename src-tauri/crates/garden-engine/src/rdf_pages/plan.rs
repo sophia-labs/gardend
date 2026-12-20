@@ -32,6 +32,7 @@ pub(super) struct Scan {
     pub predicate: Slot,
     pub object: Object,
     pub join: Option<super::statements::Join>,
+    pub attribute: Option<super::statements::Attribute>,
 }
 
 /// An RDF 1.2 triple term is unpacked at the existing index position.
@@ -231,16 +232,13 @@ fn scan(
     variables: Vec<String>,
     assertion: Option<(&spargebra::term::Variable, &spargebra::term::TriplePattern)>,
 ) -> Option<Scan> {
-    use super::statements::{Embedded, Join as Reification};
-    let (pattern, join, asserted) = match patterns {
-        [t] => (t, None, false),
-        [a, b] if Embedded::describes(a, b) => (a, None, true),
-        [a, b] if Embedded::describes(b, a) => (b, None, true),
-        _ => {
-            let (anchor, checks) = Reification::recognize(patterns)?;
-            (anchor, Some(checks), false)
-        }
-    };
+    use super::statements::{Embedded, Shape};
+    let Shape {
+        anchor: pattern,
+        join,
+        asserted,
+        attribute,
+    } = Shape::recognize(patterns)?;
     let witness = if let Some((variable, triple)) = assertion {
         let matches = match &join {
             Some(join) => join.describes(pattern, triple),
@@ -295,6 +293,9 @@ fn scan(
         Object::Simple(_) => (),
         Object::Triple(t) => t.variables(&mut expected),
     }
+    if let Some(a) = &attribute {
+        expected.push(a.variable.as_str());
+    }
     if let Some(w) = witness.as_deref() {
         expected.push(w);
     }
@@ -330,5 +331,6 @@ fn scan(
         predicate,
         object,
         join,
+        attribute,
     })
 }

@@ -97,8 +97,8 @@ def canonical(state):
     return sorted(state["names"]), frozenset(data)
 
 
-def control(case):
-    store = ox.Store()
+def control(case, path=None):
+    store = ox.Store(path)
     for name in case["before"]["names"]:
         store.add_graph(ox.NamedNode(name))
     store.load(case["before"]["data"], format=ox.RdfFormat.N_QUADS)
@@ -154,6 +154,10 @@ def main():
     for name, case in cases.items():
         expected = canonical(case["expected"])
         record = {"policy": case["policy"], "upstream": canonical(control(case)) == expected}
+        # The upstream in-memory and RocksDB writers have different CLEAR
+        # implementations. Use a fresh disk database for every manifest.
+        with tempfile.TemporaryDirectory(prefix="rdf-update-control-") as tmp:
+            record["upstream_disk"] = canonical(control(case, tmp)) == expected
         product = canonical(product_expected(case))
         if actual:
             result = actual["cases"][name]
@@ -170,7 +174,10 @@ def main():
     if args.results:
         with args.results.open("x") as report:
             json.dump(summary, report, indent=2, sort_keys=True)
-    for mode in ("upstream",) if not actual else ("upstream", "engine", "strict", "contract"):
+    modes = ("upstream", "upstream_disk")
+    if actual:
+        modes += ("engine", "strict", "contract")
+    for mode in modes:
         print(mode, sum(r[mode] for r in tests.values()), "/", len(tests))
     if actual:
         print("Negative syntax", sum(rejected.values()), "/", len(syntax))

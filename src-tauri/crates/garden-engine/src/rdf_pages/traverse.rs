@@ -9,9 +9,9 @@ use oxigraph::{
     store::{NamedGraphPosition, NamedGraphRange, Store},
 };
 
-// At most graph + subject + predicate + three embedded components + witness.
+// At most graph + subject + predicate + three embedded components + witness + attribute.
 // The planner rejects any projection larger than this fixed array.
-pub(super) const MAX_BINDINGS: usize = 7;
+pub(super) const MAX_BINDINGS: usize = 8;
 
 pub(crate) struct Bindings<'a> {
     scan: &'a Scan,
@@ -119,7 +119,8 @@ impl Traversal<'_> {
                         &oxigraph::model::Term,
                         &oxigraph::model::Term,
                     )>,
-                     witness: Option<&oxigraph::model::NamedOrBlankNode>| {
+                     witness: Option<&oxigraph::model::NamedOrBlankNode>,
+                     attr: Option<&oxigraph::model::Term>| {
                         if let Some(allowed) = &plan.witness_names {
                             let Some(oxigraph::model::NamedOrBlankNode::NamedNode(name)) = witness
                             else {
@@ -154,6 +155,9 @@ impl Traversal<'_> {
                         if let (Some(variable), Some(source)) = (&plan.witness, witness) {
                             row.put(variable, source);
                         }
+                        if let (Some(property), Some(value)) = (&plan.attribute, attr) {
+                            row.put(&property.variable, value);
+                        }
                         if let Some((join, s, o)) = extra {
                             row.put(&join.subject, s);
                             row.put(&join.object, o);
@@ -167,22 +171,40 @@ impl Traversal<'_> {
                         // valid solution cannot justify another cursor.
                         Some(emitted) != remaining
                     };
-                let consumed = match &plan.join {
-                    Some(join) => join.visit(
-                        self,
-                        &snapshot,
-                        &position,
-                        &quad,
-                        plan.witness.is_some(),
-                        |s, o, g| emit(Some((join, s, o)), g),
-                    )?,
-                    None if plan.witness.is_some() => {
-                        let (_, triple) = embedded.ok_or("missing embedded statement")?;
-                        statements::sources(self, &snapshot, triple.as_ref(), |g| {
-                            emit(None, Some(g))
-                        })?
+                // The cursor's in_group counts *emitted solutions*, across
+                // both attribute values and witnesses of a single anchor.
+                let mut expand = |attr: Option<&oxigraph::model::Term>| -> Result<bool, String> {
+                    match &plan.join {
+                        Some(join) => join.visit(
+                            self,
+                            &snapshot,
+                            &position,
+                            &quad,
+                            plan.witness.is_some(),
+                            |s, o, g| emit(Some((join, s, o)), g, attr),
+                        ),
+                        None if plan.witness.is_some() => {
+                            let (_, triple) = embedded.ok_or("missing embedded statement")?;
+                            statements::sources(self, &snapshot, triple.as_ref(), |g| {
+                                emit(None, Some(g), attr)
+                            })
+                        }
+                        None => Ok(emit(None, None, attr)),
                     }
-                    None => emit(None, None),
+                };
+                let consumed = if let Some(attr) = &plan.attribute {
+                    let mut done = true;
+                    for value in snapshot.objects(&position, attr.property.as_ref()) {
+                        self.check()?;
+                        let value = value.map_err(|e| format!("read SPARQL solution: {e}"))?;
+                        if !expand(Some(&value))? {
+                            done = false;
+                            break;
+                        }
+                    }
+                    done
+                } else {
+                    expand(None)?
                 };
                 if let Some(error) = failed.take() {
                     return Err(error);

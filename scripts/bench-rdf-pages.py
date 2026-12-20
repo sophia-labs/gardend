@@ -161,10 +161,22 @@ def witness_workloads(n, k, embedded):
               "?r a rdf:Statement ; rdf:subject ?s ; rdf:predicate ?p ; rdf:object ?o")
     rows = n + (n - (n + 3) // 4) + (n + 4) // 5
     body = "GRAPH ?g { " + report + " } GRAPH ?w { ?s ?p ?o }"
+    attributed = "GRAPH ?g { " + report + " ; prov:wasDerivedFrom ?source }"
+    verified = attributed + " GRAPH ?w { ?s ?p ?o }"
     # Every report occurs in proof1, every fifth in proof2, and three of
     # four in its own graph. Count only pairs that really occur.
     pairs = k + len({i % k for i in range(n) if i % 4}) + len({i % k for i in range(0, n, 5)})
     return {
+        "attribution": (PREFIX + "SELECT ?g ?r ?s ?p ?o ?source { " + attributed + " }", n),
+        "sourceWitness": (PREFIX + "SELECT ?g ?w ?o ?source { " + verified + " }", rows),
+        # One source can be cited repeatedly. DISTINCT on the report or
+        # citation term differs from counting matches of the two graphs.
+        "citedSources": (PREFIX + "SELECT ?g (COUNT(DISTINCT ?source) AS ?n) WHERE { " +
+                         verified + " } GROUP BY ?g ORDER BY ?g", k),
+        "distinctReports": (PREFIX + "SELECT ?w (COUNT(DISTINCT ?r) AS ?n) WHERE { " +
+                            body + " } GROUP BY ?w ORDER BY ?w",
+                            2 + len({i % k for i in range(n) if i % 4})),
+        "sourceCount": (PREFIX + "SELECT (COUNT(?source) AS ?n) WHERE { " + verified + " }", 1),
         "witnesses": (PREFIX + "SELECT ?r ?g ?w ?s ?p ?o WHERE { " + body + " }", rows),
         "witnessNames": (PREFIX + "SELECT ?w WHERE { " + body + " }", rows),
         "witnessTotal": (PREFIX + "SELECT (COUNT(*) AS ?n) WHERE { " + body + " }", 1),
@@ -199,6 +211,9 @@ def workloads(n, k, embedded=False):
     cap = " LIMIT 25000" if n * (width + 1) <= 25_000 else ""
     q["layers"] = (f"SELECT ?g (COUNT(*) AS ?n) {{ {values} GRAPH ?g {{ ?s ?p ?o }} }} "
                    "GROUP BY ?g ORDER BY DESC(?n) ?g", k)
+    q["subjectsByGraph"] = (
+        f"SELECT ?g (COUNT(DISTINCT ?s) AS ?n) {{ {values} GRAPH ?g {{ ?s ?p ?o }} }} "
+        "GROUP BY ?g ORDER BY DESC(?n) ?g", k)
     q["facets"] = (PREFIX + "SELECT ?item (COUNT(DISTINCT ?s) AS ?n) WHERE { "
                    "{ SELECT ?item ?s WHERE { " + values + " GRAPH ?g { ?s ?item ?o . "
                    "FILTER(!isLiteral(?o) && ?item != rdf:type) FILTER(isIRI(?s)) } }" + cap +

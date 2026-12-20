@@ -8,7 +8,84 @@ use oxigraph::{
     model::{vocab::rdf, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, QuadRef, Term, TripleRef},
     store::{NamedGraphPosition, NamedGraphSnapshot, StorageError},
 };
-use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern};
+use spargebra::term::{NamedNode, NamedNodePattern, TermPattern, TriplePattern};
+
+/// One additional fact about the report, e.g. prov:wasDerivedFrom ?source.
+/// The report and its attributes always belong to the SAME named graph.
+/// Distinct values matter even when the SELECT hides the attribution.
+pub(super) struct Attribute {
+    pub property: NamedNode,
+    pub variable: String,
+}
+
+pub(super) struct Shape<'a> {
+    pub anchor: &'a TriplePattern,
+    pub join: Option<Join>,
+    pub asserted: bool,
+    pub attribute: Option<Attribute>,
+}
+
+impl<'a> Shape<'a> {
+    pub fn recognize(patterns: &'a [TriplePattern]) -> Option<Self> {
+        if let [anchor] = patterns {
+            return Some(Self {
+                anchor,
+                join: None,
+                asserted: false,
+                attribute: None,
+            });
+        }
+        if !(2..=6).contains(&patterns.len()) {
+            return None;
+        }
+        if let Some(shape) = Self::statement(patterns.iter().collect()) {
+            return Some(shape);
+        }
+        // Remove exactly one fixed-property/fresh-value pattern and
+        // require the remainder to describe a statement. Reject aliases
+        // with *all* other variables in plan.rs, including hidden ones.
+        for (index, t) in patterns.iter().enumerate() {
+            let (NamedNodePattern::NamedNode(iri), TermPattern::Variable(v)) =
+                (&t.predicate, &t.object)
+            else {
+                continue;
+            };
+            if [rdf::TYPE, rdf::SUBJECT, rdf::PREDICATE, rdf::OBJECT].contains(&iri.as_ref()) {
+                continue;
+            }
+            let mut rest: Vec<_> = patterns.iter().collect();
+            rest.remove(index);
+            if let Some(mut shape) = Self::statement(rest) {
+                if shape.anchor.subject == t.subject {
+                    shape.attribute = Some(Attribute {
+                        property: iri.clone(),
+                        variable: v.as_str().to_owned(),
+                    });
+                    return Some(shape);
+                }
+            }
+        }
+        None
+    }
+
+    fn statement(patterns: Vec<&'a TriplePattern>) -> Option<Self> {
+        let (anchor, join, asserted) = match patterns.as_slice() {
+            [t] if matches!(t.object, TermPattern::Triple(_)) => (*t, None, false),
+            [a, b] if Embedded::describes(a, b) => (*a, None, true),
+            [a, b] if Embedded::describes(b, a) => (*b, None, true),
+            _ => {
+                let (anchor, checks) = Join::recognize(patterns)?;
+                (anchor, Some(checks), false)
+            }
+        };
+        Some(Self {
+            anchor,
+            join,
+            asserted,
+            attribute: None,
+        })
+    }
+}
 
 pub(super) struct Join {
     pub subject: String,
@@ -20,11 +97,10 @@ pub(super) struct Join {
 impl Join {
     /// Consume *every* pattern exactly once. Aliases and the final SELECT
     /// projection are checked with the other bound variables in plan.rs.
-    pub fn recognize(patterns: &[TriplePattern]) -> Option<(&TriplePattern, Self)> {
-        if !(3..=5).contains(&patterns.len()) {
+    fn recognize(mut rest: Vec<&TriplePattern>) -> Option<(&TriplePattern, Self)> {
+        if !(3..=5).contains(&rest.len()) {
             return None;
         }
-        let mut rest: Vec<_> = patterns.iter().collect();
         let mut take = |predicate| {
             let i = rest.iter().position(|t| {
                 matches!(&t.predicate, NamedNodePattern::NamedNode(iri) if iri.as_ref() == predicate)

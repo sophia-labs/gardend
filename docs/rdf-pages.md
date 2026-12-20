@@ -15,11 +15,13 @@ This example intentionally includes both common representations.
 ```sparql
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX ex: <urn:example:>
+PREFIX prov: <http://www.w3.org/ns/prov#>
 INSERT DATA {
   GRAPH ex:letter {
     ex:account a rdf:Statement ;
       rdf:subject ex:editor ; rdf:predicate ex:credits ; rdf:object ex:poet .
-    ex:margin rdf:reifies <<( ex:editor ex:credits ex:poet )>> .
+    ex:margin rdf:reifies <<( ex:editor ex:credits ex:poet )>> ;
+      prov:wasDerivedFrom ex:proof, ex:typescript .
   }
   GRAPH ex:print { ex:editor ex:credits ex:poet }
 }
@@ -59,8 +61,27 @@ SELECT ?r ?reportedIn ?assertedIn WHERE {
 ```
 
 The row is `ex:margin`, `ex:letter`, `ex:print`. Graph membership tells us
-where to look. It supplies no guarantee of authorship or truth. To compare
-editions in a notebook, see [Reading a Garden from an RDF client](sparql-read-protocol.md).
+where to look. It supplies no guarantee of authorship or truth.
+
+Which sources does the marginal note cite for that attribution?
+
+```sparql
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+SELECT ?r ?source ?reportedIn ?assertedIn WHERE {
+  GRAPH ?reportedIn {
+    ?r rdf:reifies <<( ?s ?p ?o )>> ; prov:wasDerivedFrom ?source .
+  }
+  GRAPH ?assertedIn { ?s ?p ?o }
+}
+```
+
+Both sources refer to the same assertion in print. Removing `?source`
+from SELECT gives two identical rows. Removing the citation pattern
+instead gives a single row. A citation made in a different graph about
+`ex:margin` contributes to neither answer.
+
+To compare editions in a notebook, see [Reading a Garden from an RDF client](sparql-read-protocol.md).
 Use the [dataset merge](sparql-read-protocol.md#merging-sources) when both
 sources should instead contribute to one graph.
 
@@ -112,6 +133,12 @@ are eligible. It also recognizes these joins, fully within one snapshot.
 - A triple term in object position with a variable subject and object and a
   variable or fixed predicate. An additional identical triple pattern requests
   the assertion. The engine also accepts this pattern ahead of the description.
+- One additional fixed property of the same report in the same graph.
+  The object's variable must be fresh. This works for both forms above.
+  For example, a [PROV derivation](https://www.w3.org/TR/prov-o/#wasDerivedFrom)
+  can have several values, including values absent in a different edition.
+  Probe the exact graph, subject and predicate in GSPO and stream one product
+  per object. A bookmark may fall between or inside those products.
 - The described triple in a second GRAPH with a fresh name variable, as in
   the example above. For each report, scan the subject, predicate and object
   prefix in SPOG to bind the final graph component. The result includes
@@ -308,7 +335,10 @@ and disabled. It checks variables, unbound entries, multiplicity, ordered
 sequences where applicable and blank-node identity across the result, including
 inside triple terms. The grammar fixtures in this script only exercise
 parsing. A divergence from a published answer or syntax expectation
-makes the strict run fail. Inspect the per-case report. An implementation
+makes the strict run fail. Add `--extended` for 340 result cases or
+`--expressions` for 601, including filters and expressions. The driver
+honors the manifest's lax cardinality on REDUCED results and explicit
+ordering indices on result-set graphs. Inspect the per-case report. An implementation
 can agree with its own fallback and still have the wrong answer.
 
 ### Testing changes to a dataset
@@ -326,8 +356,8 @@ the graph names, including empty graphs. CLEAR preserves a graph name.
 DROP removes it. A fresh on-disk store must give the same answer when
 closed and reopened.
 
-Read the four columns separately. **upstream** is the unmodified
-PyOxigraph control. **engine** executes the parsed update in an isolated
+Read the five columns separately. **upstream** and **upstream_disk**
+are unmodified PyOxigraph in memory and on disk. **engine** executes the parsed update in an isolated
 fixture. **strict** compares Garden's actual destination and authority
 decisions with the W3C answer. **contract** additionally requires the
 specified refusals and user-layer routing, checks the state after a
@@ -393,6 +423,8 @@ proofs as failures and prints axiom dependencies.
 | PageCache | Under arbitrary retirement, replay and replacement a hit gives the answer for that key. Public requests miss. |
 | PageFile | A successful append yields the new frame and preserves every earlier valid slice. Permit bounds imply a byte bound. The replacement policy always has an eligible victim and chooses the oldest one. |
 | Witness | An exact SPOG range preserves which named graphs assert each reported triple, including multiplicity under projection. |
+| Attribution | One fresh variable joined on the same graph, report and property preserves the projected bag when the inner loops swap. Multiplicity is a product. |
+| NamedClear | Draining positive-width batches terminates and removes every selected quad while preserving empty graph names. The size of the catalogue cannot measure progress. |
 | NamedSlice | Both sides of the join respect the graph set. The user slice and page offsets compose on a cold scan and after resume. A next page exists exactly when both the source and the slice have another row. |
 | Tally | Group counts agree with selecting matching solutions. Repeated input ranges retain multiplicity and an empty implicit group has count zero. |
 | Merge | Earlier-source membership suppresses duplicate ground triples. Source-qualified blank names preserve identity locally and separate distinct sources. |
