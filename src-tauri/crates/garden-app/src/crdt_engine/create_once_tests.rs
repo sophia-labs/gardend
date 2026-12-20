@@ -109,6 +109,7 @@ fn create_once_strict_input_preserves_explicit_order_and_rejects_old_flags() {
         "content",
         "graphId",
         "documentId",
+        crate::agent_claim::AGENT_PAYLOAD_KEY,
     ] {
         let mut input = arguments();
         input[key] = json!(0);
@@ -198,6 +199,42 @@ fn create_once_managed_mcp_success_then_same_template_refuses_without_changes() 
                     .unwrap()
                     .is_empty()
             );
+        })
+    });
+}
+
+#[test]
+fn create_once_records_the_queued_agent_and_still_refuses_replay() {
+    fixture(|app, graph_dir| {
+        crate::app_runtime::async_runtime::block_on(async {
+            let create = |label: &str| {
+                let app = app.clone();
+                crate::agent_claim::claiming(
+                    crate::agent_claim::AgentClaim {
+                        label: Some(label.to_string()),
+                        app: Some("Editor".into()),
+                    },
+                    async move {
+                        crate::document_create_once_mcp::create_document_once(app, &arguments())
+                            .await
+                    },
+                )
+            };
+            let reply = create("Reader 1").await.unwrap();
+            assert_eq!(reply["outcome"], "created");
+            assert_eq!(reply["revision"], 1);
+            let record =
+                crate::document_service::read_document(app.clone(), GRAPH.into(), DOCUMENT.into())
+                    .unwrap();
+            let writers = crate::agent_claim::agents_since_for_document(&graph_dir, &record, 0);
+            assert_eq!(writers.len(), 1);
+            assert_eq!(writers[0].label.as_deref(), Some("Reader 1"));
+            assert_eq!(writers[0].app.as_deref(), Some("Editor"));
+            assert_eq!(writers[0].by, "local-runtime");
+            let before = all_files(&graph_dir.join("documents"));
+            let error = create("Reader 2").await.unwrap_err();
+            assert!(error.contains("prior admission"), "{error}");
+            assert_eq!(before, all_files(&graph_dir.join("documents")));
         })
     });
 }

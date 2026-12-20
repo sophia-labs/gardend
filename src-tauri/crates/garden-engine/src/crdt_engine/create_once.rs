@@ -133,6 +133,9 @@ fn validate_payload(payload: &Value, document_id: &str) -> Result<(), String> {
             "awaitDurable",
             crate::crdt_queue::GRAPH_INCARNATION_PAYLOAD_KEY,
             crate::crdt_queue::RECOVERED_OPERATION_PAYLOAD_KEY,
+            // Enqueue strips caller copies and stamps this before execution.
+            // Keep it out of mcp_input's public argument list.
+            crate::agent_claim::AGENT_PAYLOAD_KEY,
         ],
     )?;
     if required_string(payload, "documentId")? != document_id {
