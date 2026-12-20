@@ -38,6 +38,10 @@ require ".or(self.update.as_deref())" \
 
 admission="src-tauri/crates/garden-engine/src/sparql_admission.rs"
 require "spawn_blocking" "$admission"
+require "coordinator.acquire_lifecycle_shared(graph_id)" "$admission"
+require 'visitor.then_some(worker_hidden.as_slice())' "$admission"
+require 'crate::sparql_cursor::require_revision(page, current.as_deref())?' \
+  "src-tauri/crates/garden-engine/src/rdf_service.rs"
 require "with_cancellation_token" "src-tauri/crates/garden-engine/src/rdf_query_service.rs"
 require "cancellation.cancel();" "$admission"
 require "GraphPersistenceCoordinator" "$admission"
@@ -60,7 +64,11 @@ require "timeoutMs/timeout_ms is not accepted for SPARQL updates" \
   "src-tauri/crates/garden-app/src/sparql_authored_update.rs"
 
 restore="src-tauri/crates/garden-engine/src/time_travel_restore_service.rs"
-require "coordinator.acquire(graph_id).await" "$restore"
+# Restore now serializes hot writes and separately fences live client frames.
+require "coordinator.acquire_hot_write(graph_id).await" "$restore"
+require "coordinator.fence_client_frames(graph_id).await" "$restore"
+require 'let _graph_lease = graph_lease;' "$restore"
+require 'let _frame_fence = frame_fence;' "$restore"
 require "capture_restore_point_with_lease" "$restore"
 require "let _restore_guard = restore_guard;" "$restore"
 require "read_document_cold_with_lease" \

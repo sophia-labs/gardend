@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Run with Lean 4.34.1. Std only. No downloads or project-local toolchain.
+set -euo pipefail
+cd "$(dirname "$0")/../proofs/rdf"
+lean_exe="${LEAN:-lean}"
+"$lean_exe" --version
+for proof in Pattern GraphPage PageCache PageFile Statement PackRanges GraphScope GraphRouting; do
+  output=$("$lean_exe" -j2 -DwarningAsError=true "$proof.lean") || {
+    printf '%s\n' "$output" >&2
+    exit 1
+  }
+  printf '%s\n' "$output"
+  if [[ "$output" == *sorryAx* ]]; then
+    echo "Incomplete proof in $proof" >&2
+    exit 1
+  fi
+done

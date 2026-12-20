@@ -77,8 +77,7 @@ pub enum WriteTapEvent<'a> {
 
 /// Receives the [`WriteTapEvent`]s of a database. It runs under the database's tap lock, so it
 /// must be quick: hand the bytes on, do not wait.
-pub type WriteTapSink =
-    Arc<dyn for<'a> Fn(WriteTapEvent<'a>) -> Result<(), String> + Send + Sync>;
+pub type WriteTapSink = Arc<dyn for<'a> Fn(WriteTapEvent<'a>) -> Result<(), String> + Send + Sync>;
 
 #[derive(Default)]
 struct TapState {
@@ -112,6 +111,10 @@ struct RwDbHandler {
     cf_handles: Vec<*mut rocksdb_column_family_handle_t>,
     cf_options: Vec<*mut rocksdb_options_t>,
     path: PathBuf,
+    // A disjoint SST ingest can be visible without an ordinary WAL
+    // sequence bump. This local epoch exists even with journaling off.
+    // Hold its lock only for the single FFI call, never across a tap.
+    visible_ingests: Mutex<u64>,
     tap_enabled: AtomicBool,
     tap: Mutex<TapState>,
 }
@@ -211,6 +214,23 @@ impl Drop for RoDbHandler {
 }
 
 impl Db {
+    /// The committed sequence for this open database. A reopened database
+    /// has a new Garden generation even if RocksDB reports the same number.
+    pub fn latest_sequence(&self) -> (u64, u64) {
+        // SAFETY: self keeps the open handle alive for the duration of
+        // this thread-safe, non-mutating RocksDB call.
+        match &self.inner {
+            DbKind::ReadWrite(inner) => {
+                let ingests = inner.visible_ingests.lock().unwrap();
+                (
+                    unsafe { rocksdb_get_latest_sequence_number(inner.db) },
+                    *ingests,
+                )
+            }
+            DbKind::ReadOnly(inner) => (unsafe { rocksdb_get_latest_sequence_number(inner.db) }, 0),
+        }
+    }
+
     const DEFAULT_FD_RESERVE: u32 = 48;
     const MINIMUM_MAX_OPEN_FILES: u64 = 48;
 
@@ -329,6 +349,7 @@ impl Db {
                     cf_handles,
                     cf_options,
                     path: path.into(),
+                    visible_ingests: Mutex::new(0),
                     tap_enabled: AtomicBool::new(false),
                     tap: Mutex::new(TapState::default()),
                 })),
@@ -755,12 +776,16 @@ impl Db {
                 })?;
             }
         }
-        unsafe {
-            ffi_result!(oxrocksdb_ingest_external_files(
-                db.db,
-                args.as_ptr(),
-                args.len()
-            ))?;
+        {
+            let mut ingests = db.visible_ingests.lock().unwrap();
+            unsafe {
+                ffi_result!(oxrocksdb_ingest_external_files(
+                    db.db,
+                    args.as_ptr(),
+                    args.len()
+                ))?;
+            }
+            *ingests += 1;
         }
         if let Some(mut state) = tapped {
             state.ingest_epoch += 1;
@@ -1021,19 +1046,24 @@ impl<'a> Reader<'a> {
     }
 
     pub fn scan_prefix(&self, column_family: &ColumnFamily, prefix: &[u8]) -> Iter<'a> {
-        // We generate the upper bound
-        let upper_bound = {
-            let mut bound = prefix.to_vec();
-            let mut found = false;
-            for c in bound.iter_mut().rev() {
-                if *c < u8::MAX {
-                    *c += 1;
-                    found = true;
-                    break;
-                }
-            }
-            found.then_some(bound)
-        };
+        self.scan_prefix_from(column_family, prefix, prefix)
+    }
+
+    /// Seek from a full key while retaining the *graph's* upper bound.
+    pub fn scan_prefix_from(
+        &self,
+        column_family: &ColumnFamily,
+        prefix: &[u8],
+        lower: &[u8],
+    ) -> Iter<'a> {
+        assert!(lower.starts_with(prefix));
+        // Strip trailing FF bytes when carrying, e.g. [3, FF] ends
+        // immediately before [4], not [4, FF].
+        let upper_bound = prefix.iter().rposition(|b| *b != u8::MAX).map(|i| {
+            let mut bound = prefix[..=i].to_vec();
+            bound[i] += 1;
+            bound
+        });
 
         unsafe {
             let options = oxrocksdb_readoptions_create_copy(self.options);
@@ -1065,10 +1095,10 @@ impl<'a> Reader<'a> {
                 }
             };
             assert!(!iter.is_null(), "rocksdb_create_iterator returned null");
-            if prefix.is_empty() {
+            if lower.is_empty() {
                 rocksdb_iter_seek_to_first(iter);
             } else {
-                rocksdb_iter_seek(iter, prefix.as_ptr().cast(), prefix.len());
+                rocksdb_iter_seek(iter, lower.as_ptr().cast(), lower.len());
             }
             let is_currently_valid = rocksdb_iter_valid(iter) != 0;
             Iter {

@@ -172,7 +172,8 @@ The library tests run with the headless features too (`cargo test --no-default-f
 
 `src-tauri/vendor/oxigraph` is oxigraph 0.5.9 as published, patched in through one `[patch.crates-io]` entry (every
 crate that depends on oxigraph, the rudof family included, unifies on it); `vendor/` is excluded from the workspace.
-`git log -- src-tauri/vendor/oxigraph` shows the published copy, then the patch. Upgrading Oxigraph means vendoring
-the new version and re-applying the patch to `storage/rocksdb_wrapper.rs`, `storage/rocksdb.rs`, `storage/mod.rs` and
-`store.rs`; `journal::tests::store` and `durable_plane::store_tap_tests` keep the contract. Upstream was not asked;
-the patch is opt-in (no lock without a tap) and could be offered as a change-capture hook.
+The write tap touches four files. The named graph read path also changes dictionary decoding, indexed reads
+and the commit stamp. [The modified-file list](../src-tauri/vendor/oxigraph/NOTICE-MODIFIED.md) identifies both
+patches. No active tap is required for read-only snapshot checks. Keep the journal tests and the
+[page, range and scope checks](rdf-pages.md) together when rebasing Oxigraph. A separate
+[parser patch](../src-tauri/vendor/spargebra/NOTICE-MODIFIED.md) keeps grouped queries valid across result forms.

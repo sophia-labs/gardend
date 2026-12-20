@@ -40,12 +40,16 @@ use crate::sparql::{
 use crate::storage::StorageOptions;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::map_thread_result;
-use crate::storage::numeric_encoder::{Decoder, EncodedQuad, EncodedTerm};
+use crate::storage::numeric_encoder::{
+    Decoder, EncodedQuad, EncodedTerm, ReadDictionary, StrHash, StrLookup,
+};
 pub use crate::storage::{CorruptionError, LoaderError, SerializerError, StorageError};
 use crate::storage::{
     DEFAULT_BULK_LOAD_BATCH_SIZE, DecodingGraphIterator, DecodingQuadIterator, Storage,
     StorageBulkLoader, StorageReadableTransaction, StorageReader,
 };
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+pub use crate::storage::{WriteTapEvent, WriteTapSink};
 #[cfg(not(target_family = "wasm"))]
 use std::cmp::max;
 use std::fmt;
@@ -60,8 +64,6 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc;
-#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-pub use crate::storage::{WriteTapEvent, WriteTapSink};
 #[cfg(not(target_family = "wasm"))]
 use std::thread;
 #[cfg(not(target_family = "wasm"))]
@@ -1687,6 +1689,123 @@ impl<'a> IntoIterator for &'a Transaction<'_> {
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
+    }
+}
+
+/// An in-process physical position, valid only for an unchanged database.
+/// No storage handle, borrowed pointer or user-supplied byte sequence.
+#[derive(Clone)]
+pub struct NamedGraphPosition(EncodedQuad);
+
+impl NamedGraphPosition {
+    /// Retain at most four encoded triples per bookmark, including
+    /// nested RDF 1.2 triple terms. Larger values can still be paged by
+    /// replaying their logical offset without a retained physical key.
+    pub fn is_compact(&self) -> bool {
+        #[cfg(feature = "rdf-12")]
+        {
+            let mut term = &self.0.object;
+            for _ in 0..4 {
+                let EncodedTerm::Triple(t) = term else {
+                    return true;
+                };
+                if matches!(t.subject, EncodedTerm::Triple(_))
+                    || matches!(t.predicate, EncodedTerm::Triple(_))
+                {
+                    return false;
+                }
+                term = &t.object;
+            }
+            !matches!(term, EncodedTerm::Triple(_))
+        }
+        #[cfg(not(feature = "rdf-12"))]
+        true
+    }
+}
+
+/// A consistent view of the physical graph ranges for a single request.
+pub struct NamedGraphSnapshot {
+    reader: StorageReader<'static>,
+    dictionary: ReadDictionary,
+}
+
+impl StrLookup for NamedGraphSnapshot {
+    fn get_str(&self, key: &StrHash) -> Result<Option<String>, StorageError> {
+        self.dictionary.lookup(&self.reader, key)
+    }
+}
+
+impl Store {
+    /// RocksDB sequence and visible external file ingests within this open
+    /// database. An in-memory store has no persistent index order.
+    pub fn storage_sequence(&self) -> Option<(u64, u64)> {
+        self.storage.latest_sequence()
+    }
+
+    /// A short-lived snapshot for range scans across specified IRI graphs.
+    /// Memory stores return None. Do not hold snapshots across page requests.
+    pub fn named_graph_snapshot(&self) -> Option<NamedGraphSnapshot> {
+        self.storage_sequence()?;
+        Some(NamedGraphSnapshot {
+            reader: self.storage.snapshot(),
+            dictionary: ReadDictionary::default(),
+        })
+    }
+}
+
+/// Read an IRI-constrained triple pattern in one or all named graphs.
+/// Absent components are independent wildcards.
+#[derive(Clone, Copy, Default)]
+pub struct NamedGraphRange<'a> {
+    pub graph: Option<NamedNodeRef<'a>>,
+    pub subject: Option<NamedNodeRef<'a>>,
+    pub predicate: Option<NamedNodeRef<'a>>,
+    pub object: Option<NamedNodeRef<'a>>,
+}
+
+impl NamedGraphSnapshot {
+    /// Look up other properties of the same resource in the same graph,
+    /// retaining the read snapshot that produced the physical position.
+    pub fn objects<'a>(
+        &'a self,
+        at: &NamedGraphPosition,
+        predicate: NamedNodeRef<'_>,
+    ) -> impl Iterator<Item = Result<Term, StorageError>> + use<'a> {
+        let rows = self.reader.quads_for_pattern(
+            Some(&at.0.subject),
+            Some(&EncodedTerm::from(predicate)),
+            None,
+            Some(&at.0.graph_name),
+        );
+        rows.map(move |row| self.decode_term(&row?.object))
+    }
+
+    /// Check a concrete assertion against the same snapshot as the scan.
+    pub fn contains(&self, quad: QuadRef<'_>) -> Result<bool, StorageError> {
+        self.reader.contains(&EncodedQuad::from(quad))
+    }
+
+    /// Read the strict suffix of a physical index range. Returns None
+    /// for a position outside the range or an unsupported storage backend.
+    pub fn quads_after<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+        after: Option<&NamedGraphPosition>,
+    ) -> Option<impl Iterator<Item = Result<(Quad, NamedGraphPosition), StorageError>> + use<'a>>
+    {
+        let range = crate::storage::EncodedGraphRange {
+            graph: pattern.graph.map(EncodedTerm::from),
+            terms: [pattern.subject, pattern.predicate, pattern.object]
+                .map(|t| t.map(EncodedTerm::from)),
+        };
+        let iter = self.reader.named_graph_after(&range, after.map(|p| &p.0))?;
+        Some(iter.map(move |row| {
+            let row = row?;
+            if !range.matches(&row) {
+                return Err(CorruptionError::new("Iterator left its named graph range").into());
+            }
+            Ok((self.decode_quad(&row)?, NamedGraphPosition(row)))
+        }))
     }
 }
 

@@ -598,8 +598,10 @@ enum SelectionMember {
 #[derive(Default)]
 enum SelectionVariables {
     Explicit(Vec<SelectionMember>),
-    #[default]
     Star,
+    // CONSTRUCT, DESCRIBE * and ASK have no SELECT * restriction.
+    #[default]
+    Implicit,
 }
 
 #[derive(Default)]
@@ -686,6 +688,9 @@ fn build_select(
                                 "The SELECT contains an expression with a variable that is unbound",
                             );
                         }
+                        // SPARQL 1.1 §16.1.2. A SELECT alias is in scope
+                        // for subsequent expressions, also after GROUP.
+                        visible.insert(variable.clone());
                         p = GraphPattern::Extend {
                             inner: Box::new(p),
                             variable: variable.clone(),
@@ -701,8 +706,8 @@ fn build_select(
             }
             true
         }
-        SelectionVariables::Star => {
-            if with_aggregate {
+        kind @ (SelectionVariables::Star | SelectionVariables::Implicit) => {
+            if with_aggregate && matches!(kind, SelectionVariables::Star) {
                 return Err("SELECT * is not authorized with GROUP BY");
             }
             // TODO: is it really useful to do a projection?
@@ -748,6 +753,25 @@ fn build_select(
         }
     }
     Ok(m)
+}
+
+// The parser replaces an aggregate with a private variable of the current
+// solution group. An aggregate argument cannot reference such a variable,
+// even inside IF or COALESCE. A subquery owns a different group.
+fn uses_aggregate(expr: &Expression, group: &[(Variable, AggregateExpression)]) -> bool {
+    use Expression::*;
+    let nested = |x: &Expression| uses_aggregate(x, group);
+    match expr {
+        NamedNode(_) | Literal(_) | Exists(_) => false,
+        Variable(v) | Bound(v) => group.iter().any(|(known, _)| v == known),
+        UnaryPlus(e) | UnaryMinus(e) | Not(e) => nested(e),
+        Or(a, b) | And(a, b) | Equal(a, b) | SameTerm(a, b)
+        | Greater(a, b) | GreaterOrEqual(a, b) | Less(a, b) | LessOrEqual(a, b)
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) => nested(a) || nested(b),
+        In(a, args) => nested(a) || args.iter().any(nested),
+        FunctionCall(_, args) | Coalesce(args) => args.iter().any(nested),
+        If(a, b, c) => nested(a) || nested(b) || nested(c),
+    }
 }
 
 fn are_variables_bound(expression: &Expression, variables: &HashSet<Variable>) -> bool {
@@ -967,6 +991,11 @@ impl ParserState {
 
     fn new_aggregation(&mut self, agg: AggregateExpression) -> Result<Variable, &'static str> {
         let aggregates = self.aggregates.last_mut().ok_or("Unexpected aggregate")?;
+        if let AggregateExpression::FunctionCall { expr, .. } = &agg {
+            if !aggregates.is_empty() && uses_aggregate(expr, aggregates) {
+                return Err("An aggregate argument cannot contain another aggregate");
+            }
+        }
         Ok(aggregates
             .iter()
             .find_map(|(v, a)| (a == &agg).then_some(v))
@@ -1110,7 +1139,7 @@ parser! {
             "(" _ e:Expression() _ i("AS") _ v:Var() _ ")" _ { SelectionMember::Expression(e, v) }
 
         rule ConstructQuery() -> Query =
-            i("CONSTRUCT") _ c:ConstructTemplate() ConstructQuery_clear() _ d:DatasetClauses() _ w:WhereClause() _ g:GroupClause()? _ h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
+            i("CONSTRUCT") _ c:ConstructTemplate() ConstructQuery_clear() _ d:DatasetClauses() _ w:WhereClause() _ g:GroupClause()? _ Selection_init() h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
                 Ok(Query::Construct {
                     template: c,
                     dataset: d,
@@ -1118,7 +1147,7 @@ parser! {
                     base_iri: state.base_iri.clone()
                 })
             } /
-            i("CONSTRUCT") _ d:DatasetClauses() _ i("WHERE") _ "{" _ c:ConstructQuery_optional_triple_template() _ "}" _ g:GroupClause()? _ h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
+            i("CONSTRUCT") _ d:DatasetClauses() _ i("WHERE") _ "{" _ c:ConstructQuery_optional_triple_template() _ "}" _ g:GroupClause()? _ Selection_init() h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
                 Ok(Query::Construct {
                     template: c.clone(),
                     dataset: d,
@@ -1137,14 +1166,14 @@ parser! {
         rule ConstructQuery_optional_triple_template() -> Vec<TriplePattern> = TriplesTemplate() / { Vec::new() }
 
         rule DescribeQuery() -> Query =
-            i("DESCRIBE") _ "*" _ d:DatasetClauses() _ w:WhereClause()? _ g:GroupClause()? _ h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
+            i("DESCRIBE") _ "*" _ d:DatasetClauses() _ w:WhereClause()? _ g:GroupClause()? _ Selection_init() h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
                 Ok(Query::Describe {
                     dataset: d,
                     pattern: build_select(Selection::default(), w.unwrap_or_default(), g, h, o, l, v, state)?,
                     base_iri: state.base_iri.clone()
                 })
             } /
-            i("DESCRIBE") _ p:DescribeQuery_item()+ _ d:DatasetClauses() _ w:WhereClause()? _ g:GroupClause()? _ h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
+            i("DESCRIBE") _ p:DescribeQuery_item()+ _ d:DatasetClauses() _ w:WhereClause()? _ g:GroupClause()? _ Selection_init() h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
                 Ok(Query::Describe {
                     dataset: d,
                     pattern: build_select(Selection {
@@ -1159,7 +1188,7 @@ parser! {
             }
         rule DescribeQuery_item() -> NamedNodePattern = i:VarOrIri() _ { i }
 
-        rule AskQuery() -> Query = i("ASK") _ d:DatasetClauses() _ w:WhereClause() _ g:GroupClause()? _ h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
+        rule AskQuery() -> Query = i("ASK") _ d:DatasetClauses() _ w:WhereClause() _ g:GroupClause()? _ Selection_init() h:HavingClause()? _ o:OrderClause()? _ l:LimitOffsetClauses()? _ v:ValuesClause() {?
             Ok(Query::Ask {
                 dataset: d,
                 pattern: build_select(Selection::default(), w, g, h, o, l, v, state)?,
@@ -2156,7 +2185,7 @@ parser! {
             None => a
         } }
         rule RelationalExpression_inner() -> (&'input str, Option<Expression>, Option<Vec<Expression>>) =
-            s: $("="  / "!=" / ">=" / ">" / "<=" / "<") _ e:NumericExpression() { (s, Some(e), None) } /
+            s: $("="  / "!=" / ">=" / ">" / (!IriToken() ("<=" / "<"))) _ e:NumericExpression() { (s, Some(e), None) } /
             i("IN") _ l:ExpressionList() { ("IN", None, Some(l)) } /
             i("NOT") _ i("IN") _ l:ExpressionList() { ("NOT IN", None, Some(l)) }
 
@@ -2208,7 +2237,7 @@ parser! {
             #[cfg(not(feature = "sparql-12"))]{Err("Triple terms are only available in SPARQL 1.2")}
         }
 
-        rule ExprTripleTermSubject() -> Expression = ExprTripleTermObject()
+        rule ExprTripleTermSubject() -> Expression = i:iri() { i.into() } / v:Var() { v.into() }
 
         rule ExprTripleTermObject() -> Expression =
             ExprTripleTerm() /
@@ -2440,6 +2469,10 @@ parser! {
                 Ok(node)
             }
         } / ANON() { BlankNode::default() }
+
+        // An IRIREF wins over a shorter comparison operator at the same
+        // position. Test the token independently of base IRI resolution.
+        rule IriToken() = "<" (UCHAR() / (!['\u{0}'..='\u{20}' | '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\'] [_]))* ">"
 
         rule IRIREF() -> Iri<String> = "<" i:$((!['>'] [_])*) ">" {?
             state.parse_iri(unescape_iriref(i)?).map_err(|_| "IRI parsing failed")

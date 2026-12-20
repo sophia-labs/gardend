@@ -120,17 +120,37 @@ then opened is clean at the first checkpoint and is carried forward, not backed 
    with whatever local writes followed. Otherwise it is moved aside to `{profile}.displaced-{unix ms}`, never deleted,
    and the checkpoint is hydrated. On a cloud disk that is only a cache the profile is always empty.
 3. The manifest is fetched and verified. The marker is removed, so a hydrate that dies part way is never trusted.
-4. Work units (one pack, or one chunked file) are fetched 32 at once, in the order of their most urgent file: profile
+4. Up to 32 work units run concurrently. A unit reads a pack, a contiguous range or a chunked file. The most urgent file sets the order. Profile
    root files, `jobs/`, `worklog/` and each `graph.json`; `ydocs/workspace/`; `ledger/`; document records and
    `ydocs/documents/`; RocksDB stores; `indexes/`; the rest. Cold files are not fetched: each is recorded as absent in
    the residency map and its directory is made (so a presence check answers as before); with
    `GARDEN_OBJECT_COLD_HYDRATE=whole` they are written too, last. The engine starts only after the last hydrated byte is
    written and verified (readiness is all or nothing), so the order matters for a staged-readiness gardend, not this one.
-5. Every object is verified against the manifest (size and hash of the stored bytes; size and hash of each file once
-   decoded). A mismatch or a missing object fails the hydrate and names the object. Each file is written to a temp name,
+5. Whole objects are checked against the manifest by stored size and hash. A range must have the exact requested byte
+   count. Each file must independently match its recorded decoded size and hash. A missing object or mismatch fails
+   the hydrate and names the object or file. Each file is written to a temp name,
    given the capture's modification time, synced, and renamed into place.
 6. The hash cache is seeded with every written file, the skeleton is built, the hydrated-clean proof is recorded, and the
    marker is written last.
+
+### Partial packs
+
+When the selected slices add up to less than half the pack size, fetch ranges. Otherwise keep the single full
+transfer. Group selected slices by pack, then sort by offset and end. Merge a neighbour only if it touches or
+overlaps the current interval and fits within 1 MiB. A single larger member is kept whole. A repeated reference
+inside an existing interval needs no more bytes. Members on opposite sides of a gap always get separate reads.
+The planner never expands the selected files or joins different packs. A range request can save a round trip
+without asking for a cold file or fetching a hole.
+
+Every work unit uses the existing transfer budget. Charge the stored bytes plus at least the largest decoded
+member and decode one member at a time. For a range, subtract the base offset from each member's location
+before decoding. The manifest hash for that file remains authoritative. The progress counter counts work units.
+No new state, checkpoint format, readiness condition or background task is needed.
+
+The local store tests include a damaged interior member, missing data and an exhaustive selection of small pack
+layouts. [The range model](../proofs/rdf/PackRanges.lean) checks byte coverage, cost and slice rebasing.
+A reduction in GETs requires more than one selected neighbour in a partially used pack. Entirely hot, full packs
+already cost one request each.
 
 The state dir is `GARDEN_OBJECT_STATE_DIR` or `.{profile name}.object-plane` beside the profile; it may never lie inside
 the profile. Staging trees another process left beside the profile (`.object-*.staging`) are removed at hydrate.

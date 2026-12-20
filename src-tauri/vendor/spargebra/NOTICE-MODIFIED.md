@@ -1,0 +1,20 @@
+# Modified copy of spargebra 0.4.6
+
+The original source is the spargebra 0.4.6 crate (Oxigraph commit
+45e892308368d8b2c271d06dc04de17dfb6de80f, directory lib/spargebra).
+The MIT and Apache-2.0 license texts are from that commit. Garden commit
+6a0e902 imports the unmodified sources. The crate archive has SHA-256
+46715eb957d1fe960cbbc0b713da8f78e2cb19df315b48fb09c9467a1c84f656.
+
+Gardend changed only `src/parser.rs`. Preserve the GROUP BY restriction on
+an explicit SELECT *. Give CONSTRUCT, DESCRIBE and ASK their own scope
+for aggregates in HAVING and ORDER BY. Those result forms can group
+solutions before evaluating trailing VALUES. A grouped SELECT can reference
+an earlier alias in a later expression. In shared expression syntax,
+respect the longest IRIREF token, reject nested aggregates in a group,
+and limit expression triple term subjects to IRIs and variables.
+
+When upgrading the parser, run the grouped query tests in
+`garden-engine/src/rdf_pages/tests.rs` and the W3C graph, bindings, triple term
+and syntax manifests.
+Remove this patch when upstream accepts those queries with the same results.

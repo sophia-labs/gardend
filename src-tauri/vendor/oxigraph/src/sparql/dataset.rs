@@ -1,7 +1,7 @@
 #[cfg(feature = "rdf-12")]
 use crate::storage::numeric_encoder::EncodedTriple;
 use crate::storage::numeric_encoder::{
-    Decoder, EncodedTerm, StrHash, StrHashHasher, StrLookup, insert_term,
+    Decoder, EncodedTerm, ReadDictionary, StrHash, StrHashHasher, StrLookup, insert_term,
 };
 use crate::storage::{CorruptionError, StorageError, StorageReader};
 use oxrdf::Term;
@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 pub struct DatasetView<'a> {
     reader: StorageReader<'a>,
+    dictionary: ReadDictionary,
     extra: RefCell<HashMap<StrHash, String, BuildHasherDefault<StrHashHasher>>>,
 }
 
@@ -25,6 +26,7 @@ impl<'a> DatasetView<'a> {
     pub fn new(reader: StorageReader<'a>) -> Self {
         Self {
             reader,
+            dictionary: ReadDictionary::default(),
             extra: RefCell::new(HashMap::default()),
         }
     }
@@ -192,7 +194,7 @@ impl StrLookup for DatasetView<'_> {
         Ok(if let Some(value) = self.extra.borrow().get(key) {
             Some(value.clone())
         } else {
-            self.reader.get_str(key)?
+            self.dictionary.lookup(&self.reader, key)?
         })
     }
 }

@@ -172,7 +172,8 @@ pub async fn run_external_sparql_query(
         .try_state::<SparqlAdmission>()
         .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
     // A public request does not see what is in the Trash (W6, sealed exam C1).
-    let hidden_graphs = if crate::public_request::current_public_request().is_some() {
+    let visitor = crate::public_request::current_public_request().is_some();
+    let hidden_graphs = if visitor {
         crate::visitor_fence::hidden_graphs_for_public(&app, &input.graph_id)
             .await
             .map_err(AppError::storage)?
@@ -233,7 +234,7 @@ pub async fn run_external_sparql_query(
                         max_rows,
                         worker_page,
                         worker_cancellation,
-                        &worker_hidden,
+                        visitor.then_some(worker_hidden.as_slice()),
                     )
                 }
                 QueryLease::HotWrite(graph_lease) => {
@@ -243,7 +244,7 @@ pub async fn run_external_sparql_query(
                         max_rows,
                         worker_page,
                         worker_cancellation,
-                        &worker_hidden,
+                        visitor.then_some(worker_hidden.as_slice()),
                     );
                     if result.is_ok() {
                         if let Some(graph_lease) = graph_lease.as_ref() {

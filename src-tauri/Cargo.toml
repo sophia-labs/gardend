@@ -151,6 +151,7 @@ aws-smithy-http-client = { version = "1", default-features = false, features = [
 tokio = { version = "1", features = ["net", "sync", "time", "signal", "rt-multi-thread"] }
 tower-http = { version = "0.6", features = ["cors"] }
 turso = { version = "0.6.0-pre.26", default-features = false }
+tempfile = "3.27"
 uuid = { version = "1", features = ["v4"] }
 yrs = "0.27.0"
 # The board layout engine: ELK (elkjs, vendored in vendor/elkjs) runs on QuickJS, one dedicated thread (src/elk/).
@@ -300,9 +301,12 @@ security-framework.workspace = true
 # store commits is handed to the write journal under the store's own lock, and a bulk load's
 # ingest is announced before and after. One patch, so every crate that depends on oxigraph
 # (the rudof family) unifies on the same patched copy. The copy is the published crate plus
-# four files (`git log -- vendor/oxigraph`); a version bump rebases those four files.
+# the journal and snapshot reads listed in vendor/oxigraph/NOTICE-MODIFIED.md.
+# Patch the same spargebra release for all query callers. Its notice records
+# the single change to the grammar for grouped result forms.
 [patch.crates-io]
 oxigraph = { path = "vendor/oxigraph" }
+spargebra = { path = "vendor/spargebra" }
 
 # Dependencies are optimized in dev and test builds; our own crates are not (fast to rebuild after an edit). The tests
 # run against RocksDB, oxigraph and yrs; unoptimized, they made the storage tests take up to a minute each. Dependencies

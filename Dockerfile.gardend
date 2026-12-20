@@ -35,9 +35,10 @@ FROM build-base AS dependency-cache
 ARG CARGO_JOBS=4
 COPY --from=planner /build/recipe.json /build/recipe.json
 # The recipe holds the workspace members only (cargo-chef 0.1.77 skeletonizes `workspace()`), but
-# src-tauri/Cargo.toml patches crates-io's oxigraph with the vendored copy (the write tap), so the
-# cook needs that crate's real source beside the skeleton.
+# src-tauri/Cargo.toml patches oxigraph and spargebra. Cook needs their
+# actual sources beside the skeleton.
 COPY src-tauri/vendor/oxigraph/ /build/src-tauri/vendor/oxigraph/
+COPY src-tauri/vendor/spargebra/ /build/src-tauri/vendor/spargebra/
 # cargo-chef 0.1.77 knows only `--examples` (plural); the singular `--example gardend` only ever passed because the registry cache kept this layer warm (2026-08-25 native run).
 RUN cargo chef cook --release -j "$CARGO_JOBS" \
     --no-default-features --features headless --examples \
@@ -61,61 +62,37 @@ RUN rm -f target/release/examples/gardend \
     && cp target/release/examples/gardend /usr/local/bin/gardend \
     && test -s /usr/local/bin/gardend
 
-# Self-contained regression suite. Private captured-population fixtures run in the
-# separate exact-image import/read/reopen qualification, not in the public image context.
-# The tests live in garden-engine and garden-app; without `-p`, cargo would test the root shell's (empty) lib and pass with zero tests.
-# GARDEN_RELEASE_TESTS=1 lets garden-base accept test-support in these two release test steps (Tripwire 1
-# refuses it otherwise); it is set on the command, not as ENV, so no later step or the image sees it.
-RUN GARDEN_RELEASE_TESTS=1 cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
-    -p garden-engine --lib -- \
-    crdt_engine::import_archive_ops::preservation_v2::tests::historical_identifier_mapping_keeps_raw_metadata_and_rejects_unrelated_drift \
-    crdt_engine::import_archive_ops::preservation_v2::tests::original_rdf_index_preserves_scope_multiplicity_and_rejects_malformed_tail \
-    crdt_engine::import_archive_ops::preservation_v2::tests::indexed_legacy_history_preserves_large_document_and_rejects_ambiguous_ids \
-    crdt_engine::import_archive_ops::preservation_v2::tests::mapped_history_custody_preserves_original_records_and_exact_recovery_join \
-    crdt_engine::import_archive_ops::preservation_v2::tests::historical_projection_shares_identical_versions_with_exact_payload_fidelity \
-    crdt_engine::import_archive_ops::preservation_v2::tests::bounded_gnu_long_names_preserve_compliant_ids_and_reject_ambiguous_headers \
-    crdt_engine::import_archive_ops::preservation_v2::tests::captured_numeric_epoch_conversion_is_exact_decimal_not_float_equality \
-    crdt_engine::import_archive_ops::preservation_v2::tests::closed_tar_and_json_refusals \
-    crdt_engine::import_archive_ops::preservation_v2::tests::derived_dataset_is_exactly_declared_scoped_identifiers_and_metadata \
-    crdt_engine::import_archive_ops::preservation_v2::tests::exclusive_custody_write_keeps_prior_bytes \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_absent_access_is_historical_only_and_requires_exact_absence \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_ampersand_repair_preserves_valid_entities_and_unicode \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_history_export_interpretation_preserves_literal_angles_entities_and_mark_policy \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_history_inline_text_requires_exact_content_and_mark_spans \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_history_list_wrapper_projection_is_checked_against_native_tree \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_integral_size_lexical_is_exact_and_bounded \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_inverse_wires_remain_scoped_source_evidence \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_projection_rules_match_python_emitter_and_declared_float_value_space \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_timestamp_datatype_repair_requires_exact_native_lexical_projection \
-    crdt_engine::import_archive_ops::preservation_v2::tests::legacy_workflow_types_are_finite_authored_assertions_and_wire_emitter_requires_wire \
-    crdt_engine::import_archive_ops::preservation_v2::tests::migration_inline_atoms_exact_frames_and_source_text \
-    crdt_engine::import_archive_ops::preservation_v2::tests::migration_inline_atoms_full_link_attributes_are_independently_checked \
-    crdt_engine::import_archive_ops::preservation_v2::tests::migration_inline_atoms_refuse_ambiguous_or_changed_frames \
-    crdt_engine::import_archive_ops::preservation_v2::tests::migration_legacy_fidelity_never_conceals_unavailable_or_empty_history \
-    crdt_engine::import_archive_ops::preservation_v2::tests::migration_wire_endpoints_require_saved_fields_scope_and_exact_native_projection \
-    crdt_engine::import_archive_ops::preservation_v2::tests::original_artifact_namespace_rewrite_requires_exact_owned_and_native_keys \
-    crdt_engine::import_archive_ops::preservation_v2::tests::original_document_and_artifact_size_evidence_uses_actual_ymap_field \
-    crdt_engine::import_archive_ops::preservation_v2::tests::original_opaque_filename_reopens_exact_bytes_and_source_name_testimony \
-    crdt_engine::import_archive_ops::preservation_v2::tests::original_size_absence_evidence_is_exact_not_a_numeric_waiver \
-    crdt_engine::import_archive_ops::preservation_v2::tests::original_unsafe_names_are_inert_data_not_storage_paths \
-    crdt_engine::import_archive_ops::preservation_v2::tests::rdf_original_absent_size_still_requires_exact_other_ownership_fields \
-    crdt_engine::import_archive_ops::preservation_v2::tests::remediation_a_cached_preview_and_access_dispositions_are_finite \
-    crdt_engine::import_archive_ops::preservation_v2::tests::remediation_a_numeric_string_timestamp_and_explicit_null_are_source_qualified \
-    crdt_engine::import_archive_ops::preservation_v2::tests::remediation_a_saved_titles_require_exact_saved_and_native_authority \
-    crdt_engine::import_archive_ops::preservation_v2::tests::remediation_a_source_only_graph_mapping_is_context_qualified_and_queryable_after_reopen \
-    crdt_engine::import_archive_ops::preservation_v2::tests::remediation_a_source_only_wires_require_complete_anatomy_scope_and_no_incoming_refs \
-    crdt_engine::import_archive_ops::preservation_v2::tests::retained_dataset_concessions_apply_only_to_main_authority \
-    crdt_engine::import_archive_ops::preservation_v2::tests::retained_dataset_quoted_triples_are_explicitly_held \
-    crdt_engine::import_archive_ops::preservation_v2::tests::retained_dataset_rejects_forged_partition_witnesses \
-    crdt_engine::import_archive_ops::preservation_v2::tests::retained_dataset_typed_mapping_and_exact_side_terms \
-    crdt_engine::import_archive_ops::preservation_v2::tests::retained_owner_catalogue_partition_has_no_native_catalogue_authority \
-    crdt_engine::import_archive_ops::preservation_v2::tests::saved_boolean_emitter_never_infers_permission_or_direction_from_defaults \
-    crdt_engine::import_archive_ops::preservation_v2::tests::saved_scalar_disposition_keeps_null_absent_and_unequal_values_distinct \
-    crdt_engine::import_archive_ops::preservation_v2::tests::source_timestamp_adapter_preserves_native_milliseconds \
-    crdt_engine::import_archive_ops::preservation_v2::tests::unavailable_original_reference_is_inert_and_requires_saved_and_native_absence \
-    crdt_engine::import_archive_ops::preservation_v2::tests::unequal_derived_order_requires_actual_field_and_native_projection_not_equivalence \
-    && GARDEN_RELEASE_TESTS=1 cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
-    -p garden-app --lib document_legacy_history
+# Regression filters can silently match zero tests after a crate move.
+# Match each family in the output and enforce the self-contained corpus.
+# Private captured-population tests stay ignored and run in separate qualification.
+RUN <<'GARDEN_REGRESSION'
+set -eu
+# The release tripwire permits test support only for these test invocations.
+run_tests() {
+    crate=$1
+    shift
+    GARDEN_RELEASE_TESTS=1 cargo test --release -j "$CARGO_JOBS" --no-default-features --features headless \
+        -p "$crate" --lib -- --format pretty "$@" >/tmp/regression.log || {
+        cat /tmp/regression.log
+        exit 1
+    }
+    cat /tmp/regression.log
+    for family in "$@"; do
+        grep -F "test $family" /tmp/regression.log | grep -qF ' ... ok' || {
+            echo "no passing $family regression in $crate" >&2
+            exit 1
+        }
+    done
+}
+run_tests garden-app crdt_engine::import_archive_ops::preservation_v2::tests:: document_legacy_history::
+test "$(grep -c '^test crdt_engine::import_archive_ops::preservation_v2::tests::.* \.\.\. ok$' /tmp/regression.log)" -ge 46
+test "$(grep -c '^test document_legacy_history::.* \.\.\. ok$' /tmp/regression.log)" -ge 2
+run_tests garden-engine rdf_pages::
+grep -qF 'test rdf_pages::tests::page_boundaries_bags_and_evicted_positions_match_the_evaluator ... ok' /tmp/regression.log
+run_tests garden-store durable_plane::object::
+grep -qF 'test durable_plane::object::tests::transport_hydrate_shared_ranges_verify_members_and_skip_gaps ... ok' /tmp/regression.log
+rm /tmp/regression.log
+GARDEN_REGRESSION
 
 # Assemble an auditable runtime closure instead of carrying a general-purpose
 # distribution. Build against Bookworm's older glibc, then resolve the runtime

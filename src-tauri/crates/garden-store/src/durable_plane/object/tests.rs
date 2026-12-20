@@ -2502,3 +2502,82 @@ fn classes_process_local_files_and_secrets_stay_off_the_object_store() {
         b"{\"doc\":1}"
     );
 }
+
+/// A selected run in an old pack may begin at a nonzero offset. Multiple
+/// adjacent members of either encoding can share a GET. The unrequested
+/// bytes in the middle must stay absent and every decoded file is checked.
+#[test]
+fn transport_hydrate_shared_ranges_verify_members_and_skip_gaps() {
+    let root = Root::new("shared-ranges");
+    let store = dir_store(&root);
+    let mut builder = pack::PackBuilder::with_capacity(32_000);
+    let mut files = vec![];
+    let mut expected = Vec::new();
+    for i in 0..35 {
+        if i == 0 || i == 18 || i == 34 {
+            builder.push_stored(usize::MAX, &[0; 8192], Encoding::Raw);
+            continue;
+        }
+        let bytes = if i % 2 == 0 {
+            noise(i as u64, 61)
+        } else {
+            vec![i as u8; 4096]
+        };
+        builder.push_raw(files.len(), &bytes, true).unwrap();
+        files.push(FileEntry {
+            path: format!("files/member{i}"),
+            size: bytes.len() as u64,
+            b3: hash_hex(&bytes),
+            mtime_ns: 0,
+            class: FileClass::Hot,
+            loc: Location::Empty,
+        });
+        expected.push(bytes);
+    }
+    let built = builder.finish();
+    let key = pack_key(&built.b3);
+    let packs = [PackRecord {
+        b3: built.b3,
+        size: built.bytes.len() as u64,
+        class: FileClass::Hot,
+    }];
+    let mut target = None;
+    for (i, slice) in built.slices {
+        if i != usize::MAX {
+            if i == 3 {
+                assert_eq!(slice.encoding, Encoding::Raw);
+                target = Some(slice.offset as usize);
+            }
+            files[i].loc = Location::Pack(slice);
+        }
+    }
+    store.put_if_absent(&key, &built.bytes).unwrap();
+    let selected: Vec<_> = files.iter().rev().collect();
+    let dest = root.join("destination");
+    let report =
+        hydrate::write_entries(&store, &packs, &selected, &dest, hydrate::Fetch::Cold).unwrap();
+    assert_eq!((report.objects, report.files), (2, 32));
+    for (file, bytes) in files.iter().zip(&expected) {
+        assert_eq!(fs::read(dest.join(&file.path)).unwrap(), *bytes);
+    }
+    assert!(!dest.join("files/member18").exists());
+
+    // Corrupt a single interior member. No file at its final path.
+    let mut wrong = built.bytes;
+    wrong[target.unwrap()] ^= 1;
+    fs::write(store.path(&key).unwrap(), wrong).unwrap();
+    let second = root.join("altered");
+    let error = hydrate::write_entries(&store, &packs, &selected, &second, hydrate::Fetch::Cold)
+        .unwrap_err();
+    assert!(error.contains(&files[3].path), "{error}");
+    assert!(!second.join(&files[3].path).exists());
+    // A short response or missing pack cannot serve as a partial success.
+    fs::write(store.path(&key).unwrap(), [0; 32]).unwrap();
+    assert!(
+        hydrate::write_entries(&store, &packs, &selected, &second, hydrate::Fetch::Cold).is_err()
+    );
+    store.delete(&key).unwrap();
+    assert!(
+        hydrate::write_entries(&store, &packs, &selected, &second, hydrate::Fetch::Cold).is_err()
+    );
+}

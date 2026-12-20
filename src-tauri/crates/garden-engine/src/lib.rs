@@ -193,15 +193,18 @@ pub mod public_request;
 pub use garden_base::rdf;
 #[doc(hidden)]
 pub use garden_base::rdf_authority;
+mod named_graph_algebra;
 pub mod rdf_document_tree;
 pub mod rdf_document_tree_terms;
 pub mod rdf_document_tree_text;
 pub mod rdf_lane_fence;
 pub mod rdf_mcp_inputs;
+mod rdf_pages;
 pub mod rdf_query_service;
 pub mod rdf_record_materializer;
 pub mod rdf_seed_service;
 pub mod rdf_service;
+mod rdf_update_targets;
 #[doc(hidden)]
 pub use garden_store::rdf_store_service;
 pub mod rdf_wire_materializer;

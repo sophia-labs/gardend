@@ -97,6 +97,14 @@ impl Storage {
         })
     }
 
+    pub fn latest_sequence(&self) -> Option<(u64, u64)> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => Some(storage.latest_sequence()),
+            StorageKind::Memory(_) => None,
+        }
+    }
+
     pub fn snapshot(&self) -> StorageReader<'static> {
         StorageReader {
             kind: match &self.kind {
@@ -236,6 +244,21 @@ pub struct StorageReader<'a> {
     kind: StorageReaderKind<'a>,
 }
 
+pub(crate) struct EncodedGraphRange {
+    pub graph: Option<EncodedTerm>,
+    pub terms: [Option<EncodedTerm>; 3],
+}
+
+impl EncodedGraphRange {
+    pub fn matches(&self, q: &EncodedQuad) -> bool {
+        !q.graph_name.is_default_graph()
+            && self.graph.as_ref().is_none_or(|g| g == &q.graph_name)
+            && self.terms[0].as_ref().is_none_or(|s| s == &q.subject)
+            && self.terms[1].as_ref().is_none_or(|p| p == &q.predicate)
+            && self.terms[2].as_ref().is_none_or(|o| o == &q.object)
+    }
+}
+
 enum StorageReaderKind<'a> {
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     RocksDb(RocksDbStorageReader<'a>),
@@ -288,6 +311,25 @@ impl<'a> StorageReader<'a> {
                     reader.quads_for_pattern(subject, predicate, object, graph_name),
                 ),
             },
+        }
+    }
+
+    /// Only RocksDB exposes physical positions. An old position must
+    /// always be in this exact range, even for in-process callers.
+    pub(crate) fn named_graph_after(
+        &self,
+        range: &EncodedGraphRange,
+        after: Option<&EncodedQuad>,
+    ) -> Option<DecodingQuadIterator<'a>> {
+        if after.is_some_and(|q| !range.matches(q)) {
+            return None;
+        }
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(reader) => Some(DecodingQuadIterator {
+                kind: DecodingQuadIteratorKind::RocksDb(reader.named_graph_after(range, after)),
+            }),
+            StorageReaderKind::Memory(_) => None,
         }
     }
 

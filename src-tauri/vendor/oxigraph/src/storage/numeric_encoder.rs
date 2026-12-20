@@ -734,6 +734,43 @@ impl From<QuadRef<'_>> for EncodedQuad {
     }
 }
 
+/// Cache short, repeatedly decoded identifiers in one read snapshot only.
+/// A miss checks the store, even on slot collision. Absences and errors
+/// are never remembered. Keep tiny lookups allocation-free.
+#[derive(Default)]
+pub(crate) struct ReadDictionary {
+    requests: std::cell::Cell<u8>,
+    slots: std::cell::RefCell<Vec<Option<(StrHash, String)>>>,
+}
+
+impl ReadDictionary {
+    pub(crate) fn lookup(
+        &self,
+        source: &impl StrLookup,
+        key: &StrHash,
+    ) -> Result<Option<String>, StorageError> {
+        if self.requests.get() < 12 {
+            self.requests.set(self.requests.get() + 1);
+            return source.get_str(key);
+        }
+        let i = usize::from(key.to_be_bytes()[0]);
+        let mut slots = self.slots.borrow_mut();
+        if slots.is_empty() {
+            slots.resize_with(256, || None);
+        }
+        if let Some((known, value)) = &slots[i] {
+            if known == key {
+                return Ok(Some(value.clone()));
+            }
+        }
+        let value = source.get_str(key)?;
+        if let Some(s) = value.as_deref().filter(|s| s.len() <= 256) {
+            slots[i] = Some((*key, s.to_owned()));
+        }
+        Ok(value)
+    }
+}
+
 pub trait StrLookup {
     fn get_str(&self, key: &StrHash) -> Result<Option<String>, StorageError>;
 }

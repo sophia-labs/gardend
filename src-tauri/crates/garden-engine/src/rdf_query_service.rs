@@ -173,7 +173,11 @@ fn hide_named_graphs(
     hidden: &[String],
 ) -> Result<(), String> {
     use oxigraph::model::{GraphName, NamedOrBlankNode};
-    let hides = |iri: &str| hidden.iter().any(|hidden| hidden == iri);
+    // A public profile can have thousands of document graphs, one per
+    // projection. Build a borrowed index once instead of scanning the
+    // trash for every visible name. Do not assume the input is sorted.
+    let hidden: std::collections::HashSet<_> = hidden.iter().map(String::as_str).collect();
+    let hides = |iri: &str| hidden.contains(iri);
     let available: Vec<NamedOrBlankNode> = match dataset.available_named_graphs() {
         Some(graphs) => graphs.to_vec(),
         None => store
@@ -213,14 +217,14 @@ fn execute_sparql_query_inner_hiding(
     // No `Store::len` scan up front: it is O(quads) and was paid before every
     // query after any write. Only the remembered count is read here; the
     // scan happens in the empty-result branch, where the answer needs it.
-    let mut quad_count = crate::rdf_store_service::graph_store_cached_quad_count(store);
+    let quad_count = crate::rdf_store_service::graph_store_cached_quad_count(store);
     let mut evaluator = SparqlEvaluator::new();
     if let Some(cancellation) = cancellation.as_ref() {
         evaluator = evaluator.with_cancellation_token(cancellation.clone());
     }
-    let mut prepared = evaluator
-        .parse_query(query)
+    let parsed = crate::named_graph_algebra::parse(query)
         .map_err(|error| format!("parse SPARQL query: {error}"))?;
+    let mut prepared = evaluator.for_query(parsed);
     if !hidden_graphs.is_empty() {
         hide_named_graphs(store, prepared.dataset_mut(), hidden_graphs)?;
     }
@@ -261,51 +265,9 @@ fn execute_sparql_query_inner_hiding(
                 }
                 rows.push(row);
             }
-            let mut warnings = if rows.is_empty() && !query_mentions_graph_keyword(query) {
-                // The silent-zero warning needs the real count.
-                let count = crate::rdf_store_service::graph_store_quad_count(store)?;
-                quad_count = Some(count);
-                silent_zero_warnings(query, true, count).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            if truncated {
-                let cap = max_rows.unwrap_or_default();
-                log::warn!(
-                    "sparql query result truncated at {cap} rows \
-                     (store holds {} quads); raise {SPARQL_MAX_ROWS_ENV} or add \
-                     LIMIT/OFFSET paging",
-                    quad_count_label(quad_count)
-                );
-                warnings.push(if offset.is_some() {
-                    format!(
-                        "result truncated at {cap} rows (the row ceiling for this caller); \
-                         send the same query with `cursor` set to `next` for the next page"
-                    )
-                } else {
-                    format!(
-                        "result truncated at {cap} rows ({SPARQL_MAX_ROWS_ENV}); \
-                         add LIMIT/OFFSET paging to see the rest"
-                    )
-                });
-            }
-            let warnings = if warnings.is_empty() {
-                None
-            } else {
-                Some(warnings)
-            };
-            Ok(SparqlQueryResult {
-                result_type: "solutions".to_string(),
-                variables,
-                rows,
-                boolean: None,
-                graph: None,
-                quad_count,
-                warnings,
-                next: None,
-                offset: None,
-                truncated,
-            })
+            solutions_result(
+                store, query, max_rows, offset, variables, rows, truncated, quad_count,
+            )
         }
         QueryResults::Boolean(value) => Ok(SparqlQueryResult {
             result_type: "boolean".to_string(),
@@ -363,6 +325,64 @@ fn execute_sparql_query_inner_hiding(
             })
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solutions_result(
+    store: &Store,
+    query: &str,
+    max_rows: Option<usize>,
+    offset: Option<usize>,
+    variables: Vec<String>,
+    rows: Vec<BTreeMap<String, String>>,
+    truncated: bool,
+    mut quad_count: Option<usize>,
+) -> Result<SparqlQueryResult, String> {
+    let mut warnings = if rows.is_empty() && !query_mentions_graph_keyword(query) {
+        // The silent-zero warning needs the real count.
+        let count = crate::rdf_store_service::graph_store_quad_count(store)?;
+        quad_count = Some(count);
+        silent_zero_warnings(query, true, count).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if truncated {
+        let cap = max_rows.unwrap_or_default();
+        log::warn!(
+            "sparql query result truncated at {cap} rows \
+                     (store holds {} quads); raise {SPARQL_MAX_ROWS_ENV} or add \
+                     LIMIT/OFFSET paging",
+            quad_count_label(quad_count)
+        );
+        warnings.push(if offset.is_some() {
+            format!(
+                "result truncated at {cap} rows (the row ceiling for this caller); \
+                         send the same query with `cursor` set to `next` for the next page"
+            )
+        } else {
+            format!(
+                "result truncated at {cap} rows ({SPARQL_MAX_ROWS_ENV}); \
+                         add LIMIT/OFFSET paging to see the rest"
+            )
+        });
+    }
+    let warnings = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings)
+    };
+    Ok(SparqlQueryResult {
+        result_type: "solutions".to_string(),
+        variables,
+        rows,
+        boolean: None,
+        graph: None,
+        quad_count,
+        warnings,
+        next: None,
+        offset: None,
+        truncated,
+    })
 }
 
 fn quad_count_label(count: Option<usize>) -> String {
@@ -489,9 +509,18 @@ fn strip_sparql_literals_and_comments(query: &str) -> String {
 }
 
 pub fn execute_sparql_update(store: &Store, update: &str) -> Result<MutationResult, String> {
-    SparqlEvaluator::new()
+    let parsed = spargebra::SparqlParser::new()
         .parse_update(update)
-        .map_err(|error| format!("parse SPARQL update: {error}"))?
+        .map_err(|error| format!("parse SPARQL update: {error}"))?;
+    execute_prepared_update(store, parsed)
+}
+
+pub(super) fn execute_prepared_update(
+    store: &Store,
+    update: spargebra::Update,
+) -> Result<MutationResult, String> {
+    SparqlEvaluator::new()
+        .for_update(update)
         .on_store(store)
         .execute()
         .map_err(|error| format!("execute SPARQL update: {error}"))?;

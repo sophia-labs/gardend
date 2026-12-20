@@ -35,6 +35,7 @@ def run_cargo_metadata() -> dict:
     cmd = [
         "cargo",
         "metadata",
+        "--locked",
         "--format-version=1",
         "--no-default-features",
         "--features",
@@ -69,8 +70,9 @@ def collect_closure(data: dict) -> set:
             if include:
                 queue.append(dep["pkg"])
 
-    visited.discard(root_id)
-    return visited
+    # Traverse every first-party crate, then exclude just those packages.
+    # Vendored registry patches are paths outside the workspace and must stay.
+    return visited.difference(data["workspace_members"])
 
 
 def build_rows(data: dict, ids: set) -> list:
@@ -138,10 +140,11 @@ def render(rows: list) -> str:
         "via `scripts/gen-third-party-rust.py` (neither `cargo-about` nor "
         "`cargo-license` was installed in the generating environment, so this "
         "table was built with a small script over `cargo metadata "
-        "--format-version=1 --no-default-features --features headless "
+        "--locked --format-version=1 --no-default-features --features headless "
         "--filter-platform x86_64-unknown-linux-gnu`, walking the resolved "
         "dependency graph from the `garden` package over normal + build edges "
-        "and excluding dev-dependencies). Prefer running a real `cargo-about` "
+        "and excluding dev-dependencies and workspace members). Vendored Oxigraph "
+        "and spargebra remain in this inventory. Prefer running a real `cargo-about` "
         "or `cargo-license` pass instead when either is available, and "
         "regenerate whenever `src-tauri/Cargo.lock` changes."
     )

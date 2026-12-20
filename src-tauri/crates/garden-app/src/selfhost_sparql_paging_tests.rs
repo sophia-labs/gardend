@@ -237,7 +237,8 @@ fn a_public_visitor_pages_at_the_public_ceiling() {
         )
         .unwrap();
         assert_eq!(subjects(&second).len(), ceiling);
-        // Nor does an owner's 50k cursor, presented by a visitor.
+        // The visitor can continue a cursor from the identical dataset.
+        // A new 50k request still cannot exceed the visitor ceiling.
         let owner = query(
             &app,
             json!({"graphId": GRAPH, "query": QUERY, "maxRows": 500}),
@@ -257,7 +258,14 @@ fn a_public_visitor_pages_at_the_public_ceiling() {
             json!({"graphId": GRAPH, "query": QUERY, "cursor": next(&owner), "maxRows": 50_000}),
         )
         .unwrap();
-        assert_eq!(subjects(&via_visitor).len(), ceiling);
+        let all_owner = subjects(&owner_next);
+        assert_eq!(subjects(&via_visitor), all_owner[500..500 + ceiling]);
+        let via_owner = query(
+            &app,
+            json!({"graphId": GRAPH, "query": QUERY, "cursor": next(&first), "maxRows": 50_000}),
+        )
+        .unwrap();
+        assert_eq!(subjects(&via_owner), all_owner[ceiling..]);
         // The visitor's three pages are the whole set, once.
         let third = public_query(
             &app,
@@ -268,6 +276,7 @@ fn a_public_visitor_pages_at_the_public_ceiling() {
         let mut all: Vec<String> = first_rows;
         all.extend(subjects(&second));
         all.extend(subjects(&third));
+        assert_eq!(all, all_owner);
         let unique: BTreeSet<_> = all.iter().cloned().collect();
         assert_eq!((all.len(), unique.len()), (2_500, 2_500));
     });

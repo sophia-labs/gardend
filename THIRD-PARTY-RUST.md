@@ -2,7 +2,7 @@
 
 This inventory covers the **`src-tauri` crate built for the headless engine** — the exact dependency closure of `cargo build --release --no-default-features --features headless --example gardend`, filtered to the `x86_64-unknown-linux-gnu` target used by `Dockerfile.gardend`. It does **not** cover the desktop (`--features desktop`) build, the `frontend/` npm dependency tree, or any Shrubbery-owned code — those are outside the public source-available boundary (see `docs/headless-engine.md`).
 
-Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-third-party-rust.py` (neither `cargo-about` nor `cargo-license` was installed in the generating environment, so this table was built with a small script over `cargo metadata --format-version=1 --no-default-features --features headless --filter-platform x86_64-unknown-linux-gnu`, walking the resolved dependency graph from the `garden` package over normal + build edges and excluding dev-dependencies). Prefer running a real `cargo-about` or `cargo-license` pass instead when either is available, and regenerate whenever `src-tauri/Cargo.lock` changes.
+Generated 619 third-party crate entries from `cargo metadata` via `scripts/gen-third-party-rust.py` (neither `cargo-about` nor `cargo-license` was installed in the generating environment, so this table was built with a small script over `cargo metadata --locked --format-version=1 --no-default-features --features headless --filter-platform x86_64-unknown-linux-gnu`, walking the resolved dependency graph from the `garden` package over normal + build edges and excluding dev-dependencies and workspace members). Vendored Oxigraph and spargebra remain in this inventory. Prefer running a real `cargo-about` or `cargo-license` pass instead when either is available, and regenerate whenever `src-tauri/Cargo.lock` changes.
 
 | Crate | Version | License | Source |
 |---|---|---|---|
@@ -62,6 +62,7 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `bit-vec` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
 | `bitflags` | 2.11.1 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | `bitvec` | 1.0.1 | MIT | https://github.com/bitvecto-rs/bitvec |
+| `blake3` | 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | https://github.com/BLAKE3-team/BLAKE3 |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `block-buffer` | 0.12.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `borsh` | 1.6.1 | MIT OR Apache-2.0 | https://github.com/near/borsh-rs |
@@ -130,6 +131,7 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `dashmap` | 6.1.0 | MIT | https://github.com/xacrimon/dashmap |
 | `data-encoding` | 2.11.0 | MIT | https://github.com/ia0/data-encoding |
 | `deflate64` | 0.1.12 | MIT | https://github.com/anatawa12/deflate64-rs |
+| `der` | 0.7.10 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/der |
 | `der` | 0.8.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
 | `derive_builder` | 0.20.2 | MIT OR Apache-2.0 | https://github.com/colin-kiegel/rust-derive-builder |
@@ -301,9 +303,11 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `nom` | 7.1.3 | MIT | https://github.com/Geal/nom |
 | `nu-ansi-term` | 0.50.3 | MIT | https://github.com/nushell/nu-ansi-term |
 | `num-bigint` | 0.4.6 | MIT OR Apache-2.0 | https://github.com/rust-num/num-bigint |
+| `num-bigint-dig` | 0.8.6 | MIT/Apache-2.0 | https://github.com/dignifiedquire/num-bigint |
 | `num-complex` | 0.4.6 | MIT OR Apache-2.0 | https://github.com/rust-num/num-complex |
 | `num-conv` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv |
 | `num-integer` | 0.1.46 | MIT OR Apache-2.0 | https://github.com/rust-num/num-integer |
+| `num-iter` | 0.1.46 | MIT OR Apache-2.0 | https://github.com/rust-num/num-iter |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 | https://github.com/rust-num/num-traits |
 | `num_cpus` | 1.17.0 | MIT OR Apache-2.0 | https://github.com/seanmonstar/num_cpus |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell |
@@ -346,6 +350,7 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `peg` | 0.8.5 | MIT | https://github.com/kevinmehall/rust-peg |
 | `peg-macros` | 0.8.5 | MIT | https://github.com/kevinmehall/rust-peg |
 | `peg-runtime` | 0.8.5 | MIT | https://github.com/kevinmehall/rust-peg |
+| `pem-rfc7468` | 0.7.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/pem-rfc7468 |
 | `pem-rfc7468` | 1.0.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
 | `petgraph` | 0.8.3 | MIT OR Apache-2.0 | https://github.com/petgraph/petgraph |
@@ -359,6 +364,8 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | `pin-utils` | 0.1.0 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/pin-utils |
 | `piston-float` | 1.0.1 | MIT | https://github.com/pistondevelopers/float.git |
+| `pkcs1` | 0.7.5 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/pkcs1 |
+| `pkcs8` | 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/pkcs8 |
 | `pkg-config` | 0.3.33 | MIT OR Apache-2.0 | https://github.com/rust-lang/pkg-config-rs |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | `polling` | 3.11.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
@@ -421,6 +428,7 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `rquickjs` | 0.14.0 | MIT | https://github.com/DelSkayn/rquickjs.git |
 | `rquickjs-core` | 0.14.0 | MIT | https://github.com/DelSkayn/rquickjs.git |
 | `rquickjs-sys` | 0.14.0 | MIT | https://github.com/DelSkayn/rquickjs.git |
+| `rsa` | 0.9.10 | MIT OR Apache-2.0 | https://github.com/RustCrypto/RSA |
 | `rudof_rdf` | 0.2.12 | MIT OR Apache-2.0 | https://github.com/rudof-project/rudof |
 | `rust_decimal` | 1.41.0 | MIT | https://github.com/paupino/rust-decimal |
 | `rustc-hash` | 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
@@ -465,6 +473,7 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `sharded-slab` | 0.1.7 | MIT | https://github.com/hawkw/sharded-slab |
 | `shlex` | 1.3.0 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 | https://github.com/vorner/signal-hook |
+| `signature` | 2.2.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/traits/tree/master/signature |
 | `simd-adler32` | 0.3.9 | MIT | https://github.com/mcountryman/simd-adler32 |
 | `simdutf8` | 0.1.5 | MIT OR Apache-2.0 | https://github.com/rusticstuff/simdutf8 |
 | `simsimd` | 6.5.16 | Apache-2.0 | https://github.com/ashvardanian/SimSIMD |
@@ -481,6 +490,7 @@ Generated 609 third-party crate entries from `cargo metadata` via `scripts/gen-t
 | `sparopt` | 0.3.6 | MIT OR Apache-2.0 | https://github.com/oxigraph/oxigraph/tree/main/lib/sparopt |
 | `sparql_service` | 0.2.12 | MIT OR Apache-2.0 | https://github.com/rudof-project/rudof |
 | `spin` | 0.9.8 | MIT | https://github.com/mvdnes/spin-rs.git |
+| `spki` | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/spki |
 | `spm_precompiled` | 0.1.4 | Apache-2.0 | https://github.com/huggingface/spm_precompiled |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 | https://github.com/nvzqz/static-assertions-rs |

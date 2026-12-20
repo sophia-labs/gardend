@@ -1,0 +1,207 @@
+//! An exact star join, anchored on rdf:predicate. Reification can report
+//! an unasserted triple. Only an explicit additional triple pattern asks
+//! for an assertion in the same graph. Evaluate the SPARQL bag even for
+//! incomplete or multi-valued records. Never synthesize a new RDF fact.
+
+use super::Request;
+use oxigraph::{
+    model::{vocab::rdf, NamedOrBlankNodeRef, Quad, QuadRef, Term},
+    store::{NamedGraphPosition, NamedGraphSnapshot, StorageError},
+};
+use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern};
+
+pub(super) struct Join {
+    pub subject: String,
+    pub object: String,
+    typed: bool,
+    asserted: bool,
+}
+
+impl Join {
+    /// Consume *every* pattern exactly once. Aliases and the final SELECT
+    /// projection are checked with the other bound variables in plan.rs.
+    pub fn recognize(patterns: &[TriplePattern]) -> Option<(&TriplePattern, Self)> {
+        if !(3..=5).contains(&patterns.len()) {
+            return None;
+        }
+        let mut rest: Vec<_> = patterns.iter().collect();
+        let mut take = |predicate| {
+            let i = rest.iter().position(|t| {
+                matches!(&t.predicate, NamedNodePattern::NamedNode(iri) if iri.as_ref() == predicate)
+            })?;
+            Some(rest.remove(i))
+        };
+        let subject = take(rdf::SUBJECT)?;
+        let anchor = take(rdf::PREDICATE)?;
+        let object = take(rdf::OBJECT)?;
+        let (TermPattern::Variable(_), TermPattern::Variable(s), TermPattern::Variable(o)) =
+            (&anchor.subject, &subject.object, &object.object)
+        else {
+            return None;
+        };
+        if anchor.subject != subject.subject || anchor.subject != object.subject {
+            return None;
+        }
+        let predicate = match &anchor.object {
+            TermPattern::NamedNode(iri) => NamedNodePattern::NamedNode(iri.clone()),
+            TermPattern::Variable(v) => NamedNodePattern::Variable(v.clone()),
+            _ => return None,
+        };
+        let mut typed = false;
+        let mut asserted = false;
+        for t in rest {
+            if !typed
+                && t.subject == anchor.subject
+                && matches!(&t.predicate, NamedNodePattern::NamedNode(iri) if iri.as_ref() == rdf::TYPE)
+                && matches!(&t.object, TermPattern::NamedNode(iri) if iri.as_ref() == rdf::STATEMENT)
+            {
+                typed = true;
+            } else if !asserted
+                && t.subject == subject.object
+                && t.predicate == predicate
+                && t.object == object.object
+            {
+                asserted = true;
+            } else {
+                return None;
+            }
+        }
+        Some((
+            anchor,
+            Self {
+                subject: s.as_str().to_owned(),
+                object: o.as_str().to_owned(),
+                typed,
+                asserted,
+            },
+        ))
+    }
+
+    /// Stream the product with constant retained space and cancellation
+    /// between probes. An RDF object in a description need not be a legal
+    /// subject or predicate in an assertion.
+    pub fn visit(
+        &self,
+        request: &Request<'_>,
+        snapshot: &NamedGraphSnapshot,
+        position: &NamedGraphPosition,
+        record: &Quad,
+        mut emit: impl FnMut(&Term, &Term) -> bool,
+    ) -> Result<bool, String> {
+        let graph = record.graph_name.as_ref();
+        if self.typed
+            && !snapshot
+                .contains(QuadRef::new(
+                    record.subject.as_ref(),
+                    rdf::TYPE,
+                    rdf::STATEMENT,
+                    graph,
+                ))
+                .map_err(read_error)?
+        {
+            return Ok(true);
+        }
+        for subject in snapshot.objects(position, rdf::SUBJECT) {
+            request.check()?;
+            let subject = subject.map_err(read_error)?;
+            for object in snapshot.objects(position, rdf::OBJECT) {
+                request.check()?;
+                let object = object.map_err(read_error)?;
+                if self.asserted {
+                    let Term::NamedNode(predicate) = &record.object else {
+                        return Ok(true);
+                    };
+                    let s = match &subject {
+                        Term::NamedNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
+                        Term::BlankNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
+                        _ => break,
+                    };
+                    if !snapshot
+                        .contains(QuadRef::new(s, predicate.as_ref(), object.as_ref(), graph))
+                        .map_err(read_error)?
+                    {
+                        continue;
+                    }
+                }
+                if !emit(&subject, &object) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn read_error(error: StorageError) -> String {
+    format!("read SPARQL solution: {error}")
+}
+
+/// Match a triple term, e.g. ?report rdf:reifies <<( ?s ?p ?o )>>.
+/// Other properties can also take a triple term as object. Only the
+/// presence of another BGP pattern asks for an assertion.
+pub(super) struct Embedded {
+    subject: String,
+    predicate: NamedNodePattern,
+    object: String,
+    asserted: bool,
+}
+
+impl Embedded {
+    pub fn describes(anchor: &TriplePattern, assertion: &TriplePattern) -> bool {
+        matches!(&anchor.object, TermPattern::Triple(t) if t.as_ref() == assertion)
+    }
+
+    pub fn recognize(t: &TriplePattern, asserted: bool) -> Option<Self> {
+        let (TermPattern::Variable(s), TermPattern::Variable(o)) = (&t.subject, &t.object) else {
+            return None;
+        };
+        Some(Self {
+            subject: s.as_str().to_owned(),
+            predicate: t.predicate.clone(),
+            object: o.as_str().to_owned(),
+            asserted,
+        })
+    }
+
+    pub fn variables<'a>(&'a self, expected: &mut Vec<&'a str>) {
+        expected.push(self.subject.as_str());
+        if let NamedNodePattern::Variable(v) = &self.predicate {
+            expected.push(v.as_str());
+        }
+        expected.push(self.object.as_str());
+    }
+
+    pub fn accept<'a>(
+        &self,
+        snapshot: &NamedGraphSnapshot,
+        record: &'a Quad,
+    ) -> Result<Option<&'a oxigraph::model::Triple>, String> {
+        let Term::Triple(triple) = &record.object else {
+            return Ok(None);
+        };
+        if matches!(&self.predicate, NamedNodePattern::NamedNode(iri) if iri != &triple.predicate) {
+            return Ok(None);
+        }
+        if self.asserted
+            && !snapshot
+                .contains(QuadRef::new(
+                    triple.subject.as_ref(),
+                    triple.predicate.as_ref(),
+                    triple.object.as_ref(),
+                    record.graph_name.as_ref(),
+                ))
+                .map_err(read_error)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(triple))
+    }
+
+    pub fn bind(&self, row: &mut super::Bindings<'_>, triple: &oxigraph::model::Triple) {
+        row.put(&self.subject, &triple.subject);
+        if let NamedNodePattern::Variable(v) = &self.predicate {
+            row.put(v.as_str(), &triple.predicate);
+        }
+        row.put(&self.object, &triple.object);
+    }
+}

@@ -349,6 +349,10 @@ impl RocksDbStorage {
         self.db.flush()
     }
 
+    pub fn latest_sequence(&self) -> (u64, u64) {
+        self.db.latest_sequence()
+    }
+
     pub fn snapshot(&self) -> RocksDbStorageReader<'static> {
         RocksDbStorageReader {
             reader: self.db.snapshot(),
@@ -598,6 +602,53 @@ impl<'a> RocksDbStorageReader<'a> {
             self.dspo_quads(&Vec::default())
         } else {
             self.gspo_quads(&encode_term(graph_name))
+        })
+    }
+
+    /// Use the cyclic permutation whose leading fields are all the
+    /// constants. The three global indexes exclude the default graph.
+    pub(crate) fn named_graph_after(
+        &self,
+        range: &crate::storage::EncodedGraphRange,
+        after: Option<&EncodedQuad>,
+    ) -> RocksDbChainedDecodingQuadIterator<'a> {
+        let [s, p, o] = &range.terms;
+        let start = match (s.is_some(), p.is_some(), o.is_some()) {
+            (false, true, _) => 1,
+            (_, false, true) => 2,
+            _ => 0,
+        };
+        let mut prefix = Vec::new();
+        if let Some(g) = &range.graph {
+            write_term(&mut prefix, g);
+        }
+        for i in 0..3 {
+            if let Some(t) = &range.terms[(start + i) % 3] {
+                write_term(&mut prefix, t);
+            }
+        }
+        // The unbound scan may also use GSPO. It needs no default-graph filter.
+        let scoped = range.graph.is_some() || prefix.is_empty();
+        let (cf, encoding, write): (_, _, fn(&mut Vec<u8>, &EncodedQuad)) = match (scoped, start) {
+            (true, 1) => (&self.storage.gpos_cf, QuadEncoding::Gpos, write_gpos_quad),
+            (true, 2) => (&self.storage.gosp_cf, QuadEncoding::Gosp, write_gosp_quad),
+            (true, _) => (&self.storage.gspo_cf, QuadEncoding::Gspo, write_gspo_quad),
+            (false, 1) => (&self.storage.posg_cf, QuadEncoding::Posg, write_posg_quad),
+            (false, 2) => (&self.storage.ospg_cf, QuadEncoding::Ospg, write_ospg_quad),
+            (false, _) => (&self.storage.spog_cf, QuadEncoding::Spog, write_spog_quad),
+        };
+        let mut lower = Vec::new();
+        let from = if let Some(quad) = after {
+            write(&mut lower, quad);
+            // The least strict successor of a finite byte string.
+            lower.push(0);
+            &lower
+        } else {
+            &prefix
+        };
+        RocksDbChainedDecodingQuadIterator::new(RocksDbDecodingQuadIterator {
+            iter: self.reader.scan_prefix_from(cf, &prefix, from),
+            encoding,
         })
     }
 
