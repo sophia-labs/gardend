@@ -137,10 +137,46 @@ ordering choose ORDER BY and the standard evaluator.
 Repeated variables, extra joins, unbound projections and expressions keep the evaluator.
 Only a complete answer at offset zero may be reused from that path, for the
 selected named basic patterns and [count inventories](../src-tauri/crates/garden-engine/src/rdf_pages/counts.rs).
-The latter include Explorer's capped homepage facets. Grouping, counts, filters,
-ordering, slices on these counts and error behavior stay with the evaluator. A bounded sample is
-still a sample. Volatile functions, `SERVICE`, dataset overrides, arbitrary
+These include Explorer's capped homepage facets. A bounded sample is
+still a sample. Volatile functions, `SERVICE`, protocol overrides, arbitrary
 expressions and partial general answers never enter the local page files.
+
+## Counting reports and witnesses
+
+The letter describes one credit that appears in print. Add a second printing
+of that credit and the result acquires a second row. Add a second description
+to the letter and the count in *each* row doubles.
+
+```sparql
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+SELECT ?report ?source (COUNT(*) AS ?matches) WHERE {
+  GRAPH ?report { ?r rdf:reifies <<( ?s ?p ?o )>> }
+  GRAPH ?source { ?s ?p ?o }
+}
+GROUP BY ?report ?source
+ORDER BY ?report ?source
+```
+
+[Counting](../src-tauri/crates/garden-engine/src/rdf_pages/tally.rs)
+accepts a single COUNT(*) or COUNT of a proven bound variable. It can
+group by the reporting graph, the asserting graph, both or neither.
+On a simple scan the reader counts index hits by encoded graph name.
+A duplicate name in VALUES multiplies the contribution of its range.
+Only the distinct output names need decoding. For reification, the same
+join as for a page visits every solution, including all objects of a
+multi-valued record. Replacing the inner group with its complete table
+leaves aliasing, ordering and slicing to the evaluator. The implicit
+group includes zero even on empty input. An explicit grouping produces
+no row for a name that did not occur.
+
+One snapshot supplies every row. A graph-dependent outer expression,
+a masked view, a dataset clause, a DISTINCT count or an unsupported
+pattern keeps the ordinary evaluator. A blank group key or more than
+8,192 groups or 4 MiB of distinct key text discards the attempt and
+restarts with the evaluator. Cancellation or a storage error aborts
+the read. The [sparopt change](../src-tauri/vendor/sparopt/NOTICE-MODIFIED.md)
+preserves implicit aggregates even when the optimizer knows that their
+input is empty.
 
 ## Memory, files and sleep
 
@@ -270,10 +306,35 @@ The [driver](../scripts/w3c-rdf-pages.py) compares published results to
 unmodified PyOxigraph and the adapted Rust engine with the page path enabled
 and disabled. It checks variables, unbound entries, multiplicity, ordered
 sequences where applicable and blank-node identity across the result, including
-inside triple terms. The grammar fixtures only exercise parsing. No update
-fixture executes. A divergence from a published answer or syntax expectation
+inside triple terms. The grammar fixtures in this script only exercise
+parsing. A divergence from a published answer or syntax expectation
 makes the strict run fail. Inspect the per-case report. An implementation
 can agree with its own fallback and still have the wrong answer.
+
+### Testing changes to a dataset
+
+```sh
+uv run scripts/check-sparql-updates.py "$SUITE" --results /tmp/garden-updates.json
+```
+
+The separate [update checker](../scripts/check-sparql-updates.py) reads
+the add, basic-update, clear, copy, delete, delete-data, delete-insert,
+delete-where, drop, move and update-silent directories from the pinned
+SPARQL 1.1 suite. It excludes the two remote LOAD requests. In each
+case it compares every quad up to dataset-wide blank-node renaming and
+the graph names, including empty graphs. CLEAR preserves a graph name.
+DROP removes it. A fresh on-disk store must give the same answer when
+closed and reopened.
+
+Read the four columns separately. **upstream** is the unmodified
+PyOxigraph control. **engine** executes the parsed update in an isolated
+fixture. **strict** compares Garden's actual destination and authority
+decisions with the W3C answer. **contract** additionally requires the
+specified refusals and user-layer routing, checks the state after a
+refusal and checks unchanged behavior everywhere else. A refused write
+cannot earn a strict pass. A routed write can coincide with the W3C
+answer by leaving an absent triple absent. None of these exercises a
+network update endpoint.
 
 ### What passed on 20 December 2026
 
@@ -333,6 +394,7 @@ proofs as failures and prints axiom dependencies.
 | PageFile | A successful append yields the new frame and preserves every earlier valid slice. Permit bounds imply a byte bound. The replacement policy always has an eligible victim and chooses the oldest one. |
 | Witness | An exact SPOG range preserves which named graphs assert each reported triple, including multiplicity under projection. |
 | NamedSlice | Both sides of the join respect the graph set. The user slice and page offsets compose on a cold scan and after resume. A next page exists exactly when both the source and the slice have another row. |
+| Tally | Group counts agree with selecting matching solutions. Repeated input ranges retain multiplicity and an empty implicit group has count zero. |
 | Merge | Earlier-source membership suppresses duplicate ground triples. Source-qualified blank names preserve identity locally and separate distinct sources. |
 | Protocol | Selection of a representation and an all-or-nothing response under size bounds. |
 | HostedRead | The two admission decisions compose under the model's credential, lease and routing assumptions. |

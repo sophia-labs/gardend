@@ -162,3 +162,6 @@ pub fn default_data_into_user_rdf_graph(graph_id: &str, update: &str) -> String 
     }
     parsed.to_string()
 }
+
+#[cfg(test)]
+mod w3c;

@@ -129,6 +129,9 @@ pub(crate) fn reduce_counts(
 /// Nothing outside this group may inspect the graph. Otherwise evaluating
 /// the remainder against a later snapshot could mix revisions.
 fn aggregate(p: &mut P) -> Option<&mut P> {
+    if matches!(p, P::Group { .. }) {
+        return Some(p);
+    }
     match p {
         P::OrderBy { inner, expression }
             if expression
@@ -145,7 +148,6 @@ fn aggregate(p: &mut P) -> Option<&mut P> {
             expression: E::Variable(_),
             ..
         } => aggregate(inner),
-        group @ P::Group { .. } => Some(group),
         _ => None,
     }
 }

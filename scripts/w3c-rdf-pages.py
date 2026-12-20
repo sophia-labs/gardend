@@ -35,6 +35,13 @@ EXTENDED = (
     "sparql11/property-path", "sparql11/subquery", "sparql12/grouping",
     "sparql12/expression", "sparql12/lang-basedir", "sparql12/codepoint-escapes",
 )
+MORE = (
+    "sparql10/boolean-effective-value", "sparql10/cast", "sparql10/expr-builtin",
+    "sparql10/expr-equals", "sparql10/expr-ops", "sparql10/i18n",
+    "sparql10/open-world", "sparql10/reduced", "sparql10/regex",
+    "sparql10/solution-seq", "sparql10/sort", "sparql10/type-promotion",
+    "sparql11/cast", "sparql11/functions", "sparql11/json-res", "sparql12/rdf11",
+)
 EXTRA_SYNTAX = ("sparql11/syntax-fed", "sparql12/version")
 SYNTAX = (
     *(f"sparql10/syntax-sparql{n}" for n in range(1, 6)),
@@ -90,7 +97,8 @@ def cases(root, suite):
                     data.append(str(quad) + " .\n")
         yield dict(name=suite + "/" + test.split("#")[-1],
                    query="BASE <" + q + ">\n" + query, data="".join(data),
-                   expectation=str(manifest.value(test, MF.result)))
+                   expectation=str(manifest.value(test, MF.result)),
+                   reduced=(test, MF.resultCardinality, MF.LaxCardinality) in manifest)
 
 
 def solutions(answer):
@@ -129,7 +137,15 @@ def published(root, case):
         return "boolean", truth.toPython()
     names = sorted(map(str, graph.objects(result, RS.resultVariable)))
     rows = []
-    for row in graph.objects(result, RS.solution):
+    # RDF graphs have no serialization order. The DAWG vocabulary
+    # explicitly records the position of each ordered solution.
+    solutions_in_graph = list(graph.objects(result, RS.solution))
+    indices = {row: graph.value(row, RS["index"]) for row in solutions_in_graph}
+    if any(index is not None for index in indices.values()):
+        positions = {row: int(index) for row, index in indices.items()}
+        assert len(set(positions.values())) == len(positions), url
+        solutions_in_graph.sort(key=positions.__getitem__)
+    for row in solutions_in_graph:
         by_name = {}
         for binding in graph.objects(row, RS.binding):
             v = str(graph.value(binding, RS.variable))
@@ -202,6 +218,19 @@ def same_result(expected, got, ordered):
     return match(0, b, {}, {})
 
 
+def matches(case, expected, reply, ordered):
+    if not case["reduced"]:
+        return same_result(expected, reply, ordered)
+    # The two REDUCED fixtures specify the unreduced bag as an upper
+    # bound. They contain only ground terms and do not specify an order.
+    assert case["name"].startswith("sparql10/reduced/") and not ordered
+    if expected[:2] != reply[:2] or expected[0] != "rows":
+        return False
+    permitted = Counter(expected[2])
+    observed = Counter(reply[2])
+    return observed.keys() == permitted.keys() and observed <= permitted
+
+
 def normalized_fixture(expected):
     """The only allowed baseline difference is spelled out term by term.
 
@@ -233,11 +262,15 @@ def main():
     p.add_argument("checkout", type=Path)
     p.add_argument("--control-only", action="store_true")
     p.add_argument("--extended", action="store_true", help="Include 251 further query cases and extra grammar suites")
+    p.add_argument("--expressions", action="store_true",
+                   help="Include the extended suite and 261 more local query evaluations")
     p.add_argument("--syntax", action="store_true", help="Check parser acceptance as well as query answers")
     p.add_argument("--results", type=Path, help="Write a new JSON summary here")
     p.add_argument("--check-regressions", action="store_true",
                    help="Fail only on new differences. Still report every mismatch.")
     args = p.parse_args()
+    if args.expressions:
+        args.extended = True
     if args.check_regressions and (args.control_only or not args.syntax):
         p.error("--check-regressions requires --syntax and the Rust parser")
     if args.extended and args.check_regressions:
@@ -250,14 +283,16 @@ def main():
         p.error("check out w3c/rdf-tests at " + REVISION)
     if args.syntax and args.control_only:
         p.error("syntax checking requires the Rust parser")
-    queries = SUITES + EXTENDED if args.extended else SUITES
+    queries = SUITES + (EXTENDED if args.extended else ()) + (MORE if args.expressions else ())
     grammar_suites = SYNTAX + EXTRA_SYNTAX if args.extended else SYNTAX
     suites = queries + grammar_suites if args.syntax else queries
     if subprocess.check_output(["git", "-C", root, "status", "--porcelain", "--", *suites]):
         p.error("test suites have local modifications")
     tests = [case for suite in queries for case in cases(root, suite)]
-    if len(tests) != (340 if args.extended else 89):
+    if len(tests) != (601 if args.expressions else 340 if args.extended else 89):
         raise ValueError("unexpected manifest size")
+    if len({case["name"] for case in tests}) != len(tests):
+        raise ValueError("duplicate query test name")
     syntax = [case for suite in grammar_suites for case in grammar(root, suite)] if args.syntax else []
     if args.syntax and len(syntax) != (547 if args.extended else 535):
         raise ValueError("unexpected syntax manifest size")
@@ -293,7 +328,7 @@ def main():
                         raise ValueError(data["error"])
                     record["plan"] = data["plan"]
                     reply = gardend(data["answers"][i-1])
-                ok = same_result(expected, reply, ordered)
+                ok = matches(case, expected, reply, ordered)
                 if not ok and key == "sparql12/eval-triple-terms/op-2" and same_result(
                         normalized_fixture(expected), reply, ordered):
                     record.setdefault("known_lexical_difference", []).append(mode)

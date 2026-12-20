@@ -146,7 +146,16 @@ no persistent terms or entries. The rule applies to reads with an explicit
 default dataset. Update evaluation, an explicit union setting and a single
 default source retain their prior behavior.
 
-## Repeated SELECTs
+## Serializing and repeating SELECTs
+
+For an eligible named-graph range or reification join, the reader passes
+borrowed RDF terms, in projection order, to the standard W3C serializer.
+Only the bounded answer bytes are retained. A lookahead after the last
+permitted row distinguishes a complete result from one that exceeds
+the limit. No partial document reaches the client. Aggregates can use
+the [same counting rules](rdf-pages.md#counting-reports-and-witnesses)
+as a page request. Any explicit protocol dataset keeps the general
+evaluator.
 
 After authorization, only complete results of the same stable SELECT shapes
 described in [the page guide](rdf-pages.md) may use the existing anonymous
@@ -194,6 +203,7 @@ metadata. The measured queries select the generated vocabulary or graphs.
 ```sh
 python3 scripts/compare-sparql.py "$GARDEN_BIN" "$JAVA" "$FUSEKI_JAR"
 python3 scripts/compare-sparql.py "$GARDEN_BIN" "$JAVA" "$FUSEKI_JAR" --reverse --embedded
+python3 scripts/compare-sparql.py "$GARDEN_BIN" "$JAVA" "$FUSEKI_JAR" --witnesses --repeats 3
 ```
 
 The first measured query can also pay for store open, seed checks and JVM
