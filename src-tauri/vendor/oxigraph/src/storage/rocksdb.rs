@@ -1172,8 +1172,9 @@ impl RocksDbStorageTransaction<'_> {
     }
 
     pub fn clear_all_graphs(&mut self) {
+        // CLEAR ALL empties graphs. Only DROP ALL removes their names.
         self.clear_default_graph();
-        self.remove_all_named_graphs();
+        self.clear_all_named_graphs();
     }
 
     pub fn remove_all_named_graphs(&mut self) {
@@ -1365,16 +1366,19 @@ impl RocksDbStorageReadableTransaction<'_> {
     }
 
     pub fn clear_all_named_graphs(&mut self) -> Result<(), StorageError> {
+        // Graph names survive a clear, so the first full batch of names
+        // never shrinks. Instead drain the named quads. This transaction
+        // sees its own removals, and GSPO excludes the default graph.
         loop {
-            let graph_names = self
+            let quads = self
                 .reader()
-                .named_graphs()
+                .gspo_quads(&[])
                 .take(BATCH_SIZE)
                 .collect::<Result<Vec<_>, _>>()?;
-            for graph_name in &graph_names {
-                self.clear_encoded_graph(graph_name)?;
+            for quad in &quads {
+                self.remove_encoded(quad);
             }
-            if graph_names.len() < BATCH_SIZE {
+            if quads.len() < BATCH_SIZE {
                 return Ok(());
             }
         }

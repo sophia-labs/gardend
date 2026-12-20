@@ -18,3 +18,7 @@ When upgrading the parser, run the grouped query tests in
 `garden-engine/src/rdf_pages/tests.rs` and the W3C graph, bindings, triple term
 and syntax manifests.
 Remove this patch when upstream accepts those queries with the same results.
+
+Match the boolean keywords TRUE and FALSE case-insensitively. This rule
+does not apply to the contents of quoted RDF literals or to the letter
+`a` used for rdf:type. See the W3C case-insensitive-booleans query.

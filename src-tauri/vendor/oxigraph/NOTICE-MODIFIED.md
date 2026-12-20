@@ -35,3 +35,9 @@ and separate, transient blank-node scopes. It changes no stored byte.
 The named-graph snapshot in src/store.rs can yield just the graph
 identifier for each match in an existing range. A count can resolve the
 name once per group without decoding every other term in the dictionary.
+
+In `src/storage/rocksdb.rs` the write-only CLEAR ALL now preserves the
+graph-name column family. A readable CLEAR NAMED drains GSPO batches,
+because the list of graphs includes empty graphs and does not shrink
+when they are cleared. DROP operations retain their existing behavior.
+Storage format and the user update restrictions are unchanged.

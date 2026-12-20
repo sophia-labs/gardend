@@ -165,3 +165,6 @@ pub fn default_data_into_user_rdf_graph(graph_id: &str, update: &str) -> String 
 
 #[cfg(test)]
 mod w3c;
+
+#[cfg(test)]
+mod tests;

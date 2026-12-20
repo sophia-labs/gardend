@@ -31,7 +31,10 @@ SUITES = tuple("sparql11/" + s for s in (
     "delete-where", "drop", "move", "update-silent",
 ))
 REMOTE = {"load-silent.ru", "load-silent-into.ru"}
-REFUSE = {"clear-all-01.ru", "clear-named-01.ru", "drop-all-01.ru", "drop-named-01.ru"}
+# The existing Garden policy also forbids variable GRAPH in a WHERE
+# clause of a write, even if the target itself is fixed (delete-insert-04).
+REFUSE = {"clear-all-01.ru", "clear-named-01.ru", "drop-all-01.ru", "drop-named-01.ru",
+          "delete-insert-04.ru"}
 ROUTE = {"insert-data-spo1.ru", "delete-data-01.ru", "delete-data-03.ru", "delete-data-05.ru"}
 USER_GRAPH = "urn:mnemosyne:local:graph:w3c:user:rdf"
 
