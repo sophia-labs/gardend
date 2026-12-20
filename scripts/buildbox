@@ -6,6 +6,7 @@
 # Local only: it runs your own cargo on your own machine, listens on nothing, and sends nothing anywhere.
 #
 #   scripts/buildbox build [--release]   build the headless gardend; prints the binary's path on stdout (nothing else)
+#   scripts/buildbox browser [test]      build the browser RDF module with wasm-bindgen, or test its native core
 #   scripts/buildbox check [-p crate] [--desktop] [cargo args...]
 #                                        cargo check with --keep-going (every error in one run), headless; --desktop checks the
 #                                        desktop build instead. Extra arguments go to cargo (-p crate, --lib, ...)
@@ -184,6 +185,25 @@ cmd_check() {
   local mode=headless args=() a
   for a in "$@"; do if [[ $a == --desktop ]]; then mode=desktop; else args+=("$a"); fi; done
   if [[ $mode == desktop ]]; then check_run check-desktop desktop ${args[@]+"${args[@]}"}; else check_run check headless ${args[@]+"${args[@]}"}; fi
+}
+
+cmd_browser() {
+  local mf=browser/Cargo.toml profile=wasm32-unknown-unknown
+  local out=$TARGET/browser
+  case "${1:-build}" in
+    test)
+      logged browser-test "$CARGO" test --locked --manifest-path "$mf" ;;
+    build)
+      command -v wasm-bindgen >/dev/null || die "install wasm-bindgen-cli 0.2.118"
+      [[ $(wasm-bindgen --version) == 'wasm-bindgen 0.2.118' ]] || die "wasm-bindgen-cli must match 0.2.118"
+      logged browser-build "$CARGO" build --locked --release --target "$profile" --manifest-path "$mf" || return
+      mkdir -p "$out"
+      logged browser-bindgen wasm-bindgen --target web --out-dir "$out" "$TARGET/$profile/release/gardend_browser.wasm" || return
+      CARGO="$CARGO" python3 browser/notices.py > "$out/NOTICE.txt.new" || return
+      mv "$out/NOTICE.txt.new" "$out/NOTICE.txt"
+      printf '%s\n' "$out" ;;
+    *) die "usage: scripts/buildbox browser [build|test]" ;;
+  esac
 }
 
 cmd_build() {
@@ -420,7 +440,7 @@ main() {
     app)
       # --only rebuilds no Rust, so it needs neither the lock nor the tree
       if [[ " $* " == *" --only "* ]]; then setup; cmd_app "$@"; return; fi ;;
-    build|test|check|gate|warnings|tidy|_warm) ;;
+    browser|build|test|check|gate|warnings|tidy|_warm) ;;
     *) usage >&2; die "unknown command: $cmd" ;;
   esac
   command -v rsync >/dev/null || die "rsync is required"

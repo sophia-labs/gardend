@@ -1,0 +1,32 @@
+# Independent from the server workspace. Its feature unification must never
+# pull RocksDB or an HTTP transport into a browser configured for local use.
+[package]
+name = "gardend-browser"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oxigraph = { path = "../src-tauri/vendor/oxigraph", default-features = false, features = ["rdf-12", "js"] }
+spargebra = "=0.4.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.149"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.118"
+
+[patch.crates-io]
+spargebra = { path = "../src-tauri/vendor/spargebra" }
+sparopt = { path = "../src-tauri/vendor/sparopt" }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = "debuginfo"
