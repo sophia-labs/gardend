@@ -1,8 +1,7 @@
 //! A refused lease (2026-12-11): through the REAL router and the single-graph cell boundary, a request whose lease is
 //! refused answers 401 with the body code `cell_lease_refused` and a coarse reason (no claim values), and it does not
-//! move the cell's idle clock; a request whose lease verifies does. An engine on a VM whose clock runs a few seconds
+//! move the cell's idle clock; a verified foreground request does. An engine on a VM whose clock runs a few seconds
 //! behind the minting clock accepts leases (the allowance is 30 s). Same technique as `files_rudiments_tests.rs`.
-//! Written, not yet compiled (the build box was the S4 run's).
 use super::*;
 use axum::{body::Body, http::Request};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -206,4 +205,86 @@ fn a_clock_a_few_seconds_behind_the_minting_clock_is_accepted_and_a_refused_requ
             "a verified request did not move the idle clock"
         );
     });
+}
+
+#[test]
+fn a_marked_poll_holds_its_response_lease_without_extending_the_idle_window() {
+    let dir = std::env::temp_dir().join(format!("activity-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = state_for(&dir);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let router = crate::loopback_router::loopback_router(state.clone());
+        let get = |lease: String, marks: &[&str]| {
+            let mut request = Request::builder()
+                .uri("/api/capabilities")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .header("x-sophia-cell-lease", lease);
+            for value in marks {
+                request = request.header("x-sophia-activity", *value);
+            }
+            router.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        tokio::time::sleep(PAUSE).await;
+        for (mark, bad_lease, cancel) in [
+            ("background", false, false),
+            ("  BaCkGrOuNd ", false, true),
+            ("background", true, false),
+        ] {
+            let before = state.lifecycle.snapshot().idle_for;
+            let begin = std::time::Instant::now();
+            let lease = if bad_lease {
+                lease_at(-120, -60, |_| {})
+            } else {
+                lease_at(0, 60, |_| {})
+            };
+            let result = get(lease, &[mark]).await.unwrap();
+            assert_eq!(
+                result.status(),
+                if bad_lease {
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    StatusCode::OK
+                }
+            );
+            // Still serving a body. This admission still prevents a drain.
+            let during = state.lifecycle.snapshot();
+            assert_eq!(during.in_flight_requests, 1);
+            assert!(during.idle_for >= before);
+            if cancel {
+                drop(result);
+            } else {
+                let bytes = axum::body::to_bytes(result.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                assert!(!bytes.is_empty());
+            }
+            let elapsed = begin.elapsed();
+            let after = state.lifecycle.snapshot();
+            assert_eq!(after.in_flight_requests, 0);
+            assert!(after.idle_for >= before + elapsed, "poll changed the clock");
+        }
+        for marks in [
+            vec![],
+            vec!["backgrounded"],
+            vec!["background", "foreground"],
+            vec!["background, background"],
+        ] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let begin = std::time::Instant::now();
+            let result = get(lease_at(0, 60, |_| {}), &marks).await.unwrap();
+            assert_eq!(result.status(), StatusCode::OK);
+            assert!(state.lifecycle.snapshot().idle_for <= begin.elapsed());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let finish = std::time::Instant::now();
+            drop(result);
+            assert!(state.lifecycle.snapshot().idle_for <= finish.elapsed());
+        }
+    });
+    drop(state);
+    drop(runtime);
+    std::fs::remove_dir_all(dir).unwrap();
 }

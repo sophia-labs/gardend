@@ -207,7 +207,7 @@ fn attribution_preserves_report_scope_and_multiplies_witnesses_even_when_hidden(
             4,
         );
         for extra in [
-            "?r <urn:source> ?w",
+            "?r <urn:source> ?w . ?r <urn:other> ?w",
             "?r <urn:source> ?s",
             "?r <urn:source> ?g",
             "?x <urn:source> ?src",
@@ -217,6 +217,76 @@ fn attribution_preserves_report_scope_and_multiplies_witnesses_even_when_hidden(
         ] {
             let q = format!("{RDF} SELECT ?r {{ GRAPH ?g {{ {body} . {extra} }} {check} }}");
             assert!(!matches!(plan::plan(&q), Some(Plan::Scan(_))), "{q}");
+        }
+    }
+    evict_graph_store(dir.path()).unwrap();
+}
+
+#[test]
+fn a_citation_can_bind_the_witness_but_only_the_cited_graph_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_graph_store(dir.path()).unwrap();
+    populate(&store);
+    // The same report name in c cites b for B, but only a says B.
+    // A citation to a literal, triple term or absent graph has no match.
+    SparqlEvaluator::new()
+        .parse_update(
+            r#"INSERT DATA {
+            GRAPH <urn:catalogue> {
+                <urn:r> <urn:source> <urn:a>, <urn:b>, <urn:none>, "urn:a",
+                    <<( <urn:x> <urn:p> "A" )>> .
+            }
+            GRAPH <urn:c> { <urn:r> <urn:source> <urn:b> . }
+            GRAPH <urn:a> { <urn:r> <urn:source> <urn:a> . }
+        }"#,
+        )
+        .unwrap()
+        .on_store(&store)
+        .execute()
+        .unwrap();
+    let blank = BlankNode::default();
+    let iri = |name: &str| NamedNode::new(name).unwrap();
+    store
+        .insert(&Quad::new(
+            iri("urn:r"),
+            iri("urn:source"),
+            blank.clone(),
+            iri("urn:catalogue"),
+        ))
+        .unwrap();
+    store
+        .insert(&Quad::new(
+            iri("urn:x"),
+            iri("urn:p"),
+            Literal::new_simple_literal("A"),
+            blank,
+        ))
+        .unwrap();
+    let names = "FROM NAMED <urn:catalogue> FROM NAMED <urn:a> FROM NAMED <urn:a>";
+    for report in [STAR, TERM] {
+        let desc = format!("GRAPH ?g {{ {report} ; <urn:source> ?w }}");
+        let check = "GRAPH ?w { ?s ?p ?o }";
+        // a contributes three rows, b contributes one and a cited blank node one.
+        // The other (uncited) blank graph in populate() also asserts A.
+        for (query, rows) in [
+            (format!("SELECT * {{ {desc} {check} }}"), 5),
+            (format!("SELECT ?r {{ {check} {desc} }}"), 5),
+            (format!("SELECT ?w ?r {names} {{ {desc} {check} }}"), 3),
+            (format!("SELECT ?w FROM NAMED <urn:c> FROM NAMED <urn:a> FROM NAMED <urn:b> {{ {desc} {check} }}"), 0),
+        ] {
+            compare(&store, &format!("{RDF} {query}"), rows);
+        }
+        let local = format!("GRAPH ?g {{ {report} ; <urn:source> ?w . ?s ?p ?o }}");
+        compare(&store, &format!("{RDF} SELECT ?w {{ {local} {check} }}"), 3);
+        for (name, rows, restricted) in [("urn:a", 4, 3), ("urn:b", 1, 0), ("urn:none", 0, 0)] {
+            let check = format!("GRAPH <{name}> {{ ?s ?p ?o }}");
+            let body = format!("{{ GRAPH ?g {{ {report} }} {check} }}");
+            compare(&store, &format!("{RDF} SELECT ?r {body}"), rows);
+            compare(
+                &store,
+                &format!("{RDF} SELECT * {names} {body}"),
+                restricted,
+            );
         }
     }
     evict_graph_store(dir.path()).unwrap();
@@ -381,6 +451,14 @@ fn count_reduction_observes_bag_keys_scope_cancellation_and_empty_groups() {
         let attributed =
             format!("GRAPH ?g {{ {form} ; <urn:source> ?src }} GRAPH ?w {{ ?s ?p ?o }}");
         for text in [
+            format!(
+                "SELECT ?g ?src (COUNT(?r) AS ?n) WHERE {{ {} }} GROUP BY ?g ?src",
+                attributed.replace("?w", "?src")
+            ),
+            format!(
+                "SELECT (COUNT(*) AS ?n) WHERE {{ {} }}",
+                join.replace("?w", "<urn:a>")
+            ),
             format!("SELECT (COUNT(*) AS ?n) WHERE {{ {description} }}"),
             format!("SELECT ?g (COUNT(?o) AS ?n) WHERE {{ {description} }} GROUP BY ?g"),
             format!(

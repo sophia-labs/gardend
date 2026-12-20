@@ -154,6 +154,29 @@ def report(**fields):
 
 
 def check_graphs(raw, label, n, k):
+    if label in ("citedMatch", "citedCount", "fixedProof"):
+        bindings = json.loads(raw)["results"]["bindings"]
+        # proof1 prints every claim. proof2 prints one in five. The first
+        # report citing proof2 that actually appears there has index 35.
+        citations = sorted([*range(0, n, 17), *range(35, n, 85)])
+        if label == "citedCount":
+            if len(bindings) != 1 or bindings[0].get("n", {}).get("value") != str(len(citations)):
+                return f"expected {len(citations)} reports substantiated by their cited graph"
+            return None
+        fixed = label == "fixedProof"
+        wanted = {f"urn:bench:r{i}": i for i in (range(0, n, 5) if fixed else citations)}
+        for binding in bindings:
+            name = binding.get("r", {}).get("value")
+            i = wanted.pop(name, None)
+            if i is None:
+                return f"unexpected or repeated report {name}"
+            expected = {"g": f"g{i % k}"}
+            if not fixed:
+                expected.update(source="proof1" if i % 17 == 0 else "proof2", o=f"work{i % 301}")
+            for var, term in expected.items():
+                if binding.get(var, {}).get("value") != "urn:bench:" + term:
+                    return f"report {name} expected {var}={term}"
+        return f"missing {len(wanted)} reports" if wanted else None
     if label not in ("first", "firstString", "localCount", "zeros"):
         return None
     rows = json.loads(raw)["results"]["bindings"]

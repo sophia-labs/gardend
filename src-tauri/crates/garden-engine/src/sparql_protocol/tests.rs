@@ -235,8 +235,9 @@ fn graph_export_keeps_one_snapshot_through_drop_and_replacement() {
     assert!(store.graph_quads(name.as_ref()).unwrap().is_none());
     store.insert_named_graph(&a).unwrap();
     let get = |which, cap| {
-        graph(
+        read_graph(
             &store,
+            "a",
             which,
             Some(RdfFormat::NTriples),
             cap,
@@ -649,5 +650,67 @@ fn graph_counts_and_wire_limits_obey_the_protocol_dataset() {
         assert!(bindings(&store, &keyed).is_empty());
     }
     drop(store);
+    crate::rdf_store_service::evict_graph_store(dir.path()).unwrap();
+}
+
+#[test]
+fn an_export_never_substitutes_for_another_graph_or_a_later_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::rdf_store_service::open_graph_store(dir.path()).unwrap();
+    let triples: String = (0..320)
+        .map(|i| format!("<urn:item{i}> <urn:p> <urn:title{i}> .\n"))
+        .collect();
+    let run = |text: &str| {
+        SparqlEvaluator::new()
+            .parse_update(text)
+            .unwrap()
+            .on_store(&store)
+            .execute()
+            .unwrap();
+    };
+    run(&format!(
+        "INSERT DATA {{ GRAPH <urn:a> {{ {triples} }} <urn:x> <urn:p> <urn:default> }}"
+    ));
+    let name = GraphName::NamedNode(NamedNode::new("urn:a").unwrap());
+    let read = |graph: &GraphName, format, cap| {
+        read_graph(
+            &store,
+            "books",
+            graph,
+            Some(format),
+            cap,
+            CancellationToken::new(),
+        )
+        .unwrap()
+    };
+    let get = |graph: &GraphName, format| {
+        let Reply::Complete { media_type, body } = read(graph, format, 500) else {
+            panic!("expected complete export")
+        };
+        assert_eq!(media_type, format.media_type());
+        String::from_utf8(body).unwrap()
+    };
+    let nt = RdfFormat::NTriples;
+    let first = get(&name, nt);
+    assert!(first.len() > 8192 && first.lines().count() == 320);
+    assert_eq!(first, get(&name, nt));
+    assert!(matches!(read(&name, nt, 10), Reply::OverLimit));
+    assert!(matches!(
+        read_graph(&store, "books", &name, None, 500, CancellationToken::new()).unwrap(),
+        Reply::NotAcceptable
+    ));
+    assert!(get(&GraphName::DefaultGraph, nt).contains("<urn:default>"));
+    assert!(get(&name, RdfFormat::RdfXml).contains("rdf:RDF"));
+    let other = GraphName::NamedNode(NamedNode::new("urn:b").unwrap());
+    assert!(matches!(read(&other, nt, 500), Reply::Absent));
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(read_graph(&store, "books", &name, Some(nt), 500, cancelled).is_err());
+    run("CLEAR GRAPH <urn:a>");
+    assert!(get(&name, nt).is_empty());
+    run("DROP GRAPH <urn:a>");
+    assert!(matches!(read(&name, nt, 500), Reply::Absent));
+    run("INSERT DATA { GRAPH <urn:a> { <urn:y> <urn:z> <urn:new> } }");
+    assert_eq!(get(&name, nt), "<urn:y> <urn:z> <urn:new> .\n");
     crate::rdf_store_service::evict_graph_store(dir.path()).unwrap();
 }

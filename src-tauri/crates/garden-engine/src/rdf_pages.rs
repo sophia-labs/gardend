@@ -4,6 +4,7 @@
 
 mod cache;
 mod counts;
+mod parts;
 mod plan;
 mod statements;
 mod tally;
@@ -53,6 +54,12 @@ static MODE: LazyLock<Mode> =
         _ => Mode::Local,
     });
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    Table(&'static str),
+    Graph(&'static str),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
     graph_id: String,
@@ -60,7 +67,7 @@ struct Key {
     revision: String,
     offset: usize,
     limit: usize,
-    media: Option<&'static str>,
+    media: Option<Wire>,
 }
 
 #[derive(Clone)]
@@ -94,12 +101,84 @@ fn cache_class(plan: &Plan) -> cache::Class {
     }
 }
 
-/// Complete SPARQL Protocol SELECT responses share file and byte permits
-/// with native pages. A media type is part of the key. A protocol response
-/// never shares a frame, cursor or page size with a native result.
+/// Only complete, admitted HTTP responses. The representation family
+/// separates a graph name from query text. No public or native lookup
+/// has this key. Both families draw from the same file and byte budget.
+pub(crate) struct WireFrame<'a> {
+    store: &'a Store,
+    key: Key,
+    class: cache::Class,
+}
+
+impl<'a> WireFrame<'a> {
+    fn new(
+        store: &'a Store,
+        graph_id: &str,
+        text: &str,
+        limit: usize,
+        media: Wire,
+        class: cache::Class,
+    ) -> Option<Self> {
+        if !matches!(*MODE, Mode::Local) || graph_id.len() > 4096 || text.len() > 16 * 1024 {
+            return None;
+        }
+        Some(Self {
+            store,
+            class,
+            key: Key {
+                graph_id: graph_id.to_owned(),
+                query: text.to_owned(),
+                revision: revision(store, false)?,
+                limit,
+                offset: 0,
+                media: Some(media),
+            },
+        })
+    }
+
+    pub(crate) fn for_graph(
+        store: &'a Store,
+        graph_id: &str,
+        name: &oxigraph::model::GraphName,
+        limit: usize,
+        media: &'static str,
+    ) -> Option<Self> {
+        use oxigraph::model::GraphName;
+        if !matches!(*MODE, Mode::Local) || store.storage_sequence().is_none() {
+            return None;
+        }
+        // An empty string cannot denote a named graph IRI. A blank node
+        // cannot be addressed by a Graph Store HTTP request.
+        let iri = match name {
+            GraphName::DefaultGraph => "",
+            GraphName::NamedNode(n) if !n.as_str().is_empty() => n.as_str(),
+            _ => return None,
+        };
+        Self::new(
+            store,
+            graph_id,
+            iri,
+            limit,
+            Wire::Graph(media),
+            cache::Class::Scan,
+        )
+    }
+
+    pub(crate) fn read(&self) -> Option<Vec<u8>> {
+        let bytes = LOCAL.read_response(&self.key)?;
+        (revision(self.store, false)? == self.key.revision).then_some(bytes)
+    }
+
+    pub(crate) fn save(&self, body: &[u8]) {
+        if revision(self.store, false).as_ref() == Some(&self.key.revision) {
+            LOCAL.save_response(self.key.clone(), body, self.class);
+        }
+    }
+}
+
 pub(crate) struct Representation<'a> {
     store: &'a Store,
-    key: Option<Key>,
+    pub(crate) frame: Option<WireFrame<'a>>,
     plan: Plan,
     limit: usize,
 }
@@ -117,36 +196,20 @@ impl<'a> Representation<'a> {
         }
         store.storage_sequence()?;
         let plan = plan::plan(text)?;
-        let key = if matches!(*MODE, Mode::Local) {
-            revision(store, false).map(|revision| Key {
-                graph_id: graph_id.to_owned(),
-                query: text.to_owned(),
-                revision,
-                offset: 0,
-                limit: max_rows,
-                media: Some(media),
-            })
-        } else {
-            None
-        };
+        let frame = WireFrame::new(
+            store,
+            graph_id,
+            text,
+            max_rows,
+            Wire::Table(media),
+            cache_class(&plan),
+        );
         Some(Self {
             store,
-            key,
+            frame,
             plan,
             limit: max_rows,
         })
-    }
-
-    pub(crate) fn read(&self) -> Option<Vec<u8>> {
-        LOCAL.read_response(self.key.as_ref()?)
-    }
-
-    pub(crate) fn save(self, body: &[u8]) {
-        if let Some(key) = self.key {
-            if revision(self.store, false).as_ref() == Some(&key.revision) {
-                LOCAL.save_response(key, body, cache_class(&self.plan));
-            }
-        }
     }
 
     /// Only exact range plans can produce typed bindings without the

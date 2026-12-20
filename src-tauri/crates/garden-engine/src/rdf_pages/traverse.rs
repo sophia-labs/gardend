@@ -2,9 +2,9 @@
 //! A projection can make many rows identical. Emit once per match, in
 //! projection order, without a round trip through strings or a row buffer.
 
-use super::{plan, statements, Bookmark, Scan};
+use super::{parts::Parts, plan, statements, Bookmark, Scan};
 use oxigraph::{
-    model::{GraphName, TermRef},
+    model::{GraphName, NamedOrBlankNodeRef, Term, TermRef},
     sparql::CancellationToken,
     store::{NamedGraphPosition, NamedGraphRange, Store},
 };
@@ -74,6 +74,8 @@ impl Traversal<'_> {
         let mut skip = resume
             .as_ref()
             .map_or(plan.skip.saturating_add(self.offset), |mark| mark.in_group);
+        let consider_parts = Parts::eligible(plan, self.limit, resume.is_some());
+        let mut parts = None;
         let mut emitted = 0;
         let mut failed = None;
         let mut next = None;
@@ -95,7 +97,10 @@ impl Traversal<'_> {
                     previous.as_ref(),
                 )
                 .ok_or("invalid named graph position")?;
-            for item in range {
+            for (anchors, item) in range.enumerate() {
+                if consider_parts && Parts::trigger(anchors) {
+                    parts = Parts::read(self, &snapshot, graph.as_ref().map(|g| g.as_ref()))?;
+                }
                 self.check()?;
                 let (quad, position) = item.map_err(|e| format!("read SPARQL solution: {e}"))?;
                 let embedded = match &plan.object {
@@ -119,14 +124,13 @@ impl Traversal<'_> {
                         &oxigraph::model::Term,
                         &oxigraph::model::Term,
                     )>,
-                     witness: Option<&oxigraph::model::NamedOrBlankNode>,
+                     witness: Option<NamedOrBlankNodeRef<'_>>,
                      attr: Option<&oxigraph::model::Term>| {
                         if let Some(allowed) = &plan.witness_names {
-                            let Some(oxigraph::model::NamedOrBlankNode::NamedNode(name)) = witness
-                            else {
+                            let Some(NamedOrBlankNodeRef::NamedNode(name)) = witness else {
                                 return true;
                             };
-                            if !allowed.contains(name) {
+                            if !allowed.contains(name.as_str()) {
                                 return true;
                             }
                         }
@@ -152,7 +156,9 @@ impl Traversal<'_> {
                         if let Some(variable) = &plan.graph {
                             row.put(variable, source);
                         }
-                        if let (Some(variable), Some(source)) = (&plan.witness, witness) {
+                        if let (Some(plan::Witness::Any(variable)), Some(source)) =
+                            (&plan.witness, witness)
+                        {
                             row.put(variable, source);
                         }
                         if let (Some(property), Some(value)) = (&plan.attribute, attr) {
@@ -174,22 +180,39 @@ impl Traversal<'_> {
                 // The cursor's in_group counts *emitted solutions*, across
                 // both attribute values and witnesses of a single anchor.
                 let mut expand = |attr: Option<&oxigraph::model::Term>| -> Result<bool, String> {
-                    match &plan.join {
-                        Some(join) => join.visit(
+                    let witness = match &plan.witness {
+                        None => None,
+                        Some(plan::Witness::Any(_)) => Some(statements::Source::Any),
+                        Some(plan::Witness::Exact(name)) => {
+                            Some(statements::Source::Only(name.as_ref().into()))
+                        }
+                        Some(plan::Witness::Cited(_)) => {
+                            let graph: NamedOrBlankNodeRef<'_> = match attr {
+                                Some(Term::NamedNode(node)) => node.as_ref().into(),
+                                Some(Term::BlankNode(node)) => node.as_ref().into(),
+                                Some(Term::Literal(_) | Term::Triple(_)) => return Ok(true),
+                                None => return Err("missing source binding".into()),
+                            };
+                            Some(statements::Source::Only(graph))
+                        }
+                    };
+                    match (&plan.join, witness) {
+                        (Some(join), _) => join.visit(
                             self,
                             &snapshot,
                             &position,
                             &quad,
-                            plan.witness.is_some(),
+                            witness,
+                            parts.as_ref(),
                             |s, o, g| emit(Some((join, s, o)), g, attr),
                         ),
-                        None if plan.witness.is_some() => {
+                        (None, Some(witness)) => {
                             let (_, triple) = embedded.ok_or("missing embedded statement")?;
-                            statements::sources(self, &snapshot, triple.as_ref(), |g| {
+                            statements::sources(self, &snapshot, triple.as_ref(), witness, |g| {
                                 emit(None, Some(g), attr)
                             })
                         }
-                        None => Ok(emit(None, None, attr)),
+                        (None, None) => Ok(emit(None, None, attr)),
                     }
                 };
                 let consumed = if let Some(attr) = &plan.attribute {

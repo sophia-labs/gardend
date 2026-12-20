@@ -82,7 +82,8 @@ pub(crate) fn reduce_counts(
         return Ok(false);
     };
     if !variables.iter().all(|v| {
-        plan.graph.as_deref() == Some(v.as_str()) || plan.witness.as_deref() == Some(v.as_str())
+        plan.graph.as_deref() == Some(v.as_str())
+            || plan.witness.as_ref().and_then(plan::Witness::column) == Some(v.as_str())
     }) || store.storage_sequence().is_none()
     {
         return Ok(false);

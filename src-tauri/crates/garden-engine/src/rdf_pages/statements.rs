@@ -3,9 +3,9 @@
 //! for an assertion in the same graph. Evaluate the SPARQL bag even for
 //! incomplete or multi-valued records. Never synthesize a new RDF fact.
 
-use super::Traversal;
+use super::{parts::Parts, Traversal};
 use oxigraph::{
-    model::{vocab::rdf, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, QuadRef, Term, TripleRef},
+    model::{vocab::rdf, NamedOrBlankNodeRef, Quad, QuadRef, Term, TripleRef},
     store::{NamedGraphPosition, NamedGraphSnapshot, StorageError},
 };
 use spargebra::term::{NamedNode, NamedNodePattern, TermPattern, TriplePattern};
@@ -172,8 +172,9 @@ impl Join {
         snapshot: &NamedGraphSnapshot,
         position: &NamedGraphPosition,
         record: &Quad,
-        with_sources: bool,
-        mut emit: impl FnMut(&Term, &Term, Option<&NamedOrBlankNode>) -> bool,
+        witness: Option<Source<'_>>,
+        parts: Option<&Parts>,
+        mut emit: impl FnMut(&Term, &Term, Option<NamedOrBlankNodeRef<'_>>) -> bool,
     ) -> Result<bool, String> {
         let graph = record.graph_name.as_ref();
         if self.typed
@@ -188,45 +189,63 @@ impl Join {
         {
             return Ok(true);
         }
-        for subject in snapshot.objects(position, rdf::SUBJECT) {
+        let mut pair = |subject: &Term, object: &Term| -> Result<bool, String> {
             request.check()?;
-            let subject = subject.map_err(read_error)?;
-            for object in snapshot.objects(position, rdf::OBJECT) {
-                request.check()?;
-                let object = object.map_err(read_error)?;
-                if self.asserted || with_sources {
-                    let Term::NamedNode(predicate) = &record.object else {
-                        return Ok(true);
-                    };
-                    let s = match &subject {
-                        Term::NamedNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
-                        Term::BlankNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
-                        _ => break,
-                    };
-                    if self.asserted
-                        && !snapshot
-                            .contains(QuadRef::new(s, predicate.as_ref(), object.as_ref(), graph))
-                            .map_err(read_error)?
-                    {
-                        continue;
-                    }
-                    if with_sources {
-                        let triple = TripleRef::new(s, predicate.as_ref(), object.as_ref());
-                        if !sources(request, snapshot, triple, |g| {
-                            emit(&subject, &object, Some(g))
-                        })? {
+            if self.asserted || witness.is_some() {
+                let Term::NamedNode(predicate) = &record.object else {
+                    return Ok(true);
+                };
+                let s = match subject {
+                    Term::NamedNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
+                    Term::BlankNode(node) => NamedOrBlankNodeRef::from(node.as_ref()),
+                    _ => return Ok(true),
+                };
+                if self.asserted
+                    && !snapshot
+                        .contains(QuadRef::new(s, predicate.as_ref(), object.as_ref(), graph))
+                        .map_err(read_error)?
+                {
+                    return Ok(true);
+                }
+                if let Some(witness) = witness {
+                    let triple = TripleRef::new(s, predicate.as_ref(), object.as_ref());
+                    return sources(request, snapshot, triple, witness, |g| {
+                        emit(subject, object, Some(g))
+                    });
+                }
+            }
+            Ok(emit(subject, object, None))
+        };
+        if let Some(parts) = parts {
+            if let Some(fields) = parts.at(record) {
+                for subject in &fields.subjects {
+                    for object in &fields.objects {
+                        if !pair(subject, object)? {
                             return Ok(false);
                         }
-                        continue;
                     }
                 }
-                if !emit(&subject, &object, None) {
-                    return Ok(false);
+            }
+        } else {
+            for subject in snapshot.objects(position, rdf::SUBJECT) {
+                request.check()?;
+                let subject = subject.map_err(read_error)?;
+                for object in snapshot.objects(position, rdf::OBJECT) {
+                    let object = object.map_err(read_error)?;
+                    if !pair(&subject, &object)? {
+                        return Ok(false);
+                    }
                 }
             }
         }
         Ok(true)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Any,
+    Only(NamedOrBlankNodeRef<'a>),
 }
 
 /// One solution per named graph that actually contains the triple.
@@ -235,11 +254,19 @@ pub(super) fn sources(
     request: &Traversal<'_>,
     snapshot: &NamedGraphSnapshot,
     triple: TripleRef<'_>,
-    mut emit: impl FnMut(&NamedOrBlankNode) -> bool,
+    wanted: Source<'_>,
+    mut emit: impl FnMut(NamedOrBlankNodeRef<'_>) -> bool,
 ) -> Result<bool, String> {
+    if let Source::Only(name) = wanted {
+        // An RDF graph is a set. One membership test is the entire
+        // join for this report and name, even when other graphs agree.
+        request.check()?;
+        let quad = QuadRef::new(triple.subject, triple.predicate, triple.object, name);
+        return Ok(!snapshot.contains(quad).map_err(read_error)? || emit(name));
+    }
     for row in snapshot.assertion_sources(triple) {
         request.check()?;
-        if !emit(&row.map_err(read_error)?) {
+        if !emit(row.map_err(read_error)?.as_ref()) {
             return Ok(false);
         }
     }

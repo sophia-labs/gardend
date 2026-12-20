@@ -16,14 +16,32 @@ pub(super) enum Plan {
     Counts,
 }
 
+pub(super) enum Witness {
+    /// Enumerate all graphs that assert this triple, binding a fresh variable.
+    Any(String),
+    /// The query supplies the graph, with no additional binding.
+    Exact(NamedNode),
+    /// The report's attribute already binds this variable. Require that graph.
+    Cited(String),
+}
+
+impl Witness {
+    pub(super) fn column(&self) -> Option<&str> {
+        match self {
+            Self::Any(name) | Self::Cited(name) => Some(name),
+            Self::Exact(_) => None,
+        }
+    }
+}
+
 pub(super) struct Scan {
     /// One None denotes all named graphs. An empty VALUES yields no ranges.
     pub graphs: Vec<Option<NamedNode>>,
     pub variables: Vec<String>,
     pub graph: Option<String>,
-    pub witness: Option<String>,
+    pub witness: Option<Witness>,
     /// Explicit FROM NAMED restricts both graph patterns independently.
-    pub witness_names: Option<HashSet<NamedNode>>,
+    pub witness_names: Option<HashSet<String>>,
     /// User OFFSET/LIMIT apply to solutions after all joins. An HTTP
     /// continuation is an offset *inside* this slice.
     pub skip: usize,
@@ -136,7 +154,7 @@ pub(super) fn plan(query: &str) -> Option<Plan> {
                 .retain(|g| g.as_ref().is_some_and(|iri| allowed.contains(iri)));
         }
         if scan.witness.is_some() {
-            scan.witness_names = Some(allowed);
+            scan.witness_names = Some(allowed.into_iter().map(NamedNode::into_string).collect());
         }
     }
     Some(Plan::Scan(scan))
@@ -189,7 +207,8 @@ pub(super) fn projected(
 }
 
 /// The second GRAPH must consist of the exact described triple. The
-/// witness variable must be fresh. A projection may omit either name.
+/// graph can be supplied by an IRI, a fresh variable or the report's
+/// attribute value. A projection may omit either name.
 /// No filter, optional, graph list or additional join can be ignored.
 fn witnesses(
     description: &GraphPattern,
@@ -203,7 +222,7 @@ fn witnesses(
         return None;
     };
     let Graph {
-        name: NamedNodePattern::Variable(witness),
+        name: witness,
         inner,
     } = assertion
     else {
@@ -230,7 +249,7 @@ fn scan(
     patterns: &[spargebra::term::TriplePattern],
     values: Option<&GraphPattern>,
     variables: Vec<String>,
-    assertion: Option<(&spargebra::term::Variable, &spargebra::term::TriplePattern)>,
+    assertion: Option<(&NamedNodePattern, &spargebra::term::TriplePattern)>,
 ) -> Option<Scan> {
     use super::statements::{Embedded, Shape};
     let Shape {
@@ -247,7 +266,15 @@ fn scan(
         if !matches {
             return None;
         }
-        Some(variable.as_str().to_owned())
+        Some(match variable {
+            NamedNodePattern::NamedNode(iri) => Witness::Exact(iri.clone()),
+            NamedNodePattern::Variable(v)
+                if attribute.as_ref().is_some_and(|a| a.variable == v.as_str()) =>
+            {
+                Witness::Cited(v.as_str().to_owned())
+            }
+            NamedNodePattern::Variable(v) => Witness::Any(v.as_str().to_owned()),
+        })
     } else {
         None
     };
@@ -296,8 +323,9 @@ fn scan(
     if let Some(a) = &attribute {
         expected.push(a.variable.as_str());
     }
-    if let Some(w) = witness.as_deref() {
-        expected.push(w);
+    // The only permitted correlation is the graph supplied by the attribute.
+    if let Some(Witness::Any(w)) = &witness {
+        expected.push(w.as_str());
     }
     if let Some(g) = graph.as_deref() {
         expected.push(g);

@@ -121,6 +121,12 @@ PREFIX b: <urn:bench:>
 G = "<urn:bench:g{}>"
 
 
+def source_name(i):
+    # Two of the seventeen catalogue names are also proof graphs when
+    # --witnesses is set. The second proof only prints every fifth claim.
+    return {0: "proof1", 1: "proof2"}.get(i % 17, f"w{i % 17}")
+
+
 def inserts(n, graph_count, start=0, embedded=False):
     # Reifying a statement does not entail the triple. Every fourth
     # statement lacks an assertion in its own graph.
@@ -133,7 +139,7 @@ def inserts(n, graph_count, start=0, embedded=False):
             report = (f"rdf:reifies <<( {s} b:cites {o} )>>" if embedded else
                       f"a rdf:Statement ; rdf:subject {s} ; rdf:predicate b:cites ; rdf:object {o}")
             groups.setdefault(graph, []).append(
-                f'b:r{i} {report} ; prov:wasDerivedFrom b:w{i % 17} ; '
+                f'b:r{i} {report} ; prov:wasDerivedFrom b:{source_name(i)} ; '
                 f'rdfs:label "Leaf {i} · π"@en .\n'
                 + (f"{s} b:cites {o} .\n" if i % 4 else ""))
         yield PREFIX + "INSERT DATA {\n" + "".join(
@@ -163,11 +169,16 @@ def witness_workloads(n, k, embedded):
     body = "GRAPH ?g { " + report + " } GRAPH ?w { ?s ?p ?o }"
     attributed = "GRAPH ?g { " + report + " ; prov:wasDerivedFrom ?source }"
     verified = attributed + " GRAPH ?w { ?s ?p ?o }"
+    cited_rows = sum(i % 17 == 0 or (i % 17 == 1 and i % 5 == 0) for i in range(n))
+    cited = attributed + " GRAPH ?source { ?s ?p ?o }"
     # Every report occurs in proof1, every fifth in proof2, and three of
     # four in its own graph. Count only pairs that really occur.
     pairs = k + len({i % k for i in range(n) if i % 4}) + len({i % k for i in range(0, n, 5)})
     return {
         "attribution": (PREFIX + "SELECT ?g ?r ?s ?p ?o ?source { " + attributed + " }", n),
+        "citedMatch": (PREFIX + "SELECT ?g ?r ?source ?o { " + cited + " }", cited_rows),
+        "citedCount": (PREFIX + "SELECT (COUNT(*) AS ?n) { " + cited + " }", 1),
+        "fixedProof": (PREFIX + "SELECT ?g ?r { " + body.replace("?w", "b:proof2") + " }", (n + 4) // 5),
         "sourceWitness": (PREFIX + "SELECT ?g ?w ?o ?source { " + verified + " }", rows),
         # One source can be cited repeatedly. DISTINCT on the report or
         # citation term differs from counting matches of the two graphs.

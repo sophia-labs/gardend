@@ -80,7 +80,9 @@ pub async fn read(app: AppHandle, graph_id: String, request: Read) -> AppResult<
         ExternalSparqlOptions::default(),
         move |store, max_rows, token| match &request {
             Read::Query(q) => read_query(store, &source, q, max_rows, token),
-            Read::Graph { name, format } => graph(store, name, *format, max_rows, token),
+            Read::Graph { name, format } => {
+                read_graph(store, &source, name, *format, max_rows, token)
+            }
             Read::Description { endpoint, format } => describe(endpoint, *format, token),
         },
     )
@@ -122,24 +124,40 @@ fn read_query(
     ) else {
         return evaluate(store, q, max_rows, MAX_RESPONSE_BYTES, token);
     };
-    if let Some(body) = plan.read() {
+    complete_response(plan.frame.as_ref(), media_type, token, |token| {
+        if let Some(columns) = plan.columns() {
+            stream_range(&plan, columns, format, MAX_RESPONSE_BYTES, token)
+        } else {
+            evaluate(store, q, max_rows, MAX_RESPONSE_BYTES, token)
+        }
+    })
+}
+fn complete_response(
+    frame: Option<&crate::rdf_pages::WireFrame<'_>>,
+    media_type: &'static str,
+    token: CancellationToken,
+    generate: impl FnOnce(CancellationToken) -> AppResult<Reply>,
+) -> AppResult<Reply> {
+    if token.is_cancelled() {
+        return Err(AppError::rdf("SPARQL query cancelled"));
+    }
+    let Some(frame) = frame else {
+        return generate(token);
+    };
+    if let Some(body) = frame.read() {
         if token.is_cancelled() {
             return Err(AppError::rdf("SPARQL query cancelled"));
         }
         return Ok(Reply::Complete { media_type, body });
     }
-    let reply = if let Some(columns) = plan.columns() {
-        stream_range(&plan, columns, format, MAX_RESPONSE_BYTES, token.clone())?
-    } else {
-        evaluate(store, q, max_rows, MAX_RESPONSE_BYTES, token.clone())?
-    };
+    let reply = generate(token.clone())?;
     if let Reply::Complete {
         media_type: actual,
         body,
     } = &reply
     {
         if *actual == media_type && !token.is_cancelled() {
-            plan.save(body);
+            frame.save(body);
         }
     }
     Ok(reply)
@@ -323,8 +341,9 @@ fn serialize(
     Ok(true)
 }
 
-fn graph(
+fn read_graph(
     store: &Store,
+    graph_id: &str,
     name: &GraphName,
     format: Option<RdfFormat>,
     max_rows: usize,
@@ -333,13 +352,17 @@ fn graph(
     let Some(format) = format else {
         return Ok(Reply::NotAcceptable);
     };
-    let error = |e| AppError::rdf(format!("read RDF graph: {e}"));
-    let Some(quads) = store.graph_quads(name.as_ref()).map_err(error)? else {
-        return Ok(Reply::Absent);
-    };
-    let triples = quads.map(|q| q.map(Triple::from).map_err(error));
-    bounded(Output::Graph(format), MAX_RESPONSE_BYTES, token, |buffer| {
-        serialize_graph(triples, format, max_rows, buffer)
+    let media = format.media_type();
+    let frame = crate::rdf_pages::WireFrame::for_graph(store, graph_id, name, max_rows, media);
+    complete_response(frame.as_ref(), media, token, |token| {
+        let error = |e| AppError::rdf(format!("read RDF graph: {e}"));
+        let Some(quads) = store.graph_quads(name.as_ref()).map_err(error)? else {
+            return Ok(Reply::Absent);
+        };
+        let triples = quads.map(|q| q.map(Triple::from).map_err(error));
+        bounded(Output::Graph(format), MAX_RESPONSE_BYTES, token, |buffer| {
+            serialize_graph(triples, format, max_rows, buffer)
+        })
     })
 }
 
