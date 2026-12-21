@@ -271,7 +271,7 @@ cmd_build() {
   echo "$TARGET/$profile/examples/gardend"
 }
 
-# The whole battery, shaped like CI (lib, then tests/ and the workspace): the four order-dependent suites run isolated (docs/headless-engine.md).
+# The whole battery, shaped like CI (lib, then tests/ and the workspace): the order-dependent suites run in separate processes (docs/headless-engine.md).
 # Every workspace crate's lib tests, except garden-ledger, which has its own step below and no headless/desktop features.
 # `--workspace` silently overrides `-p`: cargo would compile and run everything while the caller believes one crate ran.
 # So a run that names a crate (-p, --package, before any `--`) selects that crate alone, and --workspace is left out.
@@ -317,7 +317,9 @@ cmd_test() {
     skips+=(--skip enforce_integrates_terminal_check_into_loopback_exposure_gate
             --skip capture_event::tests::stalled_sink_is_bounded_and_sequence_gaps_report_cumulative_loss)
   fi
-  logged test "${t[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
+  # Parallel tests can append to worklog/ via the process-wide profile between the two real-store flushes.
+  local clean_delivery=crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store
+  logged test "${t[@]}" -- --skip "$clean_delivery" --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
   # tests/ (the root package's integration binaries; NOT --lib, which the run above already did, and which `--tests` would
   # run again) and, as its own step, the ledger workspace crate, which the root package does not depend on. The same skips
   # apply. On a Mac the four binaries that spawn a real gardend (a nested cargo build, child processes) fail with
@@ -343,6 +345,7 @@ cmd_test() {
   # The object plane's twin of the one above (durable_plane::object::tests): a hydrated store is clean on its first checkpoint
   # only if no other test bumps the process-wide write epoch meanwhile; it fails twice in the parallel battery, passes alone.
   logged_exact test-isolated-5 "${t[@]}" durable_plane::object::tests::capture_a_hydrated_store_is_clean_on_the_first_checkpoint -- --exact --test-threads=1 || rc=$?
+  logged_exact test-isolated-6 "${t[@]}" "$clean_delivery" -- --exact --test-threads=1 || rc=$?
   if [[ $(uname -s) == Darwin ]]; then logged test-macos-spawn-group "${t[@]}" -- "${mac[@]}" || rc=$?; fi
   return $rc
 }

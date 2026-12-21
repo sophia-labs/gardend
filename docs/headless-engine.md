@@ -71,25 +71,25 @@ cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --feature
 
 The headless feature set gates test suites the default desktop build never
 compiles (Emporium reconcile, memory, SHACL evidence, etc.). This is the
-public test contract — the exact commands `.github/workflows/ci.yml` runs
-(`.github/workflows/ci.yml`), verified against this tree.
+public test contract in `.github/workflows/ci.yml`.
 
 Main run:
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib -- \
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib -- \
+  --skip crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store \
   --skip semantic_model_state \
   --skip cell_self_heal_tests \
   --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route
 ```
 
-Three suites are order-dependent — they fail when run in-process with the rest
-of the library suite but pass cleanly on their own. Run them isolated:
+The following cases depend on process-wide state. Run them in separate processes.
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib semantic_model_state -- --test-threads=1
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query -- --exact --test-threads=1
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route -- --exact --test-threads=1
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib semantic_model_state -- --test-threads=1
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store -- --exact --test-threads=1
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query -- --exact --test-threads=1
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route -- --exact --test-threads=1
 ```
 
 Then confirm the exact integration binary CI ships also builds:
@@ -103,6 +103,10 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --feature
 - The `preservation_v2` and `owned_restore` suites that read `GARDEN_PRESERVATION_*`
   operator archives are `#[ignore]`d (44 tests); with the operator data,
   `cargo test … --lib -- --include-ignored preservation_v2 owned_restore` runs them.
+- `crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store`
+  compares two real snapshots. Other tests can write a completion or operation journal through
+  the process-wide profile between the two flushes. Both CI and buildbox check that this test
+  runs exactly once on its own.
 - `semantic_model_state::tests::*` (9 tests) — order-dependent: a shared
   profile-env mutex gets poisoned by an unrelated panicking test when run
   in-process with the rest of the suite. Passes in isolation (above); run
@@ -135,7 +139,7 @@ which does not rerun the lib battery that `--tests` would) and `test-ledger` (`-
 property and fixture tests). CI mirrors it (`-p garden --test '*'`, then `-p garden-ledger`).
 The gate also runs `cargo check --locked --keep-going --features desktop --lib --examples`; set `BUILDBOX_SKIP_DESKTOP_CHECK=1` on a
 machine without the desktop toolchain. The `test-tests` run uses the same `--skip` filters as the library run, and the
-four order-dependent suites above still get their isolated runs.
+order-dependent tests above still get their isolated runs.
 
 A red integration test is not deleted and not left red: skip it with `BUILDBOX_TEST_SKIP="<name> ..."` and list it
 here with its reason, under **Known exclusions**, so the skip list and this page never disagree.

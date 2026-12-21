@@ -61,6 +61,7 @@ jobs:
         run: |
           # --workspace --exclude garden-ledger: every member's lib tests (the ledger has its own step below and no features).
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib -- \
+            --skip crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store \
             --skip semantic_model_state \
             --skip cell_self_heal_tests \
             --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route
@@ -91,3 +92,5 @@ jobs:
           "${lib[@]}" semantic_model_state -- --test-threads=1
           exact_one graph_paths::cell_self_heal_tests::cell_self_heal_materializes_a_never_created_graph_on_first_query
           exact_one emporium::site_projection_tests::headless::host_dry_run_apply_and_replay_preserve_the_exact_site_route
+          # A shared profile would let a concurrent ledger append dirty the second flush.
+          exact_one crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store
