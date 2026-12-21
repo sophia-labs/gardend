@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../proofs/rdf"
 lean_exe="${LEAN:-lean}"
 "$lean_exe" --version
-for proof in Pattern GraphPage PageCache PageFile Statement PackRanges GraphScope GraphRouting Protocol HostedRead Merge Witness NamedSlice Tally NamedClear Attribution DatasetLoad Parts Citation CellIdle QuietRead; do
+for proof in Pattern GraphPage PageCache PageFile Statement PackRanges GraphScope GraphRouting Protocol HostedRead Merge Witness NamedSlice Tally NamedClear Attribution DatasetLoad Parts Citation CellIdle QuietRead GraphSet; do
   output=$("$lean_exe" -j2 -DwarningAsError=true "$proof.lean") || {
     printf '%s\n' "$output" >&2
     exit 1

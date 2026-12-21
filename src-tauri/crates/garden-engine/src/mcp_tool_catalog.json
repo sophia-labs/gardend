@@ -3433,7 +3433,7 @@
     },
     {
       "name": "rdf_dump",
-      "description": "Dump RDF data from a local graph.",
+      "description": "Dump RDF data. To read a set of named graphs together, pass format application/n-triples, sourceGraphIri and alsoGraphIris. Check for graphs, unchanged or splitRequired. A legacy data result covers the first IRI only.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -3449,6 +3449,18 @@
           },
           "sourceGraphIri": {
             "type": "string"
+          },
+          "alsoGraphIris": {
+            "description": "Additional distinct graph IRIs after sourceGraphIri, in response order. Use [] for one graph with a validator. Grouped N-Triples have an 8 MiB total limit.",
+            "type": "array",
+            "maxItems": 15,
+            "uniqueItems": true,
+            "items": { "type": "string" }
+          },
+          "ifGraphSetTag": {
+            "description": "Prior graphSetTag for this selection. Only valid with alsoGraphIris.",
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         }
       }

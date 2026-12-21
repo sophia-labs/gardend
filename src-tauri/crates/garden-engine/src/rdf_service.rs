@@ -1,3 +1,4 @@
+mod graph_set;
 mod load_options;
 pub use load_options::{RdfLoadOptions, RdfLoadReceipt};
 
@@ -104,7 +105,11 @@ pub fn mcp_local_rdf_dump(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
-    let result = dump_rdf_service(app, rdf_dump_input_from_mcp_args(arguments))?;
+    let input = rdf_dump_input_from_mcp_args(arguments);
+    if arguments.get("alsoGraphIris").is_some() || arguments.get("ifGraphSetTag").is_some() {
+        return graph_set::dump(app, &input, arguments);
+    }
+    let result = dump_rdf_service(app, input)?;
     serde_json::to_value(result)
         .map_err(|error| AppError::serialization(format!("serialize rdf dump result: {error}")))
 }

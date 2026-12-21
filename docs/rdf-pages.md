@@ -263,6 +263,60 @@ bypasses both. All modes retain the dictionary, parser, dataset scope and
 revision checks. Compare a separate release binary to isolate those changes.
 Changing modes within a cursor chain is intentionally unsupported.
 
+## Read a set of named graphs together
+
+A room can change between two requests. If a message and its index live
+in different named graphs, four independent dumps can describe a state
+that never existed. The MCP `rdf_dump` extension reads related IRI graphs
+from one RocksDB snapshot. Ordinary single dumps keep their existing wire
+format. A client can send the following arguments.
+
+```json
+{
+  "graphId": "study",
+  "format": "application/n-triples",
+  "sourceGraphIri": "urn:early",
+  "alsoGraphIris": ["urn:late", "urn:annotations"]
+}
+```
+
+* The grouped reply has `mediaType`, `graphSetTag` and an ordered `graphs`
+  array. Each member has `sourceGraphIri`, `tripleCount` and `data`. The
+  count covers only that member. Two sources that agree on one triple
+  each get a row. A missing name and a declared empty graph both yield
+  an empty string. Query graph membership separately if it matters.
+* Select one to sixteen distinct absolute IRIs, up to 4,096 bytes each.
+  Use an empty additional list to opt in for one name. The first IRI is
+  mandatory so an older engine sees a bounded selection. Its `data`
+  reply only answers the first question. In particular it proves nothing
+  about any of the other names.
+* The eight MiB budget counts N-Triples over the whole request. A
+  `splitRequired` response carries no rows. It also covers a backend
+  without ordered snapshot ranges. Individual retries preserve the
+  old interface and lose the common-snapshot guarantee. Consumers that
+  require atomicity should narrow the selection or keep their old view.
+  A permission or decoding error cannot trigger an implicit split.
+* A caller holding the complete answer can send the same selection and
+  `ifGraphSetTag`. Only reuse those bytes when the response says
+  `unchanged` and echoes the same tag. An update to any member invalidates
+  that answer. An edit outside the selection can leave the tag intact.
+  Do not compare blank node names from unrelated requests or datasets.
+
+The tag covers the workspace id and each ordered IRI and exact payload,
+all length framed. A process holds up to 32 validators with at most
+4,096 bytes of key material each. No statements or store handles stay in
+this table. An entry requires equal revisions on both sides of the read.
+Reuse checks the store incarnation, write generations, storage sequence,
+ingest count and exact selection again. An eviction costs another scan.
+After a restart only fresh authorized content can establish equality.
+The validator confers no permission and cannot open a workspace.
+
+[GraphSet.lean](../proofs/rdf/GraphSet.lean) models ordered selection,
+aggregate bounds, revalidation and separation across writes, ingests and
+reopens. It assumes an exact content identifier, stable read snapshots
+and faithful revisions. It does not verify a digest algorithm, parser,
+serializer, browser, or the storage engine.
+
 ## Query and update scope
 
 [Graph normalization](../src-tauri/crates/garden-engine/src/named_graph_algebra.rs)
