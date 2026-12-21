@@ -2505,22 +2505,30 @@ fn destination_view(plan: &Plan<'_>, destination: &str) -> Value {
 fn recent_events(triples: &[Triple]) -> Vec<Value> {
     let plan = Plan::new(triples);
     let p = |name: &str| format!("{WF}{name}");
-    let mut events: Vec<(String, &str)> = plan
+    let mut events: Vec<_> = plan
         .typed("CompositionEvent")
         .into_iter()
         .map(|event| {
             let at = plan
                 .literal(event, &format!("{PROV}generatedAtTime"))
-                .unwrap_or_default()
-                .to_string();
-            (at, event)
+                .unwrap_or_default();
+            // An RDF dateTime can lose its trailing zeros, so '00Z'
+            // sorts after '00.1Z' even though it happened first. Preserve
+            // the lexical form in the reply, but order by the instant.
+            let when = chrono::DateTime::parse_from_rfc3339(at).ok();
+            // Creation has no moves. Every compose call has at least one.
+            // They may share a millisecond. A UUID cannot order that pair.
+            let edited = plan
+                .literal(event, &p("movesJson"))
+                .is_some_and(|s| s != "[]");
+            (when, edited, event, at)
         })
         .collect();
     events.sort_by(|a, b| b.cmp(a));
     events
         .into_iter()
         .take(RECENT_EVENTS)
-        .map(|(at, event)| {
+        .map(|(_, _, event, at)| {
             let moves = plan
                 .literal(event, &p("movesJson"))
                 .and_then(|moves| serde_json::from_str::<Value>(moves).ok())
@@ -2980,4 +2988,42 @@ fn structure_problems(triples: &[Triple], draft_iri: &str) -> Vec<Problem> {
         ));
     }
     problems
+}
+
+#[test]
+fn history_orders_instants_and_places_edits_after_creation_even_on_a_tie() {
+    let mut rows = Vec::new();
+    for (id, at, moves) in [
+        ("z-create", "2026-12-20T00:00:00Z", "[]"),
+        ("a-edit", "2026-12-20T00:00:00.000Z", "[{}]"),
+        ("next", "2026-12-20T00:00:00.120Z", "[{}]"),
+        ("later", "2026-12-20T00:00:00.121Z", "[{}]"),
+        ("offset", "2026-12-20T02:00:01+02:00", "[{}]"),
+        ("invalid", "missing", "[]"),
+    ] {
+        let event = NamedNode::new_unchecked(format!("urn:example:{id}"));
+        rows.push(Triple::new(
+            event.clone(),
+            iri(RDF_TYPE),
+            iri(&format!("{WF}CompositionEvent")),
+        ));
+        for (predicate, object) in [
+            (iri(&format!("{PROV}generatedAtTime")), text(at)),
+            (iri(&format!("{WF}movesJson")), text(moves)),
+            (iri(&format!("{WF}rationale")), text(id)),
+        ] {
+            rows.push(Triple::new(event.clone(), predicate, object));
+        }
+    }
+    let expected = ["offset", "later", "next", "a-edit", "z-create", "invalid"];
+    for _ in 0..2 {
+        let recent = recent_events(&rows);
+        let actual: Vec<_> = recent
+            .iter()
+            .map(|v| v["rationale"].as_str().unwrap())
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(recent[2]["at"], "2026-12-20T00:00:00.120Z");
+        rows.reverse();
+    }
 }
