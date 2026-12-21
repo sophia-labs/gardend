@@ -47,3 +47,8 @@ boolean value true. An empty string always fits inline. This matches the
 [upstream evaluator](https://docs.rs/oxigraph/latest/src/oxigraph/sparql/dataset.rs.html)
 and [SPARQL 1.1 §17.2.2](https://www.w3.org/TR/sparql11-query/#ebv).
 No stored terms, keys or file formats change.
+
+In `src/sparql/default_merge.rs`, remember up to two contributing
+sources per pattern and up to 4,096 fixed-size IRI keys per query
+to avoid unnecessary index probes. The same store snapshot backs
+the scans and the fallback probes. No index or dictionary changes.

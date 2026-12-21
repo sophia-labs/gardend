@@ -686,8 +686,7 @@ impl fmt::Display for GraphPattern {
                 match right.as_ref() {
                     Self::LeftJoin { .. }
                     | Self::Minus { .. }
-                    | Self::Extend { .. }
-                    | Self::Filter { .. } => {
+                    | Self::Extend { .. } => {
                         // The second block might be considered as a modification of the first one.
                         write!(f, "{left} {{ {right} }}")
                     }
@@ -714,7 +713,9 @@ impl fmt::Display for GraphPattern {
                 write!(f, "{left} LATERAL {{ {right} }}")
             }
             Self::Filter { expr, inner } => {
-                write!(f, "{inner} FILTER({expr})")
+                // Keep a local filter inside its group. Otherwise printing
+                // it in an OPTIONAL can turn it into a left-join condition.
+                write!(f, "{{ {inner} FILTER({expr}) }}")
             }
             Self::Union { left, right } => write!(f, "{{ {left} }} UNION {{ {right} }}"),
             Self::Graph { name, inner } => {

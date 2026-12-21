@@ -138,10 +138,35 @@ Merging after projection would get this wrong.
 requires an RDF merge. The native and protocol read paths use
 [the merge iterator](../src-tauri/vendor/oxigraph/src/sparql/default_merge.rs)
 when more than one source supplies the default graph. The iterator opens a
-source at a time. For a ground triple, earlier sources are probed by exact
-key or by the subject-predicate-object range. Only a matching earlier source
-can suppress that triple. No table of all ground triples is necessary.
-A path can cross sources through a shared IRI.
+source at a time. Only a matching earlier source can suppress a ground
+triple. A path can cross sources through a shared IRI.
+
+* Keep the first two source indices that actually contributed new ground
+  matches to this pattern. Wait until each source is exhausted. A graph
+  with no matches, or one that only repeated earlier matches, adds nothing
+  to the union being tested. When a third contributes, the subject,
+  predicate and object range covers the entire earlier prefix.
+* With three or more selected sources, share up to 4,096 exact IRI
+  triple witnesses across scans of this snapshot. A witness is the three
+  store identifiers and one source index. An earlier index proves the
+  match. The same or a later index falls back to the ordinary test. Until
+  the table fills, a first observation cannot have matched an earlier
+  source in this scan. Each entry keeps its original source index for
+  the rest of the query.
+  At capacity, a missing key also goes through the ordinary test. The
+  table retains at most 256 KiB of keys and indices per query, plus
+  allocator and hash table overhead. Literal objects and nested triples
+  bypass the table.
+* The [merge model](../proofs/rdf/Merge.lean) proves prefix coverage,
+  stream preservation and the witness rule. It assumes stable membership
+  and that the scan has visited all earlier matches. The tests exercise
+  reordered sources, joins, literal values, nested blank nodes and
+  duplicate results on either side of the table limit.
+
+Run `python3 scripts/bench-default-merge.py "$NEW" --reference "$BASE"
+--records 8192` with two headless builds. Repeat with `--reverse` and a
+smaller input. Each case checks the answer against the generated facts
+before recording its time. The benchmark disables the disk page cache.
 
 Blank nodes have query-local representatives keyed by source and label,
 including when nested inside a triple term. They can join within their
@@ -230,3 +255,50 @@ multiplicity. [PageCache](../proofs/rdf/PageCache.lean) includes representation
 separation. These models assume correct decoding, a consistent snapshot and
 faithful term and index operations. The HTTP adapter, parser, authorization
 implementation, serializers and index probes require their separate tests.
+
+### What an optional source can see
+
+Suppose a catalogue supplies titles. A second graph lists prices by
+book. Return every title, showing a price only under a condition.
+
+```sparql
+SELECT ?title ?price WHERE {
+  GRAPH <urn:catalogue> { ?book <urn:title> ?title }
+  OPTIONAL {
+    GRAPH <urn:offers> { ?book <urn:price> ?price }
+    FILTER (?title = "II")
+  }
+}
+```
+
+Here the left join tests the combined row. If the second title has a
+price it appears. Add braces **around the graph and its filter together**.
+
+```sparql
+  OPTIONAL {
+    {
+      GRAPH <urn:offers> { ?book <urn:price> ?price }
+      FILTER (?title = "II")
+    }
+  }
+```
+
+The inner group has no binding for `?title`. It supplies no rows. Every
+catalogue entry remains, with no price. A misplaced binding can look
+like additional evidence from another source.
+
+[SPARQL 1.1 §18.2.2](https://www.w3.org/TR/sparql11-query/#convertGraphPattern)
+translates optional patterns before removing empty joins. Spargebra
+eliminates those joins while parsing. Keep the condition belonging to
+the current group separate until we know if that group is optional.
+When printing the algebra, give local filters their own braces. Keep
+the join condition in the OPTIONAL group.
+
+[OptionalScope.lean](../proofs/rdf/OptionalScope.lean) compares the two
+orders of translation for groups, conjunction and local filters. The
+proof uses lists of solutions and preserves repeated rows. It assumes
+the empty solution is a join identity. It models neither SPARQL token
+syntax nor the evaluator. The [protocol tests](../src-tauri/crates/garden-engine/src/sparql_protocol/tests/scope.rs)
+evaluate the original and printed queries in memory and on disk. The
+[WASM check](../browser/check.py) distinguishes the two forms with
+a deliberately one-sided binding.

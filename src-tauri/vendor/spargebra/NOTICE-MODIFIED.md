@@ -6,7 +6,7 @@ The MIT and Apache-2.0 license texts are from that commit. Garden commit
 6a0e902 imports the unmodified sources. The crate archive has SHA-256
 46715eb957d1fe960cbbc0b713da8f78e2cb19df315b48fb09c9467a1c84f656.
 
-Gardend changed only `src/parser.rs`. Preserve the GROUP BY restriction on
+Changes to `src/parser.rs` preserve the GROUP BY restriction on
 an explicit SELECT *. Give CONSTRUCT, DESCRIBE and ASK their own scope
 for aggregates in HAVING and ORDER BY. Those result forms can group
 solutions before evaluating trailing VALUES. A grouped SELECT can reference
@@ -22,3 +22,9 @@ Remove this patch when upstream accepts those queries with the same results.
 Match the boolean keywords TRUE and FALSE case-insensitively. This rule
 does not apply to the contents of quoted RDF literals or to the letter
 `a` used for rdf:type. See the W3C case-insensitive-booleans query.
+
+In `src/parser.rs`, keep filters of the immediate OPTIONAL group separate
+from filters of nested groups and subqueries. In `src/algebra.rs`, print
+local filters with braces so parsing the text again retains their scope.
+Run the W3C optional-filter examples, including `expr-5.rq`, and the
+`sparql_protocol::tests::scope` evaluation and round-trip tests.

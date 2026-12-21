@@ -1,3 +1,6 @@
+mod merge;
+mod scope;
+
 use super::*;
 use oxigraph::{
     io::RdfParser,

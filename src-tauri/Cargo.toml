@@ -303,7 +303,7 @@ security-framework.workspace = true
 # (the rudof family) unifies on the same patched copy. The copy is the published crate plus
 # the journal and snapshot reads listed in vendor/oxigraph/NOTICE-MODIFIED.md.
 # Patch the same spargebra release for all query callers. Its notice records
-# the single change to the grammar for grouped result forms.
+# the changes to the grammar and the scope of printed filters.
 [patch.crates-io]
 oxigraph = { path = "vendor/oxigraph" }
 spargebra = { path = "vendor/spargebra" }

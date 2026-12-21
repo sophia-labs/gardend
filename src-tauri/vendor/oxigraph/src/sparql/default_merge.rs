@@ -1,12 +1,12 @@
 //! A query-local RDF merge for multiple FROM sources, SPARQL §13.2.
 //!
-//! Probe earlier source graphs instead of retaining a set of every ground
-//! triple already returned. Keep just one source scan open, plus a point
-//! lookup. A blank's home is a single source. Its query-local representative
+//! Use a small number of exact witnesses, then probe the earlier source
+//! graphs. Keep one source scan open, plus a point or range lookup.
+//! A blank's home is a single source. Its query-local representative
 //! must be shared across patterns, including inside RDF 1.2 triple terms.
 //! No term, dictionary entry or index key is written back to the store.
 
-use crate::storage::numeric_encoder::{EncodedQuad, EncodedTerm as T};
+use crate::storage::numeric_encoder::{EncodedQuad, EncodedTerm as T, StrHash};
 use crate::storage::{DecodingQuadIterator, StorageError, StorageReader};
 use oxrdf::{BlankNode, GraphName};
 use spareval::CancellationToken;
@@ -72,8 +72,15 @@ fn rename(term: &mut T, f: &mut impl FnMut(&T) -> Option<T>) -> Option<()> {
     Some(())
 }
 
+// One key holds three fixed-size store identifiers. Keep at most 256 KiB
+// of keys and source indices per query, plus HashMap capacity and metadata.
+// No strings or recursive triple terms are retained by this table.
+const IRI_LIMIT: usize = 4096;
+const _: () = assert!(IRI_LIMIT * size_of::<([StrHash; 3], usize)>() <= 256 * 1024);
+
 pub(super) struct Merge {
     names: Vec<T>,
+    iri_witness: RefCell<HashMap<[StrHash; 3], usize>>,
     rank: HashMap<T, usize>,
     blanks: RefCell<BlankNames>,
     cancellation: Option<CancellationToken>,
@@ -92,6 +99,7 @@ impl Merge {
         }
         Rc::new(Self {
             names: distinct,
+            iri_witness: RefCell::default(),
             rank,
             blanks: RefCell::default(),
             cancellation,
@@ -112,9 +120,41 @@ impl Merge {
             predicate: predicate.cloned(),
             object: object.cloned(),
             next_source: 0,
+            first_sources: [0; 2],
+            contributors: 0,
+            new_ground: false,
             current: None,
             done: false,
         })
+    }
+
+    // All scans share this snapshot and the same ordered source list.
+    // A previous scan proves a duplicate only with a strictly earlier
+    // witness. Finding this same source again (e.g. in a join) proves
+    // nothing. Use the ordinary index check then.
+    fn known_iri(&self, source: usize, q: &EncodedQuad) -> Option<bool> {
+        if self.names.len() <= 2 {
+            return None;
+        }
+        let (T::NamedNode { iri_id: s }, T::NamedNode { iri_id: p }, T::NamedNode { iri_id: o }) =
+            (&q.subject, &q.predicate, &q.object)
+        else {
+            return None;
+        };
+        let mut seen = self.iri_witness.borrow_mut();
+        let key = [*s, *p, *o];
+        if let Some(&earlier) = seen.get(&key) {
+            return (earlier < source).then_some(true);
+        }
+        // Until saturation every fully IRI match enters this table before
+        // any other duplicate check. An earlier occurrence in this scan
+        // would already be here. Never evict, even between scans.
+        if seen.len() < IRI_LIMIT {
+            seen.insert(key, source);
+            Some(false)
+        } else {
+            None
+        }
     }
 
     fn check(&self) -> Result<(), StorageError> {
@@ -154,6 +194,12 @@ pub(super) struct Scan<'a> {
     predicate: Option<T>,
     object: Option<T>,
     next_source: usize,
+    // Per pattern, never shared between scans. Keep just the first two
+    // sources to contribute a previously unseen ground triple. Once a
+    // third contributes, SPOG handles the full prefix as before.
+    first_sources: [usize; 2],
+    contributors: usize,
+    new_ground: bool,
     current: Option<DecodingQuadIterator<'a>>,
     done: bool,
 }
@@ -177,15 +223,18 @@ impl<'a> Scan<'a> {
     }
 
     fn seen_earlier(&self, source: usize, q: &EncodedQuad) -> Result<bool, StorageError> {
-        if source == 0 {
+        if let Some(answer) = self.dataset.known_iri(source, q) {
+            return Ok(answer);
+        }
+        if self.contributors == 0 {
             return Ok(false);
         }
-        // A point probe is cheaper for a short prefix. For longer ones
-        // use the SPOG range and consider only selected graph names.
-        if source <= 2 {
+        // Within this pattern and snapshot the contributing sources cover
+        // every earlier ground match, even if many names precede them.
+        if let Some(prefix) = self.first_sources.get(..self.contributors) {
             let mut key = q.clone();
-            for name in &self.dataset.names[..source] {
-                key.graph_name = name.clone();
+            for &index in prefix {
+                key.graph_name = self.dataset.names[index].clone();
                 if self.reader.contains(&key)? {
                     return Ok(true);
                 }
@@ -224,11 +273,22 @@ impl<'a> Scan<'a> {
                     rename(&mut q.object, &mut assign).expect("fresh names are total");
                 } else if self.seen_earlier(source, &q)? {
                     continue;
+                } else {
+                    self.new_ground = true;
                 }
                 q.graph_name = T::DefaultGraph;
                 return Ok(Some(q));
             }
             self.current = None;
+            // Publish a source only at exhaustion. Probing it sooner
+            // would suppress its own second and subsequent matches.
+            if self.new_ground {
+                if let Some(slot) = self.first_sources.get_mut(self.contributors) {
+                    *slot = self.next_source - 1;
+                }
+                self.contributors += 1;
+                self.new_ground = false;
+            }
             if self.next_source == self.dataset.names.len() {
                 return Ok(None);
             }
