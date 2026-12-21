@@ -33,9 +33,21 @@ scripts/buildbox app --only services --vehicle ../vehicle --choreograph ../chore
 says what goes where. The UI and the engine must come from the same moment: a Shrubbery newer than its gardend can fail
 to sync.
 
-**The icon** is the Sophia Labs logo (Shrubbery's `apps/organism/public/sophialabslogo.png`) on Apple's icon grid:
-`swift shell/make-icon.swift <logo.png> icon-1024.png`, then `cargo tauri icon icon-1024.png -o <tmp>` and copy
-`32x32.png 128x128.png 128x128@2x.png icon.icns icon.ico icon.png` into `shell/src-tauri/icons/`.
+**The icon** comes in four optical sizes. Use the four square Goo impressions in a
+matching Shrubbery checkout. The smallest plate keeps the silhouette and eyes.
+The larger plates add a book edge, a nib and fine engraving. To reproduce
+the family on a Mac from the root of Gardend, use an empty directory.
+
+```sh
+dest=$(mktemp -d)
+swift shell/make-icon.swift --family ../shrubbery/design/engraving/impressions "$dest"
+cp "$dest"/shell/* shell/src-tauri/icons/
+cp "$dest"/desktop/* src-tauri/icons/
+```
+
+The generator also writes the web tiles under `web/`. The Mac image has its
+own inset and shadow on the application grid. The Windows and web tiles
+use their full area. The two-argument form still frames one square PNG.
 
 **Mac users:** the app is not notarized. The first time, right-click Sophia.app → Open → Open (or run
 `xattr -dr com.apple.quarantine ~/Applications/Sophia.app`).
