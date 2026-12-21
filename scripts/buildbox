@@ -362,7 +362,13 @@ cmd_warnings() {
 # every build of our workspace packages (all variants, both profiles). The next build compiles them again, in minutes;
 # the registry dependencies, the slow part, stay.
 TIDY_AT=${BUILDBOX_TIDY_AT:-30000}
-deps_count() { ls -f "$BOX/build/debug/deps" 2>/dev/null | wc -l | tr -d ' '; }
+deps_count() {
+  # A first gate runs tidy before cargo creates the directory. With pipefail,
+  # an expected ENOENT from ls would otherwise abort a clean builder.
+  local dir=$BOX/build/debug/deps
+  if [[ ! -e $dir ]]; then echo 0; return; fi
+  ls -f "$dir" | wc -l | tr -d ' '
+}
 cmd_tidy() { # [--force] [cargo clean arguments, e.g. --dry-run]
   local force= n pkgs=() p
   if [[ ${1:-} == --force ]]; then force=1; shift; fi
