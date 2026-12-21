@@ -468,9 +468,9 @@ async fn next_close(socket: &mut Socket, within: Duration) -> Option<(u16, Strin
             Ok(Some(Ok(Ws::Close(Some(frame))))) => {
                 return Some((u16::from(frame.code), frame.reason.to_string()))
             }
-            Ok(Some(Ok(Ws::Close(None)))) | Ok(None) | Ok(Some(Err(_))) => {
-                return Some((0, String::new()))
-            }
+            Ok(Some(Ok(Ws::Close(None)))) => return Some((0, "no code".into())),
+            Ok(None) => return Some((0, "EOF".into())),
+            Ok(Some(Err(err))) => return Some((0, format!("client error: {err:?}"))),
             Ok(Some(Ok(_))) => {}
             Err(_) => return None,
         }
@@ -677,19 +677,22 @@ fn socket_typing_during_an_outage_closes_the_sockets() {
             .await
             .expect("the writer's socket is closed");
         assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE, "{reason}");
-        let (code, _) = next_close(&mut watcher, Duration::from_secs(10))
+        let (code, reason) = next_close(&mut watcher, Duration::from_secs(10))
             .await
             .expect("the watcher's socket is closed too");
-        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE);
-        // A reconnecting client is refused at its first frame while the journal still lags.
-        let mut late = connect(&url).await;
-        late.send(Ws::Binary(y_update(&person_types(&person, "!")).into()))
-            .await
-            .unwrap();
-        let (code, _) = next_close(&mut late, Duration::from_secs(10))
-            .await
-            .expect("the late socket is closed");
-        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE);
+        assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE, "{reason}");
+        // Retry the same change immediately on connection. It can arrive on
+        // either side of the server sending Close. A TCP reset loses the code.
+        let retry = y_update(&person_types(&person, "!"));
+        for _ in 0..4 {
+            let mut late = connect(&url).await;
+            late.send(Ws::Binary(retry.clone().into())).await.unwrap();
+            let (code, reason) = next_close(&mut late, Duration::from_secs(10))
+                .await
+                .expect("the late socket is closed");
+            assert_eq!(code, JOURNAL_UNAVAILABLE_CLOSE, "{reason}");
+            late.flush().await.expect("acknowledge the server close");
+        }
         unstored
     });
     one.kill();
@@ -734,6 +737,7 @@ fn socket_typing_during_an_outage_closes_the_sockets() {
         holds(&recovered, &unstored),
         "the re-pushed typing is stored now"
     );
+    assert!(holds(&recovered, &full), "including the reconnected edit");
     three.kill();
 }
 

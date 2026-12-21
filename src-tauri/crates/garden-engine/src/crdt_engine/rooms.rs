@@ -3659,12 +3659,49 @@ async fn journal_trouble(
     }
 }
 
-/// A close frame with `code` and a `reason` cut to the 110 characters a close frame may carry.
+/// Keep 110 bytes of the reason. The control frame limit counts bytes,
+/// including the two for the code, even if the storage error is Unicode.
 fn close_with(code: u16, reason: &str) -> WsMessage {
+    let mut end = reason.len().min(110);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
     WsMessage::Close(Some(axum::extract::ws::CloseFrame {
         code,
-        reason: reason.chars().take(110).collect::<String>().into(),
+        reason: reason[..end].to_owned().into(),
     }))
+}
+
+/// The peer can already be resending an edit when the server sends 4503.
+/// Dropping TCP with unread input can reset the connection before the peer
+/// gets the close code. Finish the handshake outside the frame lease. Discard
+/// any in-flight messages without applying them or renewing the idle timer.
+async fn close_for_resend(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, WsMessage>,
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    reason: &str,
+) {
+    // Bound both silence and a peer that keeps sending. Stay inside the
+    // existing total delivery deadline even on a stalled writer.
+    let _ = tokio::time::timeout(WS_STATE_SEND_TIMEOUT, async {
+        if sink
+            .send(close_with(JOURNAL_UNAVAILABLE_CLOSE, reason))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            for _ in 0..16 {
+                match stream.next().await {
+                    Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await;
+    })
+    .await;
 }
 
 /// y-sync message tag for a sync message.
@@ -3905,6 +3942,7 @@ pub async fn serve_convergent<C: Convergent>(
     // A cell that comes and goes (a journaled plane) closes its sockets when it stops, and
     // sends a room's state only once that state is stored (see `state_stored_before_sync`).
     let journaled = journal_status.is_some();
+    let mut reconnect_reason = None;
     let journal_root = room.journal_root();
 
     // Server-initiated SyncStep1 is graph content: deletion must either wait
@@ -3940,11 +3978,7 @@ pub async fn serve_convergent<C: Convergent>(
             // not be stored, so the client is told to reconnect and re-send (4503).
             reason = journal_trouble(&mut journal_status) => {
                 log::warn!("closing websocket room for {graph_id}: {reason}");
-                let _ = tokio::time::timeout(
-                    WS_STATE_SEND_TIMEOUT,
-                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason)),
-                )
-                .await;
+                reconnect_reason = Some(reason);
                 break;
             }
             // The cell is stopping (a journaled plane only): the client reconnects, through the
@@ -3957,11 +3991,7 @@ pub async fn serve_convergent<C: Convergent>(
                 }
             } => {
                 log::info!("closing websocket room for {graph_id}: the cell is stopping");
-                let _ = tokio::time::timeout(
-                    WS_STATE_SEND_TIMEOUT,
-                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, CELL_STOPPING_REASON)),
-                )
-                .await;
+                reconnect_reason = Some(CELL_STOPPING_REASON.to_owned());
                 break;
             }
             // A socket with no document edit for the idle period is closed, so an
@@ -4034,11 +4064,7 @@ pub async fn serve_convergent<C: Convergent>(
                         if let Err(error) = result {
                             log::warn!("closing websocket sync reply for {graph_id}: {error}");
                             if error.starts_with(crate::durable_plane::hooks::UNAVAILABLE) {
-                                let _ = tokio::time::timeout(
-                                    WS_STATE_SEND_TIMEOUT,
-                                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &error)),
-                                )
-                                .await;
+                                reconnect_reason = Some(error);
                             }
                             break;
                         }
@@ -4073,11 +4099,7 @@ pub async fn serve_convergent<C: Convergent>(
                                 state_stored_before_sync(&*room, journal_root.as_deref()).await
                             {
                                 log::warn!("closing websocket sync reply for {graph_id}: {error}");
-                                let _ = tokio::time::timeout(
-                                    WS_STATE_SEND_TIMEOUT,
-                                    sink.send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &error)),
-                                )
-                                .await;
+                                reconnect_reason = Some(error);
                                 break;
                             }
                         }
@@ -4241,9 +4263,7 @@ pub async fn serve_convergent<C: Convergent>(
                             // store changes now. Say so; the client re-sends on reconnect.
                             Err(ConvergeError::Unavailable(reason)) => {
                                 log::warn!("closing websocket room for {graph_id}: {reason}");
-                                let _ = sink
-                                    .send(close_with(JOURNAL_UNAVAILABLE_CLOSE, &reason))
-                                    .await;
+                                reconnect_reason = Some(reason);
                                 break;
                             }
                             // (A Y.Doc room keeps its old behaviour: the generic arm below closes
@@ -4371,6 +4391,10 @@ pub async fn serve_convergent<C: Convergent>(
         }
     }
 
+    if let Some(reason) = reconnect_reason {
+        close_for_resend(&mut sink, &mut stream, &reason).await;
+    }
+
     // The socket is gone: bring the room's unpersisted tail to disk now,
     // rather than waiting out the window.
     match ydoc.as_ref() {
@@ -4494,6 +4518,19 @@ impl Room {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn close_reason_fits_the_control_frame_at_a_utf8_boundary() {
+        let reason = "町".repeat(110);
+        let super::WsMessage::Close(Some(close)) =
+            super::close_with(super::JOURNAL_UNAVAILABLE_CLOSE, &reason)
+        else {
+            panic!("a close frame with a reason")
+        };
+        assert_eq!(close.code, super::JOURNAL_UNAVAILABLE_CLOSE);
+        assert_eq!(close.reason.as_str(), "町".repeat(36));
+        assert!(close.reason.len() + 2 <= 125);
+    }
+
     #[test]
     fn disk_restore_admission_refuses_an_opener_paused_before_registry_insertion() {
         let registry = std::sync::Arc::new(super::RoomRegistry::default());
