@@ -706,6 +706,11 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
         boot_started,
         "after core setup, before API readiness",
     );
+    // The held-bind process test needs both sides of startup to have arrived.
+    // This side has finished the store warm-open and the lease check above.
+    if std::env::var_os("GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_HOLD_UNTIL").is_some() {
+        log::info!("TEST ONLY: passed the pre-readiness lease guard");
+    }
     if let Err(error) = garden_lib::headless::async_runtime::block_on(
         garden_lib::headless::wait_until_ready(app.handle()),
     ) {
