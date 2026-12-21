@@ -5196,6 +5196,14 @@
             "minLength": 1,
             "description": "Optional on first pull; required on subsequent pulls to reject a replacement graph."
           },
+          "knownSourceParts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true,
+            "description": "Opt in with a pinned graphIncarnation and verified source part keys. Accept either a complete bundle or sophia.source-parts/1. A partial response cannot be used without the offered data and full manifest validation.",
+            "items": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          },
           "graph_incarnation": {
             "type": "string",
             "minLength": 1

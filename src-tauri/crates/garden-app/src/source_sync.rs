@@ -16,6 +16,8 @@
 //! atomic JSON file under the graph lifetime, so deleting/recreating a graph
 //! also creates a fresh source authority.
 
+mod transfer;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5324,6 +5326,12 @@ async fn complete_live_workspace_projection(app: &AppHandle, graph_id: &str, gra
 pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let input: SourcePullInput = serde_json::from_value(arguments.clone())
         .map_err(|error| AppError::validation(format!("source_pull input: {error}")))?;
+    let offer = transfer::Offer::parse(
+        arguments,
+        &input.graph_id,
+        input.graph_incarnation.as_deref(),
+    )
+    .map_err(AppError::validation)?;
     let _source_gate = acquire_source_gate(&input.graph_id).await;
     let coordinator = app.state::<GraphPersistenceCoordinator>();
     // The hot-write lease, not only the lifecycle one: the seed walk below
@@ -5723,7 +5731,7 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
             AppError::serialization(format!("serialize sync conflicts: {error}"))
         })?)?;
     drop(lease);
-    Ok(json!({
+    Ok(offer.transfer(json!({
         "schemaVersion": SOURCE_SYNC_SCHEMA_VERSION,
         "graphId": input.graph_id,
         "graphIncarnation": graph_incarnation,
@@ -5795,10 +5803,11 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
         "importedLegacyMemoryEvents": imported_memory_events,
         "sourceCapabilities": {
             "typedErrorCodes": 1,
+            "knownSourceParts": 1,
             "candidateAttribution": 1,
             "conflictsDigest": 1,
         },
-    }))
+    })))
 }
 
 pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppResult<Value> {
