@@ -275,11 +275,13 @@ impl DurablePlane for LocalSnapshotPlane {
         let mut outcome = capture.outcome();
 
         let result = (|| -> Result<bool, String> {
-            // The store lifecycle gate the capture took stays closed until
-            // this closure returns: the completeness check below reads the
-            // live profile's top level.
             let _lifecycle_hold = lifecycle_hold;
-            // ---- Everything below runs with NO gate held. ----
+            // Ordinary writes have resumed. Both the publication and the
+            // unchanged path must use the requirements fixed at capture.
+            let required = capture
+                .snapshot_roots
+                .as_deref()
+                .ok_or_else(|| "missing snapshot root inventory".to_string())?;
             //
             // Ship the frozen staging tree to EFS using today's
             // link-against-the-previous-generation logic. This is still O(inodes)
@@ -315,6 +317,7 @@ impl DurablePlane for LocalSnapshotPlane {
                     && outcome.stores_backed_up == 0
                     && trees_equal_ignoring_clean_stores(&build_dir, prev_dir, clean_store_rels)
                 {
+                    verify_snapshot_complete(required, prev_dir)?;
                     log::debug!(
                         "durable flush no-op: nothing changed since {} ({:?})",
                         previous.as_deref().unwrap_or("?"),
@@ -340,7 +343,7 @@ impl DurablePlane for LocalSnapshotPlane {
             // 4. Refuse to publish a snapshot missing top-level profile entries —
             //    cheap insurance against any walk/skip regression silently losing
             //    a whole subtree (graphs/, metadata.oxigraph, ...).
-            verify_snapshot_complete(capture.profile_dir(), &build_dir)?;
+            verify_snapshot_complete(required, &build_dir)?;
             trace.observe_io(
                 outcome.files_copied,
                 outcome.files_linked,
