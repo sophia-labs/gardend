@@ -303,14 +303,35 @@ struct EncodedDatasetSpec<T> {
     named: Option<Vec<T>>,
 }
 
+// SPARQL 1.1 §17.4.2.9. A label is an arbitrary string. Do not
+// reinterpret it as the identifier of a dataset blank node. Use the
+// same fresh allocator as BNODE(). Keep the map local to one solution,
+// including repeated references within or across its expressions.
+#[derive(Default)]
+pub(crate) struct SolutionBlankNodes(Cell<Option<Box<FxHashMap<String, BlankNode>>>>);
+
+impl SolutionBlankNodes {
+    pub(crate) fn get(&self, label: String) -> BlankNode {
+        let mut map = self.0.take().unwrap_or_default();
+        let node = map.entry(label).or_default().clone();
+        self.0.set(Some(map));
+        node
+    }
+}
+
 pub struct InternalTuple<T> {
     inner: Vec<Option<T>>,
+    // One nullable pointer until the first use. Never part of solution
+    // equality, hashing or projection. Keep already bound terms in
+    // inner. A fork or join starts a new allocation scope.
+    bnodes: SolutionBlankNodes,
 }
 
 impl<T> InternalTuple<T> {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             inner: Vec::with_capacity(capacity),
+            bnodes: SolutionBlankNodes::default(),
         }
     }
 
@@ -356,7 +377,10 @@ impl<T: Clone + Eq> InternalTuple<T> {
                     }
                 }
             }
-            Some(Self { inner: result })
+            Some(Self {
+                inner: result,
+                bnodes: SolutionBlankNodes::default(),
+            })
         } else {
             let mut result = self.inner.clone();
             for (key, other_value) in other.inner.iter().enumerate() {
@@ -371,7 +395,10 @@ impl<T: Clone + Eq> InternalTuple<T> {
                     }
                 }
             }
-            Some(Self { inner: result })
+            Some(Self {
+                inner: result,
+                bnodes: SolutionBlankNodes::default(),
+            })
         }
     }
 }
@@ -380,6 +407,7 @@ impl<T: Clone> Clone for InternalTuple<T> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
+            bnodes: SolutionBlankNodes::default(),
         }
     }
 }
@@ -1731,11 +1759,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     for (accumulator, variable) in
                                         accumulators.into_iter().zip(&accumulator_variables)
                                     {
-                                        if let Some(value) = accumulator.finish() {
-                                            result.set(
-                                                *variable,
-                                                dataset.internalize_expression_term(value)?,
-                                            );
+                                        if let Some(value) = accumulator
+                                            .finish(|v| dataset.internalize_expression_term(v))?
+                                        {
+                                            result.set(*variable, value);
                                         }
                                     }
                                     Ok(result)
@@ -1815,6 +1842,58 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         stat_children: &mut Vec<Rc<EvalNodeWithStats>>,
     ) -> Result<Box<dyn Fn() -> AccumulatorWrapper<'a, D::InternalTerm> + 'a>, QueryEvaluationError>
     {
+        if let AggregateExpression::FunctionCall {
+            name,
+            distinct,
+            expr,
+        } = expression
+        {
+            let choose = matches!(
+                name,
+                AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::Sample
+            );
+            let numeric =
+                *distinct && matches!(name, AggregateFunction::Sum | AggregateFunction::Avg);
+            if choose || numeric {
+                if let Some(evaluator) =
+                    self.internal_expression_evaluator(expr, encoded_variables, stat_children)?
+                {
+                    // DISTINCT consumes RDF terms before SUM or AVG
+                    // sees their numeric values. MIN, MAX and SAMPLE
+                    // return a term they actually received.
+                    let dataset = self.dataset.clone();
+                    let decode: Rc<dyn Fn(D::InternalTerm) -> Option<ExpressionTerm> + 'a> =
+                        Rc::new(move |term| dataset.externalize_expression_term(term).ok());
+                    if numeric {
+                        let sum = matches!(name, AggregateFunction::Sum);
+                        return Ok(Box::new(move || AccumulatorWrapper::DistinctNumeric {
+                            evaluator: Rc::clone(&evaluator),
+                            decode: Rc::clone(&decode),
+                            seen: FxHashSet::default(),
+                            accumulator: Some(if sum {
+                                Box::new(SumAccumulator::default())
+                            } else {
+                                Box::new(AvgAccumulator::default())
+                            }),
+                        }));
+                    }
+                    {
+                        let order = match name {
+                            AggregateFunction::Min => Some(Ordering::Less),
+                            AggregateFunction::Max => Some(Ordering::Greater),
+                            _ => None,
+                        };
+                        return Ok(Box::new(move || AccumulatorWrapper::ChosenTerm {
+                            evaluator: Rc::clone(&evaluator),
+                            decode: Rc::clone(&decode),
+                            order,
+                            selected: None,
+                            failed: false,
+                        }));
+                    }
+                }
+            }
+        }
         Ok(match expression {
             AggregateExpression::CountSolutions { distinct } => {
                 if *distinct {
@@ -2057,9 +2136,8 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         &self,
         triple: &GroundTriple,
     ) -> Result<D::InternalTerm, QueryEvaluationError> {
-        self.dataset.internalize_expression_term(
-            ExpressionTriple::from(Triple::from(triple.clone())).into(),
-        )
+        self.dataset
+            .internalize_term(Triple::from(triple.clone()).into())
     }
 
     fn encode_property_path(
@@ -2125,6 +2203,10 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
     type Term = D::InternalTerm;
     type Error = QueryEvaluationError;
 
+    fn build_named_bnode(&mut self) -> impl Fn(&Self::Tuple, String) -> BlankNode + 'a {
+        |tuple, id| tuple.bnodes.get(id)
+    }
+
     fn build_variable_lookup(
         &mut self,
         variable: &Variable,
@@ -2169,6 +2251,17 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
     ) -> impl Fn(ExpressionTerm) -> Option<Self::Term> + 'a {
         let dataset = self.evaluator.dataset.clone();
         move |t| dataset.internalize_expression_term(t).ok()
+    }
+
+    #[cfg(feature = "sparql-12")]
+    fn build_internalize_rdf_term(&mut self) -> impl Fn(Term) -> Option<Self::Term> + 'a {
+        let dataset = self.evaluator.dataset.clone();
+        move |t| dataset.internalize_term(t).ok()
+    }
+
+    fn build_externalize_rdf_term(&mut self) -> impl Fn(Self::Term) -> Option<Term> + 'a {
+        let dataset = self.evaluator.dataset.clone();
+        move |t| dataset.externalize_term(t).ok()
     }
 
     fn build_externalize_expression_term(
@@ -2350,8 +2443,20 @@ enum AccumulatorWrapper<'a, T> {
         evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<T> + 'a>,
         count: u64,
     },
+    ChosenTerm {
+        evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<T> + 'a>,
+        decode: Rc<dyn Fn(T) -> Option<ExpressionTerm> + 'a>,
+        order: Option<Ordering>,
+        selected: Option<(T, ExpressionTerm)>,
+        failed: bool,
+    },
+    DistinctNumeric {
+        seen: FxHashSet<T>,
+        evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<T> + 'a>,
+        decode: Rc<dyn Fn(T) -> Option<ExpressionTerm> + 'a>,
+        accumulator: Option<Box<dyn Accumulator>>,
+    },
     Sample {
-        // TODO: add internal variant
         evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<ExpressionTerm> + 'a>,
         value: Option<ExpressionTerm>,
     },
@@ -2392,6 +2497,54 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 };
                 if seen.insert(value) {
                     *count += 1;
+                }
+            }
+            Self::ChosenTerm {
+                evaluator,
+                decode,
+                order,
+                selected,
+                failed,
+            } => {
+                if *failed || (order.is_none() && selected.is_some()) {
+                    return;
+                }
+                let Some((term, value)) =
+                    evaluator(tuple).and_then(|term| Some((term.clone(), decode(term)?)))
+                else {
+                    // SAMPLE can ignore an unbound expression. Keep
+                    // the existing error policy for MIN and MAX.
+                    *failed = order.is_some();
+                    return;
+                };
+                if selected
+                    .as_ref()
+                    .is_none_or(|(_, prev)| Some(cmp_terms(Some(&value), Some(prev))) == *order)
+                {
+                    *selected = Some((term, value));
+                }
+            }
+            Self::DistinctNumeric {
+                evaluator,
+                decode,
+                seen,
+                accumulator,
+            } => {
+                if accumulator.is_none() {
+                    return;
+                }
+                let Some(key) = evaluator(tuple) else {
+                    *accumulator = None;
+                    return;
+                };
+                if seen.insert(key.clone()) {
+                    let Some(value) = decode(key) else {
+                        *accumulator = None;
+                        return;
+                    };
+                    if let Some(accumulator) = accumulator {
+                        accumulator.accumulate(value);
+                    }
                 }
             }
             Self::Sample { evaluator, value } => {
@@ -2438,19 +2591,34 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
         }
     }
 
-    fn finish(self) -> Option<ExpressionTerm> {
-        match self {
+    fn finish(
+        self,
+        encode: impl FnOnce(ExpressionTerm) -> Result<T, QueryEvaluationError>,
+    ) -> Result<Option<T>, QueryEvaluationError> {
+        let result = match self {
             Self::CountTuple { count, .. }
             | Self::CountDistinctTuple { count, .. }
             | Self::CountInternal { count, .. }
-            | Self::CountDistinctInternal { count, .. } => Some(ExpressionTerm::IntegerLiteral(
-                i64::try_from(count).ok()?.into(),
-            )),
-            Self::Sample { value, .. } => value,
-            Self::Expression { accumulator, .. } | Self::DistinctExpression { accumulator, .. } => {
-                accumulator?.finish()
+            | Self::CountDistinctInternal { count, .. } => i64::try_from(count)
+                .ok()
+                .map(|v| ExpressionTerm::IntegerLiteral(v.into())),
+            Self::ChosenTerm {
+                selected, failed, ..
+            } => {
+                return Ok(if failed {
+                    None
+                } else {
+                    selected.map(|(key, _)| key)
+                });
             }
-        }
+            Self::Sample { value, .. } => value,
+            Self::DistinctNumeric { accumulator, .. }
+            | Self::Expression { accumulator, .. }
+            | Self::DistinctExpression { accumulator, .. } => {
+                accumulator.and_then(|mut v| v.finish())
+            }
+        };
+        result.map(encode).transpose()
     }
 }
 
@@ -2786,14 +2954,13 @@ impl<T> TupleSelector<T> {
                         Self::Constant(predicate),
                         Self::Constant(object),
                     ) => Self::Constant(
-                        dataset.internalize_expression_term(
-                            ExpressionTriple::new(
-                                dataset.externalize_expression_term(subject)?,
-                                dataset.externalize_expression_term(predicate)?,
-                                dataset.externalize_expression_term(object)?,
+                        dataset.internalize_term(
+                            crate::expression::rdf_triple(
+                                dataset.externalize_term(subject)?,
+                                dataset.externalize_term(predicate)?,
+                                dataset.externalize_term(object)?,
                             )
-                            .ok_or_else(|| QueryEvaluationError::InvalidStorageTripleTerm)?
-                            .into(),
+                            .ok_or(QueryEvaluationError::InvalidStorageTripleTerm)?,
                         )?,
                     ),
                     (subject, predicate, object) => {
@@ -2856,14 +3023,13 @@ impl<T: Clone> TupleSelector<T> {
                     return Ok(None);
                 };
                 Some(
-                    dataset.internalize_expression_term(
-                        ExpressionTriple::new(
-                            dataset.externalize_expression_term(subject)?,
-                            dataset.externalize_expression_term(predicate)?,
-                            dataset.externalize_expression_term(object)?,
+                    dataset.internalize_term(
+                        crate::expression::rdf_triple(
+                            dataset.externalize_term(subject)?,
+                            dataset.externalize_term(predicate)?,
+                            dataset.externalize_term(object)?,
                         )
-                        .ok_or(QueryEvaluationError::InvalidStorageTripleTerm)?
-                        .into(),
+                        .ok_or(QueryEvaluationError::InvalidStorageTripleTerm)?,
                     )?,
                 )
             }
@@ -2908,22 +3074,22 @@ fn put_pattern_value<'a, D: QueryableDataset<'a>>(
         }
         #[cfg(feature = "sparql-12")]
         TupleSelector::TriplePattern(triple) => {
-            let ExpressionTerm::Triple(value) = dataset.externalize_expression_term(value)? else {
+            let Term::Triple(value) = dataset.externalize_term(value)? else {
                 return Ok(false);
             };
             put_pattern_value(
                 &triple.subject,
-                dataset.internalize_expression_term(value.subject.into())?,
+                dataset.internalize_term(value.subject.into())?,
                 tuple,
                 dataset,
             )? && put_pattern_value(
                 &triple.predicate,
-                dataset.internalize_expression_term(value.predicate.into())?,
+                dataset.internalize_term(value.predicate.into())?,
                 tuple,
                 dataset,
             )? && put_pattern_value(
                 &triple.object,
-                dataset.internalize_expression_term(value.object)?,
+                dataset.internalize_term(value.object)?,
                 tuple,
                 dataset,
             )?

@@ -380,6 +380,7 @@ impl QueryEvaluator {
         substitutions: impl IntoIterator<Item = (&'a Variable, Term)>,
     ) -> Option<ExpressionTerm> {
         struct Context<'a> {
+            bnodes: Rc<eval::SolutionBlankNodes>,
             now: Option<DateTime>,
             custom_functions: &'a CustomFunctionRegistry,
         }
@@ -388,6 +389,13 @@ impl QueryEvaluator {
             type Term = Term;
             type Tuple = HashMap<&'a Variable, Term>;
             type Error = QueryEvaluationError;
+
+            fn build_named_bnode(
+                &mut self,
+            ) -> impl Fn(&Self::Tuple, String) -> oxrdf::BlankNode + 'a {
+                let bnodes = self.bnodes.clone();
+                move |_, id| bnodes.get(id)
+            }
 
             fn build_variable_lookup(
                 &mut self,
@@ -437,6 +445,15 @@ impl QueryEvaluator {
                 |t| Some(t.into())
             }
 
+            #[cfg(feature = "sparql-12")]
+            fn build_internalize_rdf_term(&mut self) -> impl Fn(Term) -> Option<Term> + 'a {
+                Some
+            }
+
+            fn build_externalize_rdf_term(&mut self) -> impl Fn(Term) -> Option<Term> + 'a {
+                Some
+            }
+
             fn build_externalize_expression_term(
                 &mut self,
             ) -> impl Fn(Term) -> Option<ExpressionTerm> + 'a {
@@ -459,6 +476,7 @@ impl QueryEvaluator {
         build_expression_evaluator(
             expression,
             &mut Context {
+                bnodes: Rc::default(),
                 now: None,
                 custom_functions: &self.custom_functions,
             },

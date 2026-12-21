@@ -37,12 +37,12 @@ fn lexical_dictionary_separates_sources_and_preserves_spelling() {
     );
     assert_eq!(file["terms"][2][1], "01");
     assert_eq!(file["terms"][5][2], "en");
-    // Detect an existing normalization, never silently drop it.
-    assert_eq!(Index::new(data).unwrap().size().unwrap(), 3);
+    // Lexical identity is the same in the file and the query index.
+    assert_eq!(Index::new(data).unwrap().size().unwrap(), 4);
     let sample = r#"<urn:t:7> <urn:form> "001"^^<http://www.w3.org/2001/XMLSchema#integer> ."#;
     let probes: Value = serde_json::from_str(&forms(sample).unwrap()).unwrap();
     assert_eq!(probes[0][0], 7);
-    assert_eq!(probes[0][1][1], "1");
+    assert_eq!(probes[0][1][1], "001");
 }
 
 #[test]
@@ -178,3 +178,72 @@ fn optional_distinguishes_a_local_filter_from_a_join_condition() {
 }
 
 mod pages;
+
+#[test]
+fn one_number_four_terms_five_sources() {
+    let mut data = String::new();
+    for (i, (text, kind)) in [
+        ("01", "integer"),
+        ("1", "integer"),
+        ("+1", "integer"),
+        ("1", "int"),
+        ("01", "integer"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let triple = format!(
+            r#"<urn:play> <urn:scene> "{text}"^^<http://www.w3.org/2001/XMLSchema#{kind}>"#
+        );
+        data.push_str(&format!("{triple} <urn:g:{i}> .\n"));
+        data.push_str(&format!(
+            "<urn:q> <urn:quotes> <<( {triple} )>> <urn:g:{i}> .\n"
+        ));
+    }
+    let store = Index::new(&data).unwrap();
+    let row = answer(
+        &store,
+        r#"SELECT (COUNT(DISTINCT ?v) AS ?n)
+        (SUM(DISTINCT ?v) AS ?s) (COUNT(*) AS ?m)
+        WHERE { GRAPH ?g { ?s1 <urn:scene> ?v } FILTER(?v && ?v = 1) }"#,
+    );
+    let count = &row["results"]["bindings"][0];
+    assert_eq!(count["n"]["value"], "4");
+    assert_eq!(count["s"]["value"], "4");
+    assert_eq!(count["m"]["value"], "5");
+
+    let selected = answer(
+        &store,
+        r#"SELECT (STR(?n) AS ?label) (OBJECT(?t) AS ?inner)
+        WHERE { GRAPH ?g { <urn:q> <urn:quotes> ?t .
+            <urn:q> <urn:quotes> <<( ?s ?p ?n )>> }
+            FILTER (STR(?n) = "01" && !sameTerm(?n, 1)) }"#,
+    );
+    let rows = selected["results"]["bindings"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["label"]["value"], "01");
+        assert_eq!(row["inner"]["value"], "01");
+    }
+}
+
+#[test]
+fn labelled_blank_nodes_are_fresh_per_solution() {
+    let store = Index::new("_:same <urn:p> <urn:o> .").unwrap();
+    let rows = answer(
+        &store,
+        r#"SELECT ?s (BNODE("same") AS ?a) (BNODE("same") AS ?b)
+        (BNODE("a space") AS ?c) WHERE { ?s <urn:p> ?o VALUES ?x { 1 1 } }"#,
+    );
+    let bindings = rows["results"]["bindings"].as_array().unwrap();
+    assert_eq!(bindings.len(), 2);
+    let mut seen = std::collections::HashSet::new();
+    for row in bindings {
+        assert_eq!(row["a"], row["b"]);
+        for key in ["a", "c"] {
+            assert_eq!(row[key]["type"], "bnode");
+            assert_ne!(row[key], row["s"]);
+            assert!(seen.insert(row[key]["value"].as_str().unwrap()));
+        }
+    }
+}

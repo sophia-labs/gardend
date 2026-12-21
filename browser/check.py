@@ -62,7 +62,7 @@ assert.equal(JSON.parse(index.query('ASK {GRAPH ?g {?s ?p ?o}}')).boolean, true)
 assert.throws(() => index.query('DROP ALL'))
 assert.throws(() => index.query('SELECT * { SERVICE <https://no-network.invalid/> { ?s ?p ?o } }'))
 assert.equal(index.size, parsed.rows.length)
-assert.equal(JSON.parse(lib.forms('<urn:t:3> <urn:form> "002"^^<http://www.w3.org/2001/XMLSchema#integer> .'))[0][1][1], '2')
+assert.equal(JSON.parse(lib.forms('<urn:t:3> <urn:form> "002"^^<http://www.w3.org/2001/XMLSchema#integer> .'))[0][1][1], '002')
 index.free()
 const titles = ['', ' ', 'a'.repeat(15), 'a'.repeat(16), 'The Birth of Tragedy', '東京にある図書館']
 const probe = new lib.Index(titles.map((v,i) =>
@@ -149,3 +149,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     for mode in (False, True):
         check(args.folder, mode)
+    subprocess.run(["node", Path(__file__).with_name("check-terms.mjs"), args.folder], check=True)

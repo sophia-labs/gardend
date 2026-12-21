@@ -1,7 +1,7 @@
 # Gardend in a browser worker
 
 A read-only RDF component for a static site or offline reader. It links
-the local Oxigraph, Spargebra and Sparopt sources, the engine's
+the local Oxigraph, Spargebra, Sparopt and Spareval sources, the engine's
 [active graph algebra](../src-tauri/crates/garden-engine/src/named_graph_algebra.rs)
 and its default dataset merge. It has an independent Cargo workspace and
 lockfile. Server features such as RocksDB, HTTP, embeddings, document
@@ -33,8 +33,8 @@ notices with the files. The browser code follows the repository license.
    count. An empty name denotes the default graph. A row holds subject,
    predicate, object and graph indices. Duplicate statements in one graph
    collapse. Copies in different graphs remain separate.
-2. Keep that parsed dictionary as evidence. A numeric index can change
-   typed literal spellings. Send short N-Triples batches with synthetic
+2. Keep that parsed dictionary as evidence. To check term identity in
+   the index, send short N-Triples batches with synthetic
    subjects such as `<urn:t:7>` to `forms` to recover the corresponding
    indexed object. Compare source and index, including nested terms.
    When combining files, give their blank labels disjoint scopes first.
@@ -81,3 +81,47 @@ garbage awaiting collection. They do not measure peak memory. The ordinary
 JS path keeps results up to 4,194,304 UTF-16 units. The larger example
 exercises turns only on the paged path. [The model](../proofs/rdf/AnswerBlocks.lean)
 states the assumptions on serializer output and the byte cuts.
+
+## When five sources agree
+
+Five files put the same play in scene one. One writes `"01"^^xsd:integer`,
+one `"1"^^xsd:integer`, one `"+1"^^xsd:integer`, one `"1"^^xsd:int` and a
+fifth repeats the first. A number filter finds five. Counting distinct
+RDF terms gives four. A self-join on the bound object gives seven
+solutions. Comparing the numbers in two independently bound columns
+gives 25. Quoting the claim in a triple term must preserve the same
+spelling. See [the executable example](check-terms.mjs).
+
+Only the disposable browser store opts into `lexical-memory`. A compact
+encoding is eligible when its decoder reproduces the full literal.
+Otherwise the dictionary carries the original term. The browser's
+[Spareval patch](../src-tauri/vendor/spareval/NOTICE-MODIFIED.md)
+lets STR, DATATYPE, triple patterns and selection aggregates inspect
+terms before value conversion. SUM and AVG apply DISTINCT to bound
+terms before arithmetic. The browser also scopes labelled
+[BNODE](https://www.w3.org/TR/sparql11-query/#func-bnode)
+allocations to one solution. A labelled call can never simply borrow
+a blank-node identifier from the file.
+
+The native server still uses its existing keys and evaluator. An export
+can only preserve the forms it received. This change cannot recover a
+spelling already lost in a database or transcribed incorrectly. The
+[term model](../proofs/rdf/LexicalIndex.lean) assumes an exact dictionary
+and a faithful decoder. The [allocation model](../proofs/rdf/SolutionBlankNodes.lean)
+assumes a supply of fresh names. Neither model proves that a compiler,
+allocator or evaluator implements every operation.
+
+Use a clean [rdf-tests](https://github.com/w3c/rdf-tests) checkout at
+the revision pinned in `scripts/w3c-rdf-pages.py`. For the same 601
+fixtures as the server, select all 579 with solution or boolean results.
+The remaining 22 are graph results outside the browser API.
+
+```sh
+uv run --script browser/w3c.py /path/to/rdf-tests/sparql "$output" --results browser-results.json
+```
+
+The script checks the assembled pages against the published results.
+It also compares the whole response for deterministic queries. A
+difference in spelling fails the run. A separate diagnostic compares
+finite decimal spellings at the same datatype without a floating-point
+tolerance. Equal numerical values never turn that failure into a pass.

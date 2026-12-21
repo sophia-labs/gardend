@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 miniz_oxide = "=0.8.9"
-oxigraph = { path = "../src-tauri/vendor/oxigraph", default-features = false, features = ["rdf-12", "js"] }
+oxigraph = { path = "../src-tauri/vendor/oxigraph", default-features = false, features = ["rdf-12", "js", "lexical-memory"] }
 spargebra = "=0.4.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "=1.0.149"
@@ -22,6 +22,7 @@ serde_json = "=1.0.149"
 wasm-bindgen = "=0.2.118"
 
 [patch.crates-io]
+spareval = { path = "../src-tauri/vendor/spareval" }
 spargebra = { path = "../src-tauri/vendor/spargebra" }
 sparopt = { path = "../src-tauri/vendor/sparopt" }
 

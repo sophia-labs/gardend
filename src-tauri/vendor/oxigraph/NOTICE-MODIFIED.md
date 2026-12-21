@@ -52,3 +52,10 @@ In `src/sparql/default_merge.rs`, remember up to two contributing
 sources per pattern and up to 4,096 fixed-size IRI keys per query
 to avoid unnecessary index probes. The same store snapshot backs
 the scans and the fallback probes. No index or dictionary changes.
+
+With lexical-memory enabled and RocksDB disabled, the reader uses
+inline values only when decoding reproduces the RDF term. Other
+spellings and subtypes use typed dictionary keys. The fast effective
+boolean value test still interprets the value of a stored typed term.
+See src/storage/numeric_encoder.rs and src/sparql/dataset.rs. Existing
+persistent databases keep their encoding.

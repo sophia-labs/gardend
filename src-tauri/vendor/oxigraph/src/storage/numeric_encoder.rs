@@ -612,6 +612,28 @@ impl From<LiteralRef<'_>> for EncodedTerm {
             }
             _ => None,
         };
+        // Gardend's reader starts each index from the file. Only use
+        // a value encoding if the real decoder returns this RDF term,
+        // including both its lexical form and its datatype. Otherwise
+        // use the ordinary typed literal representation below. Never
+        // change key matching for a store that can open a checkpoint.
+        #[cfg(all(feature = "lexical-memory", not(feature = "rocksdb")))]
+        let native_encoding = native_encoding.filter(|encoded| {
+            // Text and language tags already preserve the RDF term.
+            if datatype == "http://www.w3.org/2001/XMLSchema#string" || literal.language().is_some()
+            {
+                return true;
+            }
+            // All remaining native encodings are self-contained.
+            struct Inline;
+            impl StrLookup for Inline {
+                fn get_str(&self, _: &StrHash) -> Result<Option<String>, StorageError> {
+                    Ok(None)
+                }
+            }
+            matches!(Inline.decode_term(encoded), Ok(Term::Literal(l)) if l.as_ref() == literal)
+        });
+
         match native_encoding {
             Some(term) => term,
             None => {

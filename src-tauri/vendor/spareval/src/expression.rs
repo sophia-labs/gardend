@@ -34,6 +34,7 @@ pub trait ExpressionEvaluatorContext<'a> {
     type Tuple: 'a;
     type Error;
 
+    fn build_named_bnode(&mut self) -> impl Fn(&Self::Tuple, String) -> BlankNode + 'a;
     fn build_variable_lookup(
         &mut self,
         variable: &Variable,
@@ -54,6 +55,10 @@ pub trait ExpressionEvaluatorContext<'a> {
     fn build_externalize_expression_term(
         &mut self,
     ) -> impl Fn(Self::Term) -> Option<ExpressionTerm> + 'a; // TODO: return result
+    // Inspect the RDF term without coercing a literal to a value.
+    #[cfg(feature = "sparql-12")]
+    fn build_internalize_rdf_term(&mut self) -> impl Fn(Term) -> Option<Self::Term> + 'a;
+    fn build_externalize_rdf_term(&mut self) -> impl Fn(Self::Term) -> Option<Term> + 'a;
     fn now(&mut self) -> DateTime;
     fn base_iri(&mut self) -> Option<Arc<Iri<String>>>;
     fn custom_functions(&mut self) -> &CustomFunctionRegistry;
@@ -76,6 +81,20 @@ pub enum ExpressionEvaluationError<C> {
         expected: RangeInclusive<usize>,
         actual: usize,
     },
+}
+
+// A bound term or constant already has a lexical form. Use the
+// lexical form of a computed value only for a value expression.
+fn build_inspection_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
+    expression: &Expression,
+    context: &mut C,
+) -> Result<ExpressionEvaluator<'a, C::Tuple, Term>, ExpressionEvaluationError<C::Error>> {
+    if let Some(e) = try_build_internal_expression_evaluator(expression, context)? {
+        let externalize = context.build_externalize_rdf_term();
+        return Ok(Rc::new(move |tuple| externalize(e(tuple)?)));
+    }
+    let e = build_expression_evaluator(expression, context)?;
+    Ok(Rc::new(move |tuple| Some(e(tuple)?.into())))
 }
 
 pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
@@ -465,9 +484,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
         }
         Expression::FunctionCall(function, parameters) => match function {
             Function::Str => {
-                let e = build_expression_evaluator(&parameters[0], context)?;
+                let e = build_inspection_evaluator(&parameters[0], context)?;
                 Rc::new(move |tuple| {
-                    Some(ExpressionTerm::StringLiteral(match e(tuple)?.into() {
+                    Some(ExpressionTerm::StringLiteral(match e(tuple)? {
                         Term::NamedNode(term) => term.into_string(),
                         Term::BlankNode(_) => return None,
                         Term::Literal(term) => term.destruct().0,
@@ -542,6 +561,15 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 })
             }
             Function::Datatype => {
+                if let Some(e) = try_build_internal_expression_evaluator(&parameters[0], context)? {
+                    let externalize = context.build_externalize_rdf_term();
+                    return Ok(Rc::new(move |tuple| {
+                        let Term::Literal(literal) = externalize(e(tuple)?)? else {
+                            return None;
+                        };
+                        Some(ExpressionTerm::NamedNode(literal.datatype().into_owned()))
+                    }));
+                }
                 let e = build_expression_evaluator(&parameters[0], context)?;
                 Rc::new(move |tuple| {
                     Some(ExpressionTerm::NamedNode(match e(tuple)? {
@@ -606,11 +634,12 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             Function::BNode => match parameters.first() {
                 Some(id) => {
                     let id = build_expression_evaluator(id, context)?;
+                    let blank_node = context.build_named_bnode();
                     Rc::new(move |tuple| {
                         let ExpressionTerm::StringLiteral(id) = id(tuple)? else {
                             return None;
                         };
-                        Some(ExpressionTerm::BlankNode(BlankNode::new(id).ok()?))
+                        Some(ExpressionTerm::BlankNode(blank_node(tuple, id)))
                     })
                 }
                 None => Rc::new(|_| Some(ExpressionTerm::BlankNode(BlankNode::default()))),
@@ -1655,8 +1684,49 @@ pub fn try_build_internal_expression_evaluator<'a, C: ExpressionEvaluatorContext
                 }
             })
         }
+        #[cfg(feature = "sparql-12")]
+        Expression::FunctionCall(Function::Triple, parameters) => {
+            let encode = context.build_internalize_rdf_term();
+            let s = build_inspection_evaluator(&parameters[0], context)?;
+            let p = build_inspection_evaluator(&parameters[1], context)?;
+            let o = build_inspection_evaluator(&parameters[2], context)?;
+            Rc::new(move |tuple| encode(rdf_triple(s(tuple)?, p(tuple)?, o(tuple)?)?))
+        }
+        #[cfg(feature = "sparql-12")]
+        Expression::FunctionCall(
+            op @ (Function::Subject | Function::Predicate | Function::Object),
+            parameters,
+        ) => {
+            let encode = context.build_internalize_rdf_term();
+            let op = op.clone();
+            let e = build_inspection_evaluator(&parameters[0], context)?;
+            Rc::new(move |tuple| {
+                let Term::Triple(t) = e(tuple)? else {
+                    return None;
+                };
+                encode(match op {
+                    Function::Subject => t.subject.into(),
+                    Function::Predicate => t.predicate.into(),
+                    _ => t.object,
+                })
+            })
+        }
         _ => return Ok(None),
     }))
+}
+
+// Quoting and decomposing an RDF triple preserves the object term.
+// Its SPARQL value may be shared by several distinct objects.
+#[cfg(feature = "sparql-12")]
+pub(crate) fn rdf_triple(subject: Term, predicate: Term, object: Term) -> Option<Term> {
+    Some(
+        oxrdf::Triple::new(
+            NamedOrBlankNode::try_from(subject).ok()?,
+            NamedNode::try_from(predicate).ok()?,
+            object,
+        )
+        .into(),
+    )
 }
 
 fn build_hash_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>, H: Digest>(
