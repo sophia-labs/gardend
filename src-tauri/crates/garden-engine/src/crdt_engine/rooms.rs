@@ -2972,6 +2972,21 @@ async fn run_projection_flush_inner(
                     );
                     return;
                 }
+                // A stopping cell never admits a new crdt.flush. This unqueued
+                // retry holds a background lease that stop_cell is waiting to
+                // drain. Leave the workspace dirty. Shutdown seals the Y.Doc
+                // and its journal, and a hydrated room requires projection.
+                // Never drop an admitted operation or a retry on a live plane.
+                if room
+                    .upgrade()
+                    .and_then(|room| crate::durable_plane::hooks::plane_for(&room.state_path))
+                    .is_some_and(|plane| plane.is_stopping())
+                {
+                    log::info!(
+                        "workspace projection deferred on stopping cell {graph_id}: {error}"
+                    );
+                    return;
+                }
                 log::warn!(
                     "automatic projection flush failed for {graph_id}/{} (attempt {attempt}; retrying in {}ms): {error}",
                     document_id.as_deref().unwrap_or("workspace"),

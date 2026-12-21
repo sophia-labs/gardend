@@ -85,7 +85,7 @@ run_tests() {
         }
     done
 }
-run_tests garden-app crdt_engine::import_archive_ops::preservation_v2::tests:: document_legacy_history:: loopback_sparql_protocol::
+run_tests garden-app crdt_engine::import_archive_ops::preservation_v2::tests:: document_legacy_history:: loopback_sparql_protocol:: durable_plane::engine_tests::projection_drain::
 test "$(grep -c '^test crdt_engine::import_archive_ops::preservation_v2::tests::.* \.\.\. ok$' /tmp/regression.log)" -ge 46
 test "$(grep -c '^test document_legacy_history::.* \.\.\. ok$' /tmp/regression.log)" -ge 2
 run_tests garden-engine rdf_pages:: sparql_protocol::

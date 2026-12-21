@@ -147,6 +147,31 @@ include the classification of the three file operations. Review changes
 to the job callback or a pruning routine against this contract. A call
 that can touch an RDF store must take the ordinary write guard.
 
+### A stop just after an edit
+
+A workspace update can be durable before its titles and folders have
+reached the derived records. A debounce timer owns a background lease
+during that interval. On a signal, the journal closes admission before
+the process waits for those leases to drain. Repeatedly asking the closed
+journal to enqueue a new projection can consume the entire drain budget.
+
+Leave the existing execution path intact through the first attempt. A
+durably queued flush stays with its executor, including after a timeout
+observing the result. For an unqueued failure that would retry, check
+the plane containing this room's file. If that very plane is stopping,
+end the retry without advancing the projection watermark. Leave other
+planes and temporary storage failures alone. The shutdown sequence still
+flushes rooms, seals the journal and tries a final checkpoint. Opening a
+hydrated room schedules projection again. No part of this rule authorizes
+a client acknowledgement.
+
+[ProjectionDrain.lean](../proofs/rdf/ProjectionDrain.lean) separates the
+retry decision from recovery. Given an intact base and durable suffix,
+replaying the authoritative updates and projecting again is independent
+of where the checkpoint fell. The
+[restart test](../src-tauri/crates/garden-app/src/durable_plane/engine_tests/projection_drain.rs)
+opens the next cell on a different disk.
+
 ## Hydrate
 
 1. The pointer is read. No checkpoint: the profile is used as it is (`Fresh` if empty, `WarmProfile` if not; the first

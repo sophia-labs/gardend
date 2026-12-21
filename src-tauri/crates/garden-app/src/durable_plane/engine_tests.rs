@@ -46,6 +46,8 @@ use crate::journal::sink::JournalSink;
 use crate::journal::tests::FaultySink;
 use crate::journal::JournalConfig;
 
+mod projection_drain;
+
 pub(super) const GRAPH: &str = "hooks-e2e";
 
 // ------------------------------------------------------------------ helpers
