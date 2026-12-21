@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod compact;
+mod pages;
+pub use pages::Pages;
 
 // Keep one implementation of active-graph semantics on both targets.
 // This module uses only the SPARQL algebra and the standard library.
@@ -132,21 +134,7 @@ impl Index {
     /// SELECT or ASK, always SPARQL Results JSON. This crate has no HTTP
     /// client feature. No query or term can initiate network access.
     pub fn query(&self, text: &str) -> Result<String, String> {
-        if text.len() > 1 << 20 {
-            return Err("Choose a query of at most 1 MiB.".into());
-        }
-        let plan = named_graph_algebra::parse(text).map_err(message)?;
-        if !matches!(
-            plan,
-            spargebra::Query::Select { .. } | spargebra::Query::Ask { .. }
-        ) {
-            return Err("Use SELECT or ASK to inspect this dataset.".into());
-        }
-        let result = SparqlEvaluator::new()
-            .for_query(plan)
-            .on_store_with_default_merge(&self.store, None)
-            .execute()
-            .map_err(message)?;
+        let result = self.evaluate(text)?;
         let format = QueryResultsSerializer::from_format(QueryResultsFormat::Json);
         let mut bytes = bounded(16 << 20);
         match result {
@@ -167,6 +155,31 @@ impl Index {
             QueryResults::Graph(_) => return Err("Use SELECT or ASK.".into()),
         }
         bytes.finish()
+    }
+
+    /// One evaluation and a bounded set of addressable 100-row pages.
+    pub fn pages(&self, text: &str) -> Result<Pages, String> {
+        Pages::from_result(self.evaluate(text)?, 16 << 20)
+    }
+}
+
+impl Index {
+    fn evaluate(&self, text: &str) -> Result<QueryResults<'static>, String> {
+        if text.len() > 1 << 20 {
+            return Err("Choose a query of at most 1 MiB.".into());
+        }
+        let plan = named_graph_algebra::parse(text).map_err(message)?;
+        if !matches!(
+            plan,
+            spargebra::Query::Select { .. } | spargebra::Query::Ask { .. }
+        ) {
+            return Err("Use SELECT or ASK to inspect this dataset.".into());
+        }
+        SparqlEvaluator::new()
+            .for_query(plan)
+            .on_store_with_default_merge(&self.store, None)
+            .execute()
+            .map_err(message)
     }
 }
 

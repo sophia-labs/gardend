@@ -516,8 +516,10 @@ proofs as failures and prints axiom dependencies.
 | GraphPage | Strict seek, upper bound with carry, full suffix, graph multiplicity, contiguous page splits and partial-group resume. |
 | Statement | Product cardinality, typed and untyped descriptions, embedded terms, assertion checks and independence from other graphs. |
 | GraphScope | Late name binding for independent groups, OPTIONAL, scalar filters, sorted slices, source membership, marker counts and empty DISTINCT counts. Disjoint MINUS and identity paths with visible graphs. |
+| OptionalScope | Preserving the immediate conditions of an OPTIONAL group is equivalent to simplifying after translation. Printing braces around local filters preserves the resulting bag. |
 | GraphRouting | Routing is idempotent, preserves triples and mixed destinations, and checks the resulting names. |
 | PageCache | Under arbitrary retirement, replay and replacement a hit gives the answer for that key. Public requests miss. |
+| AnswerBlocks | With a streaming serializer, cutting each completed block out of one local result preserves the header and rows. Counting after overflow preserves late errors. |
 | PageFile | A successful append yields the new frame and preserves every earlier valid slice. Permit bounds imply a byte bound. The replacement policy always has an eligible victim and chooses the oldest one. |
 | Witness | An exact SPOG range preserves which named graphs assert each reported triple, including multiplicity under projection. |
 | Attribution | One fresh variable joined on the same graph, report and property preserves the projected bag when the inner loops swap. Multiplicity is a product. |
@@ -525,10 +527,12 @@ proofs as failures and prints axiom dependencies.
 | NamedClear | Draining positive-width batches terminates and removes every selected quad while preserving empty graph names. The size of the catalogue cannot measure progress. |
 | NamedSlice | Both sides of the join respect the graph set. The user slice and page offsets compose on a cold scan and after resume. A next page exists exactly when both the source and the slice have another row. |
 | Tally | Group counts agree with selecting matching solutions. Repeated input ranges retain multiplicity and an empty implicit group has count zero. |
-| Merge | Earlier-source membership suppresses duplicate ground triples. Source-qualified blank names preserve identity locally and separate distinct sources. |
+| Merge | Contributing sources cover every earlier ground match. Bounded witnesses preserve duplicate checks across scans. Source-qualified blank names preserve identity locally and separate distinct sources. |
 | Parts | Switching from probes to complete per-graph field lists preserves ordering and pages, including orphaned records. |
 | Citation | The witness probe uses the citation from the same row. An assertion in an uncited graph cannot affect the answer. |
 | CellIdle | In-flight reads block sleep. Verified foreground work advances the clock. Refusals and quiet polls leave it alone. |
+| ProjectionDrain | A stopped plane can defer an unqueued projection without acknowledging it. Replaying the durable suffix and projecting the recovered room preserves the derived result. |
+| StringFilter | The string representation selected by byte length preserves the effective boolean value of empty and nonempty strings. |
 | Protocol | Selection of a representation and an all-or-nothing response under size bounds. |
 | HostedRead | The two admission decisions compose under the model's credential, lease and routing assumptions. |
 | PackRanges | Joining touching intervals preserves the union of bytes, covers each member, never increases requested length and yields correct relative offsets. |

@@ -38,7 +38,26 @@ const index = new lib.Index(nq)
 assert.equal(index.size, parsed.rows.length)
 assert.equal(parsed.graphs.reduce((s, [,n]) => s+n, 0), index.size)
 const answers = {}
-for (const [name, query] of Object.entries(queries)) answers[name] = JSON.parse(index.query(query))
+for (const [name, query] of Object.entries(queries)) {
+  const full = JSON.parse(index.query(query))
+  const pages = index.pages(query)
+  assert.equal(pages.total, full.results.bindings.length, name)
+  assert.equal(pages.length, Math.max(1, Math.ceil(pages.total / 100)), name)
+  const seen = []
+  for (let i = 0; i < pages.length; i++) {
+    const answer = JSON.parse(pages.page(i))
+    assert.deepEqual(answer.head, full.head, name)
+    assert.ok(answer.results.bindings.length <= 100, name)
+    seen.push(...answer.results.bindings)
+  }
+  // These generated SELECTs have no outer ORDER BY. Two evaluations can
+  // produce different orders. Compare the full bags, including repeats.
+  const bag = rows => rows.map(row => JSON.stringify(row)).sort()
+  assert.deepEqual(bag(seen), bag(full.results.bindings), name)
+  assert.throws(() => pages.page(pages.length))
+  pages.free()
+  answers[name] = full
+}
 assert.equal(JSON.parse(index.query('ASK {GRAPH ?g {?s ?p ?o}}')).boolean, true)
 assert.throws(() => index.query('DROP ALL'))
 assert.throws(() => index.query('SELECT * { SERVICE <https://no-network.invalid/> { ?s ?p ?o } }'))
@@ -53,6 +72,49 @@ for (const expr of ['?title', '?title && true', 'false || ?title', 'STRLEN(?titl
     'SELECT ?s { GRAPH ?g { ?s <urn:title> ?title } FILTER(' + expr + ') } ORDER BY ?s'
   )).results.bindings
   assert.deepEqual(rows.map(row => row.s.value), titles.map((_, i) => 'urn:s' + i).slice(1), expr)
+}
+// A direct condition sees the left row. A nested group has no ?edition.
+const condition = 'GRAPH <urn:g> { ?s <urn:title> ?t } FILTER (?edition = 1)'
+for (const [body, hits] of [[condition, titles.length], ['{ ' + condition + ' }', 0]]) {
+  const rows = JSON.parse(probe.query(
+    'SELECT ?edition ?s { VALUES ?edition { 1 2 } OPTIONAL { ' + body + ' } }'
+  )).results.bindings
+  assert.equal(rows.length, hits ? hits + 1 : 2, body)
+  assert.deepEqual(rows.filter(r => r.s).map(r => r.edition.value), Array(hits).fill('1'), body)
+}
+const ask = probe.pages('ASK {}')
+assert.equal(ask.total, undefined)
+assert.equal(JSON.parse(ask.page(0)).boolean, true)
+ask.free()
+const ids = probe.pages('SELECT (UUID() AS ?u) {VALUES ?x { ' + '1 '.repeat(301) + ' }}')
+assert.equal(ids.total, 301)
+const page = ids.page(0)
+assert.notEqual(page, ids.page(2))
+assert.equal(ids.page(0), page)
+assert.equal(JSON.parse(ids.page(3)).results.bindings.length, 1)
+ids.free()
+{
+  // A repeated long title produces more than 16 MiB in JSON. Check every
+  // decoded binding on a reverse walk, including compressed blocks.
+  const label = '臺,{"} · ' + 'P'.repeat(3072)
+  const n = 6011
+  const q = 'SELECT ?n (' + JSON.stringify(label) + ' AS ?title) WHERE { VALUES ?n { ' +
+    Array.from({length:n}, (_, i) => i).join(' ') + ' }} ORDER BY ?n'
+  assert.throws(() => probe.query(q))
+  const pages = probe.pages(q)
+  assert.equal(pages.length, Math.ceil(n/100))
+  assert.equal(pages.total, n)
+  let checked = 0
+  for (let i = pages.length - 1; i >= 0; i--) {
+    const rows = JSON.parse(pages.page(i)).results.bindings
+    for (const [j, row] of rows.entries()) {
+      assert.equal(row.n.value, String(i * 100 + j))
+      assert.equal(row.title.value, label)
+      checked++
+    }
+  }
+  assert.equal(checked, n)
+  pages.free()
 }
 probe.free()
 console.log(JSON.stringify(answers))

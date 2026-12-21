@@ -12,6 +12,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+miniz_oxide = "=0.8.9"
 oxigraph = { path = "../src-tauri/vendor/oxigraph", default-features = false, features = ["rdf-12", "js"] }
 spargebra = "=0.4.6"
 serde = { version = "1", features = ["derive"] }

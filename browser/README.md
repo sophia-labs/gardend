@@ -44,13 +44,40 @@ notices with the files. The browser code follows the repository license.
    `index.query(text)` returns SPARQL Results JSON for SELECT or ASK.
    There is no HTTP transport. No local result is a receipt of publication
    to a shared graph. Release with `index.free()` or end the worker.
-4. The reader accepts N-Triples, N-Quads, Turtle and TriG up to 16,000,000
+4. In an interactive view use `const pages = index.pages(text)` once.
+   `pages.total` is the SELECT row count or undefined for ASK. `pages.page(i)`
+   returns an independent SPARQL Results JSON document, numbered from zero
+   in blocks of 100 rows. `pages.length` is the number available. The same
+   generated identifiers and order survive a jump back. Free the handle
+   before evaluating the next query or terminate the worker. Only one page
+   needs to cross into JavaScript at a time.
+5. The reader accepts N-Triples, N-Quads, Turtle and TriG up to 16,000,000
    bytes and 120,000 unique statements. The expanded index input limit is
-   128 MiB, form probes accept at most 512 rows, queries 1 MiB and answers
-   16 MiB. The result is returned whole or the operation fails. Limits on
-   bytes do not bound every possible intermediate. The host supplies
-   timeout, cancellation and replacement on worker failure.
+   128 MiB, form probes accept at most 512 rows and queries 1 MiB. `query`
+   returns the whole answer up to 16 MiB of serialized JSON or fails.
+6. `pages` allows up to 16 MiB of retained payload, 64 MiB expanded and
+   16,384 blocks. Each block must fit in the 16 MiB scratch buffer. The
+   first page stays plain. After 4 MiB of cumulative output, keep the
+   shorter of each plain block and its independent DEFLATE encoding.
+   Decoding one block is bounded by its original length. No file, second
+   evaluation or externally supplied compressed material is involved.
+   On overflow finish the evaluation and offer page one with the exact
+   count. Expose that limit to the reader. If page one itself does not fit
+   or any later row fails, fail the operation. These limits exclude type
+   metadata, temporary allocations and query intermediates. The host
+   supplies timeout, cancellation and replacement on worker failure.
 
 The native read service, its limits, W3C checks and remaining semantic
 differences are described in [RDF pages](../docs/rdf-pages.md) and
 [SPARQL reads](../docs/sparql-read-protocol.md).
+
+## Measuring a page turn
+
+Run `node --expose-gc browser/bench-pages.mjs "$output"`. It uses the
+same WASM index to compare a single large result sent to JS with a paged
+result kept in WASM, in both orders. Times exclude initial indexing and
+DOM work. Heap deltas sampled before and after first-page delivery include
+garbage awaiting collection. They do not measure peak memory. The ordinary
+JS path keeps results up to 4,194,304 UTF-16 units. The larger example
+exercises turns only on the paged path. [The model](../proofs/rdf/AnswerBlocks.lean)
+states the assumptions on serializer output and the byte cuts.

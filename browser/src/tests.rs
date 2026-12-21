@@ -160,3 +160,21 @@ fn filter_nonempty_string_survives_an_index_lookup() {
         json!([{"s":{"type":"uri","value":"urn:book"}}])
     );
 }
+
+#[test]
+fn optional_distinguishes_a_local_filter_from_a_join_condition() {
+    let index = Index::new(DATA).unwrap();
+    let direct = "GRAPH <urn:g> { ?s <urn:p> ?v } FILTER (?tag = 1)";
+    for (body, hits) in [(direct.to_owned(), 2), (format!("{{ {direct} }}"), 0)] {
+        let query = format!("SELECT ?tag ?s {{ VALUES ?tag {{ 1 2 }} OPTIONAL {{ {body} }} }}");
+        let result = answer(&index, &query);
+        let rows = result["results"]["bindings"].as_array().unwrap();
+        assert_eq!(rows.len(), if hits == 0 { 2 } else { 3 }, "{query}");
+        assert_eq!(rows.iter().filter(|r| r.get("s").is_some()).count(), hits);
+        for row in rows.iter().filter(|r| r.get("s").is_some()) {
+            assert_eq!(row["tag"]["value"], "1");
+        }
+    }
+}
+
+mod pages;
