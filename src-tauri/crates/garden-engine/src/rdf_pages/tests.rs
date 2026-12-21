@@ -1317,3 +1317,35 @@ fn a_visitor_replays_only_an_unmasked_order_and_never_opens_the_private_cache() 
     drop(store);
     evict_graph_store(dir.path()).unwrap();
 }
+
+#[test]
+fn string_filters_depend_on_emptiness_across_the_inline_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_graph_store(dir.path()).unwrap();
+    let titles = [
+        "",
+        " ",
+        "000000000000000",
+        "0000000000000000",
+        "Die Geburt der Tragödie aus dem Geiste der Musik",
+        "東京にある図書館",
+    ];
+    let mut triples = String::new();
+    for (i, title) in titles.iter().enumerate() {
+        triples += &format!(r#"<urn:s{i}> <urn:title> "{title}" . "#);
+    }
+    put(&store, &format!("GRAPH <urn:titles> {{ {triples} }}"));
+    for (i, title) in titles.iter().enumerate() {
+        for expr in ["?t", "?t && true", "false || ?t", "STRLEN(?t) > 0"] {
+            let q = format!(
+                "ASK {{ GRAPH <urn:titles> {{ <urn:s{i}> <urn:title> ?t }} FILTER({expr}) }}"
+            );
+            assert_eq!(
+                execute_sparql_query(&store, &q).unwrap().boolean,
+                Some(!title.is_empty()),
+                "{q}"
+            );
+        }
+    }
+    evict_graph_store(dir.path()).unwrap();
+}

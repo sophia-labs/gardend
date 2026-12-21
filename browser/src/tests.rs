@@ -144,3 +144,19 @@ fn reads_are_bounded_and_never_an_update_or_remote_lookup() {
         json!([["urn:g", 1]])
     );
 }
+
+#[test]
+fn filter_nonempty_string_survives_an_index_lookup() {
+    let index = Index::new(
+        r#"
+        <urn:blank> <urn:title> "" <urn:g> .
+        <urn:book> <urn:title> "The Birth of Tragedy" <urn:g> .
+        "#,
+    )
+    .unwrap();
+    let q = "SELECT ?s { GRAPH ?g { ?s <urn:title> ?title } FILTER(?title) }";
+    assert_eq!(
+        answer(&index, q)["results"]["bindings"],
+        json!([{"s":{"type":"uri","value":"urn:book"}}])
+    );
+}

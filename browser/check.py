@@ -45,6 +45,16 @@ assert.throws(() => index.query('SELECT * { SERVICE <https://no-network.invalid/
 assert.equal(index.size, parsed.rows.length)
 assert.equal(JSON.parse(lib.forms('<urn:t:3> <urn:form> "002"^^<http://www.w3.org/2001/XMLSchema#integer> .'))[0][1][1], '2')
 index.free()
+const titles = ['', ' ', 'a'.repeat(15), 'a'.repeat(16), 'The Birth of Tragedy', '東京にある図書館']
+const probe = new lib.Index(titles.map((v,i) =>
+  '<urn:s' + i + '> <urn:title> ' + JSON.stringify(v) + ' <urn:g> .').join('\n') + '\n')
+for (const expr of ['?title', '?title && true', 'false || ?title', 'STRLEN(?title)>0']) {
+  const rows = JSON.parse(probe.query(
+    'SELECT ?s { GRAPH ?g { ?s <urn:title> ?title } FILTER(' + expr + ') } ORDER BY ?s'
+  )).results.bindings
+  assert.deepEqual(rows.map(row => row.s.value), titles.map((_, i) => 'urn:s' + i).slice(1), expr)
+}
+probe.free()
 console.log(JSON.stringify(answers))
 """
 

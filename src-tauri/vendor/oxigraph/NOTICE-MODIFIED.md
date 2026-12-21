@@ -41,3 +41,9 @@ graph-name column family. A readable CLEAR NAMED drains GSPO batches,
 because the list of graphs includes empty graphs and does not shrink
 when they are cleared. DROP operations retain their existing behavior.
 Storage format and the user update restrictions are unchanged.
+
+In `src/sparql/dataset.rs` a dictionary-backed string now has effective
+boolean value true. An empty string always fits inline. This matches the
+[upstream evaluator](https://docs.rs/oxigraph/latest/src/oxigraph/sparql/dataset.rs.html)
+and [SPARQL 1.1 §17.2.2](https://www.w3.org/TR/sparql11-query/#ebv).
+No stored terms, keys or file formats change.
