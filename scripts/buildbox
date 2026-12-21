@@ -114,7 +114,18 @@ lock() {
 # sync_from <dir> <file-list (NUL separated, relative to dir)>
 sync_from() {
   local from=$1 list=$2 manifest=$SRC/.buildbox-manifest
-  rsync -a --checksum --from0 --files-from="$list" "$from/" "$SRC/"
+  # -a would preserve times. A different checkout (especially git archive)
+  # can have *older* inputs than a compiled dependency. Give changed files
+  # the time of the copy, and leave identical files alone, including mtimes.
+  local stamp=$BOX/.synced-by-content
+  rsync -lp --checksum --from0 --files-from="$list" "$from/" "$SRC/"
+  # Even identical files can be stale after a previous -a sync. Revalidate
+  # this private source copy once then, also after using an older buildbox.
+  # The manifest is replaced below, so its hard link identifies the last
+  # completed sync without comparing clocks or touching a checkout.
+  if [[ -f $manifest && ! $manifest -ef $stamp ]]; then
+    find "$SRC" -type f -exec touch {} +
+  fi
   # files we copied last time that this tree no longer has
   if [[ -f $manifest ]]; then
     # One collation for both lists, whoever runs this (the launchd warmer runs in C, a shell often in UTF-8): comm on
@@ -126,7 +137,41 @@ sync_from() {
   else
     tr '\0' '\n' <"$list" | LC_ALL=C sort >"$manifest"
   fi
+  ln -f "$manifest" "$stamp"
 }
+
+# Run the real copy on a disposable box without depending on clock resolution.
+# Older, equal-sized bytes must invalidate a compiled dependency. Timestamp
+# changes alone on the input side must leave a usable dependency alone.
+check_sync() (
+  BOX=$(mktemp -d) || return 1
+  [[ -n $BOX && -d $BOX ]] || return 1
+  trap 'rm -rf "$BOX"' EXIT
+  SRC=$BOX/src
+  local tree=$BOX/input list=$BOX/files built=$BOX/built
+  mkdir -p "$tree/dir" "$SRC" || return 1
+  printf 'dir/tool\0dir/dependency.rs\0' >"$list" || return 1
+  printf first >"$tree/dir/dependency.rs" || return 1
+  printf helper >"$tree/dir/tool" || return 1
+  chmod +x "$tree/dir/tool" || return 1
+  touch -t 200101010000 "$built" || return 1
+  sync_from "$tree" "$list" || return 1
+  test -x "$SRC/dir/tool" || return 1
+  touch -r "$built" "$SRC/dir/tool" "$SRC/dir/dependency.rs" || return 1
+  printf other >"$tree/dir/dependency.rs" || return 1
+  touch -t 200001010000 "$tree/dir/dependency.rs" || return 1
+  touch -t 200201010000 "$tree/dir/tool" || return 1
+  sync_from "$tree" "$list" || return 1
+  cmp "$tree/dir/dependency.rs" "$SRC/dir/dependency.rs" || return 1
+  [[ $SRC/dir/dependency.rs -nt $built ]] || return 1
+  [[ ! $SRC/dir/tool -nt $built && ! $built -nt $SRC/dir/tool ]] || return 1
+  # An older script replaces the manifest and may backdate even identical inputs.
+  cp "$SRC/.buildbox-manifest" "$BOX/legacy" || return 1
+  mv "$BOX/legacy" "$SRC/.buildbox-manifest" || return 1
+  printf 'dir/tool\0' >"$list" || return 1
+  sync_from "$tree" "$list" || return 1
+  [[ $SRC/dir/tool -nt $built && ! -e $SRC/dir/dependency.rs ]] || return 1
+)
 
 sync_worktree() {
   local list; list=$(mktemp)
@@ -334,6 +379,7 @@ cmd_tidy() { # [--force] [cargo clean arguments, e.g. --dry-run]
 
 cmd_gate() {
   local t0=$SECONDS
+  logged check-sync check_sync
   cmd_tidy  # first, so the gate never runs its tests from a folder that slows every launch
   # --all: every workspace member, not just the root package (garden-ledger went unchecked before).
   logged fmt "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
