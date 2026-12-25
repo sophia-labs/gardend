@@ -37,10 +37,12 @@
 //! them: they are not rows, and stay behind), every document whose content
 //! is in its record and in no Y.Doc (an archive carries a document as its
 //! Y.Doc and would hold such a one empty; the documents that list archived
-//! memories are written so, and by reading its writer so are the Song's
-//! (`geist_projection_document`); the archive documents are in no
+//! memories are written so, by reading its writer so are the Song's
+//! (`geist_projection_document`), and so is any document saved as a file
+//! with no Y.Doc, renamed since or not; the archive documents are in no
 //! workspace, so the Trash does not take them: they are left out and named
-//! and do not stop the export),
+//! and do not stop the export; the response says how many, and Import graph
+//! warns of them by name),
 //! every reserved graph of the store by name (the graph's own
 //! main graph, `:projection:*`, `:ledger:*`: the importer refuses statements
 //! in them), and every other entry of the graph's folder, by name.
@@ -74,12 +76,17 @@
 //! (`rdf_load`, `POST /api/rdf/load`, the RDF file import). What does not:
 //! code that writes the store directly and takes no lifecycle lease. Two
 //! such writers are known by reading them: memory materialization
-//! (`geist_memory_rdf`, reached from `care` and the memory archive) and
-//! `workflow_book_apply`'s update and load. The store's writers have not
-//! been audited, so there may be more. The lease is therefore not what
-//! makes the statements consistent: every statement of an archive is read
-//! from ONE snapshot of the store (`Store::iter`), so a write that commits
-//! during the read is in the archive whole or not at all, whoever made it.
+//! (`geist_memory_rdf`, reached from `remember`, `care` and the memory
+//! archive) and `workflow_book_apply`'s update and load. The store's
+//! writers have not been audited, so there may be more. The lease is
+//! therefore not what makes the statements consistent: every statement of
+//! an archive is read from ONE snapshot of the store (`Store::iter`), so a
+//! commit made during the read is in the archive whole or not at all,
+//! whoever made it. That is said of a commit, and a writer is whole only if
+//! it writes in one: memory materialization does (it clears the graph's
+//! memory rows and writes the queue's in a single update), so an archive
+//! holds the memory rows of one moment of the queue. The memory queue file
+//! itself is read apart from the store, for `left_out` only.
 //! The Y.Docs are read under the lease, after the flush, and every writer
 //! of those waits for it.
 //!
@@ -210,6 +217,9 @@ pub struct GraphArchiveExport {
     pub attached_files_left_out: usize,
     pub images_left_out: usize,
     pub trashed_documents_left_out: usize,
+    /// Live documents left out because their content is in no Y.Doc
+    /// (`left_out.documents_without_ydoc` in the manifest names them).
+    pub documents_without_ydoc_left_out: usize,
 }
 
 /// One archive export of a graph at a time, by the graph's folder. Held from
@@ -402,13 +412,15 @@ fn write_graph_archive(
     // behind, named: an archive carries a document as its Y.Doc and would
     // hold this one empty. `archive_memories` writes the documents that list
     // archived memories so.
-    document_ids.retain(|document_id| {
-        let stays_behind = content_is_in_no_ydoc(graph_dir, document_id);
-        if stays_behind {
-            left_out.documents_without_ydoc.push(document_id.clone());
+    let mut carried_ids = Vec::with_capacity(document_ids.len());
+    for document_id in document_ids {
+        if content_is_in_no_ydoc(graph_dir, &document_id)? {
+            left_out.documents_without_ydoc.push(document_id);
+        } else {
+            carried_ids.push(document_id);
         }
-        !stays_behind
-    });
+    }
+    let document_ids = carried_ids;
     if document_ids.len() + FIXED_MEMBERS > limits.max_files {
         return Err(too_many_files(document_ids.len(), limits));
     }
@@ -477,7 +489,11 @@ fn write_graph_archive(
                     projection (left_out.reserved_graphs, projection:memory), which \
                     backfill_memory_projection rebuilds on the new graph from its queue, as \
                     claims with the backfill tag and without what a memory's record held beyond \
-                    its text (sources, kind, tags, what it superseded); the memories of a \
+                    its text (sources, kind, tags, what it superseded). Run \
+                    backfill_memory_projection once after the import, before the first remember \
+                    in the new graph: run after one, it files that memory in the projection a \
+                    second time (recall reads the queue and is not affected). Also not carried: \
+                    the memories of a \
                     witness, filed under an observer (they are in no queue and no row, only in \
                     left_out.reserved_graphs, projection:memory:agent), which do not travel; \
                     archived memories (left_out.memory_archives), which stay in this graph \
@@ -487,6 +503,10 @@ fn write_graph_archive(
                     places of the documents in the Trash. Their contents are left out.",
                 "comments": "Each document's comments travel inside its Y.Doc, \
                     crdt/documents/{id}.yjs.",
+                "import": "This archive is made for Import graph (POST /graphs/import, the \
+                    operation graph.importArchive), which makes a new graph from it. It is not \
+                    an input for graph.restoreArchive: a restore follows another contract and \
+                    restores no memory queue.",
             },
         },
         "left_out": {
@@ -593,6 +613,7 @@ fn write_graph_archive(
         attached_files_left_out: left_out.attached_files,
         images_left_out: left_out.images,
         trashed_documents_left_out: left_out.trashed_documents,
+        documents_without_ydoc_left_out: left_out.documents_without_ydoc.len(),
     })
 }
 
@@ -809,89 +830,163 @@ fn empty_ydoc_update() -> Vec<u8> {
 /// The most ids `left_out.documents_without_ydoc` names; its count is of all.
 const DOCUMENTS_WITHOUT_YDOC_NAMED: usize = 100;
 
-/// Whether a document's content is in its record and in no Y.Doc: its stored
-/// Y.Doc is missing, has no bytes or is the one nothing was ever written to;
-/// its record carries no inline Y.Doc; and its record has content. Such a
-/// document reads whole on this graph (from the record) and would be empty
-/// in an archive. A record that cannot be read answers `false`, and the
-/// export fails on it where it reads the document.
-fn content_is_in_no_ydoc(graph_dir: &Path, document_id: &str) -> bool {
-    let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, document_id);
-    // The size first: every other stored Y.Doc is longer than the empty one.
-    let stored_len = std::fs::metadata(&state_path).map_or(0, |metadata| metadata.len());
-    if stored_len > empty_ydoc_update().len() as u64 {
-        return false;
+/// A stored Y.Doc longer than this is read as one that holds content,
+/// without being decoded where the documents are sorted into carried and
+/// left out: the update of a Y.Doc nothing was written to is two bytes. (It
+/// is decoded where it is written to the archive, and one that held nothing
+/// after all, beside a record with content, fails the export there.)
+const EMPTY_YDOC_MAX_BYTES: u64 = 64;
+
+/// Whether `bytes` are a Y.Doc that holds nothing: no bytes (the sentinel
+/// older profiles wrote), or an update with no blocks and no deletions. It
+/// is asked of the decoded update, as the title sync and the duplicate do
+/// (`crdt_engine::document_ops`, `graph_duplicate_storage`), not of the
+/// bytes.
+fn ydoc_holds_nothing(bytes: &[u8], what: &str) -> Result<bool, GraphArchiveExportError> {
+    if bytes.is_empty() {
+        return Ok(true);
     }
-    if stored_len > 0 && std::fs::read(&state_path).is_ok_and(|bytes| bytes != empty_ydoc_update())
-    {
-        return false;
+    Update::decode_v1(bytes)
+        .map(|update| update.is_empty())
+        .map_err(|error| {
+            failed(format!(
+                "the stored Y.Doc of {what} does not decode ({error}); Import graph would refuse \
+                 it. Nothing was exported."
+            ))
+        })
+}
+
+/// A document's stored Y.Doc: `None` when there is no such file. Any other
+/// failure to read it is a failure of the export: a Y.Doc that is there and
+/// cannot be read is not a document without one.
+fn stored_ydoc(
+    graph_dir: &Path,
+    document_id: &str,
+) -> Result<Option<Vec<u8>>, GraphArchiveExportError> {
+    let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, document_id);
+    let unreadable = |error: &dyn std::fmt::Display| {
+        failed(format!(
+            "read the stored Y.Doc of document {document_id}: {error}. Nothing was exported."
+        ))
+    };
+    match std::fs::metadata(&state_path) {
+        Ok(_) => crate::storage::read_bytes(&state_path)
+            .map(Some)
+            .map_err(|error| unreadable(&error.message())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unreadable(&error)),
+    }
+}
+
+/// The Y.Doc update a record carries inline (`ydocUpdateBase64`): a legacy
+/// record that predates stored Y.Docs has its state there, and a record
+/// read and saved again has a copy of its stored one.
+fn inline_ydoc(record: &DocumentRecord) -> Result<Vec<u8>, GraphArchiveExportError> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(record.ydoc_update_base64.as_bytes())
+        .map_err(|error| {
+            failed(format!(
+                "decode the inline Y.Doc of document {}: {error}. Nothing was exported.",
+                record.document_id
+            ))
+        })
+}
+
+/// Whether a record holds content of its own: text, blocks, markup, or a
+/// tree with anything under its root. (A page that came from an archive
+/// empty has a tree, with an empty root: that is no content.)
+fn record_has_content(record: &DocumentRecord) -> bool {
+    !record.blocks.is_empty()
+        || !record.body.trim().is_empty()
+        || !record.tiptap_xml.trim().is_empty()
+        || record
+            .tree
+            .as_ref()
+            .is_some_and(|tree| !tree.root.children.is_empty())
+}
+
+/// Whether a document's content is in its record and in no Y.Doc: its stored
+/// Y.Doc is missing or holds nothing; the Y.Doc its record carries inline
+/// holds nothing either; and its record has content. Such a document reads
+/// whole on this graph (from the record) and would be empty in an archive.
+///
+/// "Holds nothing" is asked of the decoded update, never of the text of the
+/// inline field: a record saved as a file with no Y.Doc gets the empty Y.Doc
+/// for a stored one, a read fills its inline field from that, and a rename
+/// in the workspace saves the record back with it, so the field is then not
+/// empty and the document is as much without a Y.Doc as before.
+///
+/// A record that cannot be read answers `false`, and the export fails on it
+/// where it reads the document.
+fn content_is_in_no_ydoc(
+    graph_dir: &Path,
+    document_id: &str,
+) -> Result<bool, GraphArchiveExportError> {
+    let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, document_id);
+    // The size first, so that no Y.Doc with content is read twice. (A size
+    // that cannot be read is told of by the read that follows.)
+    if std::fs::metadata(&state_path).is_ok_and(|stored| stored.len() > EMPTY_YDOC_MAX_BYTES) {
+        return Ok(false);
+    }
+    if let Some(bytes) = stored_ydoc(graph_dir, document_id)? {
+        if !ydoc_holds_nothing(&bytes, &format!("document {document_id}"))? {
+            return Ok(false);
+        }
     }
     let record_path = crate::graph_paths::documents_dir(graph_dir)
         .join(document_id)
         .join("document.json");
-    crate::storage::read_json::<DocumentRecord>(&record_path).is_ok_and(|record| {
-        record.ydoc_update_base64.is_empty()
-            && !(record.blocks.is_empty()
-                && record.body.trim().is_empty()
-                && record.tiptap_xml.trim().is_empty()
-                && record.tree.is_none())
-    })
+    let Ok(record) = crate::storage::read_json::<DocumentRecord>(&record_path) else {
+        return Ok(false);
+    };
+    if !ydoc_holds_nothing(
+        &inline_ydoc(&record)?,
+        &format!("document {document_id} (inline)"),
+    )? {
+        return Ok(false);
+    }
+    Ok(record_has_content(&record))
 }
 
-/// One document's v1 full-state update: its sidecar; for a legacy record that
-/// predates sidecars, the record's inline update; for a record with neither
-/// and no content, an empty Y.Doc. A stored Y.Doc that nothing was ever
-/// written to is no state either. A record that carries content and no
-/// Y.Doc state is not asked for here: `content_is_in_no_ydoc` left it out
-/// before. If one is met all the same the export fails: an archive would
-/// hold the document empty.
+/// One document's v1 full-state update: its stored Y.Doc; for a legacy
+/// record that predates stored Y.Docs, the record's inline update; for a
+/// record with neither and no content, an empty Y.Doc. A stored or inline
+/// Y.Doc that holds nothing is no state either. A record that carries
+/// content and no Y.Doc state is not asked for here:
+/// `content_is_in_no_ydoc` left it out before. If one is met all the same
+/// the export fails: an archive would hold the document empty.
 fn document_state_bytes(
     graph_dir: &Path,
     graph_id: &str,
     document_id: &str,
 ) -> Result<Vec<u8>, GraphArchiveExportError> {
-    let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, document_id);
-    let mut bytes = if state_path.is_file() {
-        crate::storage::read_bytes(&state_path).map_err(|error| failed(error.message()))?
-    } else {
-        Vec::new()
-    };
-    if bytes.is_empty() || bytes == empty_ydoc_update() {
-        let record_path = crate::graph_paths::documents_dir(graph_dir)
-            .join(document_id)
-            .join("document.json");
-        let record: DocumentRecord =
-            crate::storage::read_json(&record_path).map_err(|error| failed(error.message()))?;
-        if record.graph_id != graph_id || record.document_id != document_id {
-            return Err(failed(format!(
-                "document record {document_id} names another document; nothing was exported"
-            )));
-        }
-        if !record.ydoc_update_base64.is_empty() {
-            use base64::Engine;
-            bytes = base64::engine::general_purpose::STANDARD
-                .decode(record.ydoc_update_base64.as_bytes())
-                .map_err(|error| {
-                    failed(format!(
-                        "decode the inline Y.Doc of document {document_id}: {error}"
-                    ))
-                })?;
-        } else {
-            let content_empty = record.blocks.is_empty()
-                && record.body.trim().is_empty()
-                && record.tiptap_xml.trim().is_empty()
-                && record.tree.is_none();
-            if !content_empty {
-                return Err(failed(format!(
-                    "document {document_id} has content and no stored Y.Doc state; an archive \
-                     would hold it empty. Nothing was exported."
-                )));
-            }
-            bytes = empty_ydoc_update();
-        }
+    let what = format!("document {document_id}");
+    let stored = stored_ydoc(graph_dir, document_id)?.unwrap_or_default();
+    if !ydoc_holds_nothing(&stored, &what)? {
+        return Ok(stored);
     }
-    require_ydoc_update(&bytes, &format!("document {document_id}"))?;
-    Ok(bytes)
+    let record_path = crate::graph_paths::documents_dir(graph_dir)
+        .join(document_id)
+        .join("document.json");
+    let record: DocumentRecord =
+        crate::storage::read_json(&record_path).map_err(|error| failed(error.message()))?;
+    if record.graph_id != graph_id || record.document_id != document_id {
+        return Err(failed(format!(
+            "document record {document_id} names another document; nothing was exported"
+        )));
+    }
+    let inline = inline_ydoc(&record)?;
+    if !ydoc_holds_nothing(&inline, &format!("{what} (inline)"))? {
+        return Ok(inline);
+    }
+    if record_has_content(&record) {
+        return Err(failed(format!(
+            "document {document_id} has content and no stored Y.Doc state; an archive would \
+             hold it empty. Nothing was exported."
+        )));
+    }
+    Ok(empty_ydoc_update())
 }
 
 /// `iri` in the importer's source identity when it is the graph's own IRI or
@@ -1485,6 +1580,68 @@ mod tests {
         let next = read(&graph_dir);
         assert_eq!(next.matches("\"before\"").count(), 3, "{next}");
         assert_eq!(next.matches("\"during\"").count(), 4, "{next}");
+    }
+
+    /// S3. Only a stored Y.Doc that is not there counts as none. One that is
+    /// there and cannot be read fails the export, where the documents are
+    /// sorted into carried and left out and where a document is written: it
+    /// is not a document "whose content is in no Y.Doc".
+    #[cfg(unix)]
+    #[test]
+    fn a_stored_ydoc_that_cannot_be_read_is_not_a_missing_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let graph_dir = scratch.path();
+        assert!(matches!(stored_ydoc(graph_dir, "absent"), Ok(None)));
+        assert!(matches!(
+            content_is_in_no_ydoc(graph_dir, "absent"),
+            Ok(false)
+        ));
+
+        let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, "locked");
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        std::fs::write(&state_path, empty_ydoc_update()).unwrap();
+        assert_eq!(
+            stored_ydoc(graph_dir, "locked").unwrap(),
+            Some(empty_ydoc_update())
+        );
+        std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let read = stored_ydoc(graph_dir, "locked");
+        let sorted = content_is_in_no_ydoc(graph_dir, "locked");
+        let written = document_state_bytes(graph_dir, "graph", "locked");
+        std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for (what, error) in [
+            ("read", read.err().map(|error| error.to_string())),
+            ("sorted", sorted.err().map(|error| error.to_string())),
+            ("written", written.err().map(|error| error.to_string())),
+        ] {
+            let error = error.unwrap_or_else(|| panic!("{what}: an unreadable Y.Doc is an error"));
+            assert!(
+                error.starts_with("read the stored Y.Doc of document locked: ")
+                    && error.ends_with("Nothing was exported."),
+                "{what}: {error}"
+            );
+        }
+    }
+
+    /// M1. "Holds nothing" is asked of the decoded update: no bytes, and the
+    /// update of a Y.Doc nothing was written to, hold nothing; an update
+    /// with a deletion or a block holds something; bytes that are no update
+    /// are an error, not an empty Y.Doc.
+    #[test]
+    fn an_empty_ydoc_is_known_by_decoding_it() {
+        use yrs::{Doc, GetString, ReadTxn, Text, Transact};
+        assert!(ydoc_holds_nothing(&[], "x").unwrap());
+        assert!(ydoc_holds_nothing(&empty_ydoc_update(), "x").unwrap());
+        let doc = Doc::new();
+        let text = doc.get_or_insert_text("t");
+        text.insert(&mut doc.transact_mut(), 0, "windfalls");
+        assert_eq!(text.get_string(&doc.transact()), "windfalls");
+        let written = doc
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        assert!(!ydoc_holds_nothing(&written, "x").unwrap());
+        assert!(ydoc_holds_nothing(b"\xff\xff\xff", "x").is_err());
     }
 
     #[test]

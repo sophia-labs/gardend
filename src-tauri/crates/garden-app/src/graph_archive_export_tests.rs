@@ -1643,10 +1643,20 @@ fn memories_are_recalled_on_the_copy_and_on_its_copy() {
                 json!({ "graphId": COPY_OF_COPY }),
             )
             .await;
-            eprintln!("backfill on the copy's copy, after a remember there: {backfill}");
+            // A known limit of the backfill, on any graph: the memory made
+            // by `remember` is in the projection already, under a subject
+            // made from its sources, and the backfill files the queue's
+            // record of it under another. So run after a `remember` it files
+            // that memory twice. `recall` reads the queue and has it once
+            // (below). The manifest says to run the backfill first.
             assert_eq!(
-                (&backfill["ok"], &backfill["scanned"]),
-                (&json!(true), &json!(4)),
+                (
+                    &backfill["ok"],
+                    &backfill["scanned"],
+                    &backfill["ingested"],
+                    &backfill["skippedExisting"]
+                ),
+                (&json!(true), &json!(4), &json!(4), &json!(0)),
                 "{backfill}"
             );
             let last_recall = recalled(&state, COPY_OF_COPY).await;
@@ -1884,6 +1894,7 @@ fn a_document_whose_content_is_in_no_ydoc_is_left_out_and_named() {
             );
             assert_eq!(manifest["document_count"], 1, "{manifest:#}");
             assert_eq!(manifest["carried"]["documents"], 1, "{manifest:#}");
+            assert_eq!(exported.header("x-sophia-archive-documents-left-out"), "1");
 
             let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
             assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
@@ -1894,42 +1905,474 @@ fn a_document_whose_content_is_in_no_ydoc_is_left_out_and_named() {
                     .exists(),
                 "the copy has no empty document in its place"
             );
+            // The import says which document the archive was made without.
+            let warning = format!(
+                "The archive was made without 1 document of its graph: {LEDGER}. Their content \
+                 was in no Y.Doc there, and an archive carries a document as its Y.Doc. The new \
+                 graph does not have them; if its workspace lists one, that page has no document \
+                 behind it."
+            );
+            assert!(
+                imported["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(warning)),
+                "{imported:#}"
+            );
         });
     });
 }
 
-/// `archive` with its statements replaced, packed again as the exporter
-/// packs it (ustar, gzip).
-fn with_statements(archive: &[(String, Vec<u8>)], n_quads: &str) -> Vec<u8> {
+/// `archive` packed again as the exporter packs it (ustar, gzip), each
+/// member under the name and with the bytes `edit` gives for it.
+fn repacked(
+    archive: &[(String, Vec<u8>)],
+    edit: impl Fn(&str, &[u8]) -> (String, Vec<u8>),
+) -> Vec<u8> {
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
         flate2::Compression::default(),
     ));
     for (path, bytes) in archive {
-        let bytes = if path == "graph.nq" {
-            n_quads.as_bytes()
-        } else {
-            bytes.as_slice()
-        };
+        let (path, bytes) = edit(path, bytes);
         let mut header = tar::Header::new_ustar();
-        header.set_path(path).unwrap();
+        header.set_path(&path).unwrap();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(bytes.len() as u64);
         header.set_mode(0o644);
         header.set_cksum();
-        builder.append(&header, bytes).unwrap();
+        builder.append(&header, bytes.as_slice()).unwrap();
     }
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-/// An archive whose statements the import refuses is refused before the new
-/// graph is made: nothing is left behind under the id that was asked for,
-/// and the same id can be used again at once. The two refusals that can be
-/// known from the statements alone: text that is not N-Quads, and a
-/// statement in a graph the new graph reserves.
+/// `archive` with its statements replaced.
+fn with_statements(archive: &[(String, Vec<u8>)], n_quads: &str) -> Vec<u8> {
+    repacked(archive, |path, bytes| {
+        let bytes = if path == "graph.nq" {
+            n_quads.as_bytes()
+        } else {
+            bytes
+        };
+        (path.to_string(), bytes.to_vec())
+    })
+}
+
+/// The graphs of the profile, by id.
+fn graph_ids(state: &Arc<LoopbackState>) -> Vec<String> {
+    crate::graph_service::list_graphs(state.app.clone())
+        .unwrap()
+        .into_iter()
+        .map(|graph| graph.graph_id)
+        .collect()
+}
+
+/// A `graph.importArchive` operation as the import route queues it, under an
+/// id the test knows, so that one attempt of it can be made to fail and the
+/// next be made by hand.
+fn import_operation(
+    operation_id: &str,
+    new_graph_id: &str,
+    archive: &[u8],
+) -> crate::crdt_queue::CrdtOperation {
+    use base64::Engine;
+    crate::crdt_queue::CrdtOperation {
+        operation_id: operation_id.to_string(),
+        kind: "graph.importArchive".to_string(),
+        graph_id: new_graph_id.to_string(),
+        document_id: None,
+        payload: json!({
+            "newGraphId": new_graph_id,
+            "tarGzBase64": base64::engine::general_purpose::STANDARD.encode(archive),
+        }),
+        enqueue_timestamp: crate::clock::epoch_millis().to_string(),
+        trace_context: Default::default(),
+    }
+}
+
+/// One attempt at an operation, as the queue's drainer makes it: under the
+/// graph's lease, through the executor.
+async fn attempt(
+    state: &Arc<LoopbackState>,
+    operation: &crate::crdt_queue::CrdtOperation,
+) -> Result<Value, crate::crdt_engine::executor::ApplyOperationError> {
+    crate::crdt_engine::executor::apply_operation_classified(&state.app, operation).await
+}
+
+/// An attempt at an import that fails after the new graph is made, as a
+/// step to try again: before its first document is written.
+async fn attempt_that_stops_before_the_documents(
+    state: &Arc<LoopbackState>,
+    operation: &crate::crdt_queue::CrdtOperation,
+) {
+    use crate::crdt_engine::executor::ApplyOperationError;
+    use crate::crdt_engine::import_archive_ops::{
+        fail_next_archive_step_for_test, ArchiveFailurePoint,
+    };
+    fail_next_archive_step_for_test(
+        operation.operation_id.clone(),
+        ArchiveFailurePoint::BeforeDocument,
+    );
+    match attempt(state, operation).await {
+        Err(ApplyOperationError::RetryableAfterHotCommit(error)) => {
+            assert!(error.contains("injected"), "{error}")
+        }
+        other => panic!("the first attempt was to fail as a step to try again: {other:?}"),
+    }
+    assert!(
+        graph_ids(state).contains(&operation.graph_id),
+        "the first attempt made the graph"
+    );
+}
+
+/// M2. A second attempt at an import keeps what the new graph was told in
+/// between. The graph can be seen from the moment it is made, and no lease
+/// is held between two attempts: `remember` and `care` reach it. The queue
+/// is made as soon as the graph is, so a memory remembered there is numbered
+/// after the archive's; and a row is loaded only while the queue holds its
+/// record as the archive gave it, so the memory cared for in between keeps
+/// its one date of last activity.
 #[test]
-fn an_archive_whose_statements_are_refused_leaves_no_graph_behind() {
-    with_gardend("refused-import", |state, scratch| {
+fn a_second_attempt_at_an_import_keeps_what_the_new_graph_remembered_since() {
+    const MEMORIES: [&str; 3] = [
+        "The Bramley stands in row three.",
+        "The Egremont Russet keeps until March.",
+        "The Worcester Pearmain is first to ripen.",
+    ];
+    const NEW: &str = "The copy has a quince by the gate.";
+    with_gardend("memory-retry", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "apple", "title": "Apple",
+                    "content": "Rows and trees." }),
+            )
+            .await;
+            for memory in MEMORIES {
+                remember(&state, SOURCE, memory).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let source_recall = recalled(&state, SOURCE).await;
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+
+            let operation = import_operation("archive-import-retry-1224", COPY, &exported.body);
+            attempt_that_stops_before_the_documents(&state, &operation).await;
+
+            // Between the attempts, in the new graph: one of the archive's
+            // memories is cared for, and a new one is made.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let cared = tool(&state, "care", json!({ "graphId": COPY, "numbers": [2] })).await;
+            let made = remember(&state, COPY, NEW).await;
+            eprintln!(
+                "between the attempts: care {cared}; remember {made}; the copy's queue: {}",
+                memory_queue_file(&state, COPY)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_else(|| "none".into())
+            );
+
+            let imported = attempt(&state, &operation)
+                .await
+                .unwrap_or_else(|error| panic!("the second attempt: {error:?}"));
+            let recall = recalled(&state, COPY).await;
+            eprintln!(
+                "the second attempt: memories_restored {}, warnings {}
+recall on the copy:                  {recall:#}
+memory rows of the copy: {:#?}",
+                imported["memories_restored"],
+                imported["warnings"],
+                memory_rows(&state, COPY)
+            );
+            assert_eq!(
+                contents(&recall),
+                MEMORIES
+                    .iter()
+                    .chain([&NEW])
+                    .map(|memory| memory.to_string())
+                    .collect::<BTreeSet<_>>(),
+                "the copy recalls the archive's memories and the one made in between"
+            );
+            assert_eq!(imported["memories_restored"], 3, "{imported:#}");
+            assert_eq!(cared["cared"], json!([2]), "{cared}");
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2, 3, 4]);
+            let by_number = |memories: &Value, number: u64| {
+                memories
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|memory| memory["number"] == number)
+                    .unwrap_or_else(|| panic!("memory {number}: {memories:#}"))
+                    .clone()
+            };
+            assert_eq!(by_number(&recall, 4)["content"], NEW, "{recall:#}");
+            // The care made in between stands: the second attempt did not
+            // put the archive's date back, nor a second date beside it.
+            assert_ne!(
+                by_number(&recall, 2)["lastActive"],
+                by_number(&source_recall, 2)["lastActive"],
+                "{recall:#}"
+            );
+            for number in [1, 3] {
+                assert_eq!(
+                    by_number(&recall, number),
+                    by_number(&source_recall, number)
+                );
+            }
+            assert!(
+                !imported["warnings"].to_string().contains("not restored"),
+                "{imported:#}"
+            );
+
+            // A third attempt is a replay of the finished import: nothing
+            // is written again.
+            let queue = memory_queue_file(&state, COPY);
+            let replayed = attempt(&state, &operation).await.unwrap();
+            assert_eq!(replayed["replayed"], true, "{replayed:#}");
+            assert_eq!(replayed["memories_restored"], 3, "{replayed:#}");
+            assert_eq!(memory_queue_file(&state, COPY), queue);
+            assert_eq!(recalled(&state, COPY).await, recall);
+        });
+    });
+}
+
+/// M2. The import says how many of the archive's memories the new graph's
+/// queue really holds, and names the rest. Here two of three are archived in
+/// the new graph between two attempts (`archive_memories` moves them out of
+/// the queue). The second attempt does not bring them back, does not load
+/// their rows, and does not report them restored.
+#[test]
+fn memories_the_new_graphs_queue_no_longer_holds_are_named_and_not_loaded() {
+    const MEMORIES: [&str; 3] = [
+        "The Bramley stands in row three.",
+        "The Egremont Russet keeps until March.",
+        "The Worcester Pearmain is first to ripen.",
+    ];
+    const NEW: &str = "The copy has a quince by the gate.";
+    with_gardend("memory-queue-changed", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "apple", "title": "Apple",
+                    "content": "Rows and trees." }),
+            )
+            .await;
+            for memory in MEMORIES {
+                remember(&state, SOURCE, memory).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // The oldest is the most recently active: the one a keep of one
+            // keeps.
+            tool(&state, "care", json!({ "graphId": SOURCE, "numbers": [1] })).await;
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+
+            let operation = import_operation("archive-import-changed-1224", COPY, &exported.body);
+            attempt_that_stops_before_the_documents(&state, &operation).await;
+
+            let archived = tool(
+                &state,
+                "archive_memories",
+                json!({ "graphId": COPY, "keep": 1 }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let made = remember(&state, COPY, NEW).await;
+            eprintln!("between the attempts: archive_memories {archived}; remember {made}");
+
+            let imported = attempt(&state, &operation)
+                .await
+                .unwrap_or_else(|error| panic!("the second attempt: {error:?}"));
+            let recall = recalled(&state, COPY).await;
+            eprintln!(
+                "the second attempt: memories_restored {}, warnings {:#}
+recall on the copy:                  {recall:#}
+memory rows of the copy: {:#?}",
+                imported["memories_restored"],
+                imported["warnings"],
+                memory_rows(&state, COPY)
+            );
+            assert_eq!(
+                contents(&recall),
+                BTreeSet::from([MEMORIES[0].to_string(), NEW.to_string()]),
+                "{recall:#}"
+            );
+            assert_eq!(archived["archived"], 2, "{archived}");
+            assert_eq!(imported["memories_restored"], 1, "{imported:#}");
+            let warnings = imported["warnings"].as_array().unwrap();
+            assert!(
+                warnings.iter().any(|warning| {
+                    let warning = warning.as_str().unwrap();
+                    warning.starts_with("2 of the archive's 3 memories were not restored")
+                        && warning.contains("number 2, 3.")
+                }),
+                "the two the queue no longer holds are named: {warnings:#?}"
+            );
+            assert_memory_rows_are_whole(&state, COPY, &[1, 4]);
+        });
+    });
+}
+
+/// M2. A queue that is there when the import reaches it is left as it is,
+/// and the import says so. The new graph can be seen as soon as it is made;
+/// here a memory is remembered in it before the import has made its queue
+/// (the attempt is stopped between the two, where the gap is). The import
+/// then finds a queue that holds another memory under number 1: it does not
+/// write over it, loads none of the archive's memory rows beside it, reports
+/// none restored, and names the three.
+#[test]
+fn a_queue_made_before_the_imports_is_left_as_it_is_and_the_archives_memories_are_named() {
+    use crate::crdt_engine::executor::ApplyOperationError;
+    use crate::crdt_engine::import_archive_ops::{
+        fail_next_archive_step_for_test, ArchiveFailurePoint,
+    };
+    const NEW: &str = "The copy has a quince by the gate.";
+    with_gardend("memory-queue-first", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            for memory in [
+                "The Bramley stands in row three.",
+                "The Egremont Russet keeps until March.",
+                "The Worcester Pearmain is first to ripen.",
+            ] {
+                remember(&state, SOURCE, memory).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+
+            let operation = import_operation("archive-import-queue-1224", COPY, &exported.body);
+            fail_next_archive_step_for_test(
+                operation.operation_id.clone(),
+                ArchiveFailurePoint::BeforeMemoryQueue,
+            );
+            let stopped = attempt(&state, &operation).await;
+            assert!(
+                matches!(&stopped, Err(ApplyOperationError::RetryableAfterHotCommit(error)) if error.contains("injected")),
+                "{stopped:?}"
+            );
+            assert!(graph_ids(&state).contains(&COPY.to_string()));
+            assert_eq!(memory_queue_file(&state, COPY), None, "no queue yet");
+            remember(&state, COPY, NEW).await;
+            let queue = memory_queue_file(&state, COPY).expect("the queue remember made");
+
+            let imported = attempt(&state, &operation)
+                .await
+                .unwrap_or_else(|error| panic!("the second attempt: {error:?}"));
+            assert_eq!(imported["memories_restored"], 0, "{imported:#}");
+            assert_eq!(imported["memories_note"], Value::Null, "{imported:#}");
+            let warnings = imported["warnings"].as_array().unwrap();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning.as_str().unwrap().starts_with(
+                        "3 of the archive's 3 memories were not restored: number 1, 2, 3."
+                    )),
+                "{warnings:#?}"
+            );
+            assert_eq!(memory_queue_file(&state, COPY).unwrap(), queue);
+            let recall = recalled(&state, COPY).await;
+            assert_eq!(contents(&recall), BTreeSet::from([NEW.to_string()]));
+            assert_eq!(recall[0]["number"], 1, "{recall:#}");
+            assert_memory_rows_are_whole(&state, COPY, &[1]);
+        });
+    });
+}
+
+/// M3 and S6. A memory row numbered past the bound gives no memory, beside
+/// memory 1, which is restored and stays what it was. The row's statements
+/// are loaded, saying the new graph's id, and the import says they will not
+/// last: the next `remember` on the copy deletes them. The new memory there
+/// is number 2.
+#[test]
+fn a_memory_row_numbered_past_the_bound_is_not_a_memory_and_does_not_last() {
+    const FIRST: &str = "The Bramley stands in row three.";
+    const NEW: &str = "The copy has a quince by the gate.";
+    const TOP: &str = "18446744073709551615";
+    with_gardend("memory-number-bound", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            remember(&state, SOURCE, FIRST).await;
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            let n_quads =
+                String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
+            let subject = format!("urn:mnemosyne:user:default:graph:{SOURCE}:memory:{TOP}");
+            let row = format!(
+                "<{subject}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <{MNEMO}Memory> .\n\
+                 <{subject}> <{MNEMO}graphId> \"{SOURCE}\" .\n\
+                 <{subject}> <{MNEMO}memoryNumber> \"{TOP}\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n\
+                 <{subject}> <{MNEMO}blockId> \"memory-{TOP}\" .\n\
+                 <{subject}> <{MNEMO}content> \"At the top of the count.\" .\n\
+                 <{subject}> <http://purl.org/dc/terms/created> \"1798217611084\" .\n\
+                 <{subject}> <{MNEMO}lastActiveAt> \"1798217611084\" .\n"
+            );
+            let (status, imported) = import_archive(
+                &state,
+                &with_statements(&archive, &format!("{n_quads}{row}")),
+                COPY,
+                None,
+            )
+            .await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            assert_eq!(imported["memories_restored"], 1, "{imported:#}");
+            assert_eq!(
+                imported["memories_note"],
+                "1 memory of this graph came from the imported file: recall returns what the \
+                 file's author wrote, as the graph's own.",
+                "{imported:#}"
+            );
+            let copy_subject = format!("<{}:memory:{TOP}>", crate::rdf::graph_subject(COPY));
+            let warnings: Vec<&str> = imported["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|warning| warning.contains("gave no memory"))
+                .collect();
+            assert_eq!(
+                warnings,
+                [
+                    format!(
+                        "memory row <{subject}> gave no memory: its mnemo:memoryNumber \"{TOP}\" \
+                         is not a number from 1 to 9007199254740991"
+                    )
+                    .as_str(),
+                    "1 memory row of the archive gave no memory. Their statements are in the new \
+                     graph and say its id, so they will not last: the next remember, care or \
+                     archive_memories there deletes them, as it deletes every memory row its \
+                     queue does not hold.",
+                ]
+            );
+            // As the warning says: the row is in the copy, saying its id.
+            let rows = memory_rows(&state, COPY);
+            assert_eq!(
+                rows[&copy_subject][&format!("<{MNEMO}graphId>")],
+                BTreeSet::from([format!("\"{COPY}\"")]),
+                "{rows:#?}"
+            );
+            let before = recalled(&state, COPY).await;
+            assert_eq!(contents(&before), BTreeSet::from([FIRST.to_string()]));
+
+            remember(&state, COPY, NEW).await;
+            let recall = recalled(&state, COPY).await;
+            assert_eq!(recall[0]["number"], 2, "{recall:#}");
+            assert_eq!(recall[0]["content"], NEW, "{recall:#}");
+            assert_eq!(recall[1], before[0], "memory 1 is what it was: {recall:#}");
+            // And as it says: the row did not last.
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2]);
+        });
+    });
+}
+
+/// S7. A refusal that comes from the archive alone is terminal on a second
+/// attempt too. The graph is there from a first attempt that failed as a
+/// step to try again; the archive's statements are then ones the new graph
+/// cannot hold. Tried again the refusal would be the same, every time.
+#[test]
+fn a_refusal_known_from_the_archive_is_terminal_when_the_graph_is_already_there() {
+    use crate::crdt_engine::executor::ApplyOperationError;
+    with_gardend("refusal-terminal", |state, scratch| {
         crate::app_runtime::async_runtime::block_on(async {
             plant(&state, &scratch).await;
             let exported = export_archive(&state, SOURCE).await;
@@ -1937,42 +2380,99 @@ fn an_archive_whose_statements_are_refused_leaves_no_graph_behind() {
             let archive = members(&exported.body);
             let n_quads =
                 String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
-            let graphs_dir = graph_dir(&state, SOURCE).parent().unwrap().to_path_buf();
-            let graph_ids = |state: &Arc<LoopbackState>| -> Vec<String> {
-                crate::graph_service::list_graphs(state.app.clone())
-                    .unwrap()
-                    .into_iter()
-                    .map(|graph| graph.graph_id)
-                    .collect()
-            };
+            const OPERATION: &str = "archive-import-refused-1224";
+            attempt_that_stops_before_the_documents(
+                &state,
+                &import_operation(OPERATION, COPY, &exported.body),
+            )
+            .await;
 
             let reserved = format!(
                 "{n_quads}<urn:example:s> <urn:example:p> \"o\" \
                  <urn:mnemosyne:user:default:graph:{SOURCE}:projection:memory> .\n"
             );
-            let not_statements = format!("{n_quads}this is not a statement\n");
-            for (what, statements, says) in [
-                ("a reserved graph", reserved, "reserved"),
-                ("text that is not N-Quads", not_statements, "statements"),
+            let refused = attempt(
+                &state,
+                &import_operation(OPERATION, COPY, &with_statements(&archive, &reserved)),
+            )
+            .await;
+            assert!(
+                matches!(&refused, Err(ApplyOperationError::Terminal(error)) if error.contains("reserved")),
+                "{refused:?}"
+            );
+            let bad_id = repacked(&archive, |path, bytes| {
+                (
+                    path.replace("crdt/documents/apple.yjs", "crdt/documents/a b.yjs"),
+                    bytes.to_vec(),
+                )
+            });
+            let refused = attempt(&state, &import_operation(OPERATION, COPY, &bad_id)).await;
+            assert!(
+                matches!(&refused, Err(ApplyOperationError::Terminal(error)) if error.contains("a b")),
+                "{refused:?}"
+            );
+        });
+    });
+}
+
+/// S1. An archive whose documents cannot be loaded is refused before the new
+/// graph is made, like one whose statements cannot: a member that names a
+/// document by something that is not a document id, a document that is not
+/// a Y.Doc, a workspace that is not one. Each is known from the archive
+/// alone. Nothing is left under the id that was asked for.
+#[test]
+fn an_archive_whose_documents_cannot_be_loaded_leaves_no_graph_behind() {
+    with_gardend("refused-documents", |state, scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            plant(&state, &scratch).await;
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            assert!(member(&archive, "crdt/documents/apple.yjs").is_some());
+            let graphs_dir = graph_dir(&state, SOURCE).parent().unwrap().to_path_buf();
+
+            let bad_id = repacked(&archive, |path, bytes| {
+                (
+                    path.replace("crdt/documents/apple.yjs", "crdt/documents/a b.yjs"),
+                    bytes.to_vec(),
+                )
+            });
+            let with_bytes = |name: &'static str, new: &'static [u8]| {
+                repacked(&archive, |path, bytes| {
+                    let bytes = if path == name { new } else { bytes };
+                    (path.to_string(), bytes.to_vec())
+                })
+            };
+            for (what, altered, says) in [
+                ("a document id that is not one", bad_id, "\"a b\""),
+                (
+                    "a document that is not a Y.Doc",
+                    with_bytes("crdt/documents/quince.yjs", b"not a y.doc at all"),
+                    "document quince",
+                ),
+                (
+                    "a workspace that is not a Y.Doc",
+                    with_bytes("crdt/workspace.yjs", b"\xff\xff\xff\xff"),
+                    "workspace",
+                ),
             ] {
                 let started = std::time::Instant::now();
-                let (status, result) =
-                    import_archive(&state, &with_statements(&archive, &statements), COPY, None)
-                        .await;
+                let (status, result) = import_archive(&state, &altered, COPY, None).await;
                 eprintln!(
                     "{what}: {status:?} after {:?}: {}",
                     started.elapsed(),
                     result["error"]
                 );
                 assert!(matches!(status, LocalJobStatus::Failed), "{what}: {result}");
-                assert!(
-                    result["error"].to_string().contains(says),
-                    "{what}: the refusal says why: {result}"
-                );
                 assert_eq!(graph_ids(&state), [SOURCE], "{what}: no graph was made");
                 assert!(
                     !graphs_dir.join(COPY).exists(),
                     "{what}: nothing is left under the id"
+                );
+                let error = result["error"].as_str().unwrap_or_default();
+                assert!(
+                    error.contains(says) && error.ends_with("Nothing was imported."),
+                    "{what}: the refusal says why: {result}"
                 );
             }
 
@@ -1980,6 +2480,249 @@ fn an_archive_whose_statements_are_refused_leaves_no_graph_behind() {
             let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
             assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
             assert_eq!(graph_ids(&state), [COPY, SOURCE]);
+        });
+    });
+}
+
+/// A document saved as a file: a record with its text, and no Y.Doc written.
+/// The seed of the duplicate tests makes one the same way. `listed` makes it
+/// through the workspace first (the `create_document` tool), so that the
+/// workspace lists it and it can be renamed there.
+async fn save_file_only_document(
+    state: &Arc<LoopbackState>,
+    document_id: &str,
+    body: &str,
+    listed: bool,
+) {
+    const TITLE: &str = "Windfall ledger";
+    if listed {
+        tool(
+            state,
+            "create_document",
+            json!({ "graphId": SOURCE, "documentId": document_id, "title": TITLE }),
+        )
+        .await;
+    }
+    let app = state.app.clone();
+    let (document_id, body) = (document_id.to_string(), body.to_string());
+    crate::app_runtime::async_runtime::spawn_blocking(move || {
+        if !listed {
+            crate::document_service::create_document(
+                app.clone(),
+                serde_json::from_value(json!({ "graphId": SOURCE, "title": TITLE,
+                    "documentId": document_id }))
+                .unwrap(),
+            )
+            .expect("create the document");
+        }
+        if !body.is_empty() {
+            crate::document_persistence_service::save_document(
+                app,
+                serde_json::from_value(json!({ "graphId": SOURCE, "documentId": document_id,
+                    "title": TITLE, "body": body }))
+                .unwrap(),
+            )
+            .expect("save the document as a file");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// What a document's record and stored Y.Doc say of where its content is.
+fn where_the_content_is(state: &Arc<LoopbackState>, graph: &str, document_id: &str) -> String {
+    let dir = graph_dir(state, graph);
+    let stored = std::fs::read(crate::ydoc_paths::document_ydoc_state_path(
+        &dir,
+        document_id,
+    ));
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(
+            dir.join("documents")
+                .join(document_id)
+                .join("document.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    format!(
+        "{graph}/{document_id}: stored Y.Doc {:?}; record inline Y.Doc {:?}, body {:?}, \
+         tiptapXml {:?}, blocks {}, tree {}",
+        stored.as_ref().map(Vec::len).map_err(|error| error.kind()),
+        record["ydocUpdateBase64"],
+        record["body"],
+        record["tiptapXml"],
+        record["blocks"].as_array().map_or(0, Vec::len),
+        record["tree"]
+    )
+}
+
+/// M1. A document saved as a file and then renamed is left out and named,
+/// like one that was never renamed. Its content is in its record and in no
+/// Y.Doc. The rename saves the record back with the Y.Doc a read gave it,
+/// the empty one, so its inline Y.Doc field is no longer the empty string:
+/// asked of that string, the export took the document for one with a Y.Doc
+/// and wrote it into the archive empty, unnamed.
+#[test]
+fn a_document_saved_as_a_file_and_renamed_is_left_out_and_named() {
+    const LEDGER: &str = "windfalls";
+    const LINE: &str = "Forty pounds of Bramleys under the east wall.";
+    with_gardend("file-only-renamed", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "apple", "title": "Apple",
+                    "content": "Rows and trees." }),
+            )
+            .await;
+            save_file_only_document(&state, LEDGER, LINE, true).await;
+            eprintln!("saved: {}", where_the_content_is(&state, SOURCE, LEDGER));
+            let renamed = tool(
+                &state,
+                "rename",
+                json!({ "graphId": SOURCE, "entity_type": "document", "entity_id": LEDGER,
+                    "new_name": "Windfalls, counted" }),
+            )
+            .await;
+            assert_eq!(renamed["success"], true, "{renamed}");
+            eprintln!("renamed: {}", where_the_content_is(&state, SOURCE, LEDGER));
+            let read = document_text(&state, SOURCE, LEDGER).await;
+            assert!(read.to_string().contains(LINE), "{read}");
+            assert!(read.to_string().contains("Windfalls, counted"), "{read}");
+
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            if let Some(carried) = member(&archive, &format!("crdt/documents/{LEDGER}.yjs")) {
+                panic!(
+                    "the document is in the archive, as {} bytes that read {:?}; the source \
+                     reads {LINE:?}",
+                    carried.len(),
+                    ydoc_text(carried)
+                );
+            }
+            let manifest = manifest_of(&archive);
+            assert_eq!(
+                manifest["left_out"]["documents_without_ydoc"],
+                json!({ "count": 1, "ids": [LEDGER] }),
+                "{manifest:#}"
+            );
+            assert_eq!(manifest["document_count"], 1, "{manifest:#}");
+            assert_eq!(
+                exported.header("x-sophia-archive-documents-left-out"),
+                "1",
+                "the response says a document was left out"
+            );
+
+            // S2. The person who imports is told, by name.
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            let warnings = imported["warnings"].as_array().unwrap();
+            assert!(
+                warnings.iter().any(|warning| {
+                    let warning = warning.as_str().unwrap();
+                    warning.starts_with("The archive was made without 1 document of its graph: ")
+                        && warning.contains(LEDGER)
+                }),
+                "{warnings:#?}"
+            );
+            // The source reads it as before.
+            let read = document_text(&state, SOURCE, LEDGER).await;
+            assert!(read.to_string().contains(LINE), "{read}");
+        });
+    });
+}
+
+/// M1, the other side. An empty page is carried, through two rounds. A page
+/// nobody wrote in has an empty stored Y.Doc too, and on a copy its record
+/// has an inline Y.Doc (the empty one) and a tree (an empty root). It has no
+/// content anywhere, so it is not a document whose content is in no Y.Doc:
+/// it travels as the empty page it is, and is not named as left out.
+#[test]
+fn an_empty_page_is_carried_through_two_rounds() {
+    const BLANK: &str = "blank-page";
+    const COPY_OF_COPY: &str = "copse-1224";
+    with_gardend("empty-page", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            save_file_only_document(&state, BLANK, "", false).await;
+            let mut graph = SOURCE;
+            for copy in [COPY, COPY_OF_COPY] {
+                eprintln!("{}", where_the_content_is(&state, graph, BLANK));
+                let exported = export_archive(&state, graph).await;
+                assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+                let archive = members(&exported.body);
+                let manifest = manifest_of(&archive);
+                assert_eq!(
+                    manifest["left_out"]["documents_without_ydoc"],
+                    json!({ "count": 0, "ids": [] }),
+                    "{graph}: {manifest:#}"
+                );
+                let carried = member(&archive, &format!("crdt/documents/{BLANK}.yjs"))
+                    .unwrap_or_else(|| panic!("{graph}: the empty page is carried"));
+                eprintln!(
+                    "{graph}: carried as {} bytes that read {:?}",
+                    carried.len(),
+                    ydoc_text(carried)
+                );
+                assert!(
+                    Update::decode_v1(carried).unwrap().is_empty(),
+                    "{graph}: the page is carried as the empty Y.Doc it is"
+                );
+                let (status, imported) = import_archive(&state, &exported.body, copy, None).await;
+                assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+                assert_eq!(imported["document_ids"], json!([BLANK]), "{imported:#}");
+                assert!(
+                    graph_dir(&state, copy)
+                        .join("documents")
+                        .join(BLANK)
+                        .join("document.json")
+                        .is_file(),
+                    "{copy} has the page"
+                );
+                graph = copy;
+            }
+        });
+    });
+}
+
+/// S3. A stored Y.Doc that is there and cannot be read stops the export: it
+/// is not taken for a document with no Y.Doc and left out with a 200. (Here
+/// the export's flush is the first to read it and to fail; the exporter's
+/// own read of a stored Y.Doc makes the same distinction, and has its own
+/// test beside it, `graph_archive_export::tests`.)
+#[cfg(unix)]
+#[test]
+fn a_stored_ydoc_that_cannot_be_read_stops_the_export() {
+    use std::os::unix::fs::PermissionsExt;
+    const LEDGER: &str = "ledger-of-windfalls";
+    with_gardend("unreadable-ydoc", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            save_file_only_document(&state, LEDGER, "Forty pounds of Bramleys.", false).await;
+            let stored =
+                crate::ydoc_paths::document_ydoc_state_path(&graph_dir(&state, SOURCE), LEDGER);
+            let readable = std::fs::metadata(&stored).unwrap().permissions();
+            std::fs::set_permissions(&stored, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let exported = export_archive(&state, SOURCE).await;
+            std::fs::set_permissions(&stored, readable).unwrap();
+            assert_eq!(
+                exported.status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{}",
+                exported.text()
+            );
+            assert!(
+                exported.text().contains(LEDGER) && exported.text().contains("Permission denied"),
+                "{}",
+                exported.text()
+            );
+            // Readable again, it is what it was: left out, and named.
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            assert_eq!(
+                manifest_of(&members(&exported.body))["left_out"]["documents_without_ydoc"],
+                json!({ "count": 1, "ids": [LEDGER] }),
+            );
         });
     });
 }
@@ -2147,7 +2890,7 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
             assert_eq!(carried["memories"], 1);
             assert_eq!(
                 sorted_keys(&carried["notes"]),
-                ["comments", "memory", "trash"]
+                ["comments", "import", "memory", "trash"]
             );
             let workspace_member = member(&archive, "crdt/workspace.yjs").unwrap();
             let apple_member = member(&archive, "crdt/documents/apple.yjs").unwrap();
@@ -2191,6 +2934,14 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
                 ("memory", "recall"),
                 ("memory", "backfill_memory_projection"),
                 ("memory", "witness"),
+                // When to run the backfill, and what the archive is for.
+                (
+                    "memory",
+                    "Run backfill_memory_projection once after the import, before the first \
+                     remember in the new graph",
+                ),
+                ("import", "made for Import graph"),
+                ("import", "not an input for graph.restoreArchive"),
             ] {
                 assert!(
                     carried["notes"][note]

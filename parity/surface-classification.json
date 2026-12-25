@@ -78,7 +78,7 @@
     },
     "POST /graphs/{graph_id}/export": {
       "classification": "implemented",
-      "note": "Hosted graph export alias. format trig (the default) records a local job and exposes a TriG RDF dump through the graph job result facade. format archive returns the mnemosyne-graph-export .tar.gz that POST /graphs/import reads (workspace, live documents, the graph's statements with its memories as mnemo:Memory rows, from which the import makes the new graph's memory queue) as the response body; its manifest names what was left out (archived memories, a witness's memories and the memory projection among it), one runs per graph at a time (409), and a graph the import could not read whole is refused (422). Neither format carries attached files; artifact bundle export remains unsupported."
+      "note": "Hosted graph export alias. format trig (the default) records a local job and exposes a TriG RDF dump through the graph job result facade. format archive returns the mnemosyne-graph-export .tar.gz that POST /graphs/import reads (workspace, live documents, the graph's statements with its memories as mnemo:Memory rows, from which the import makes the new graph's memory queue) as the response body; its manifest names what was left out (archived memories, a witness's memories, the memory projection and any document whose content is in no Y.Doc among it; the response counts those documents in x-sophia-archive-documents-left-out), one runs per graph at a time (409), and a graph the import could not read whole is refused (422). The archive is for POST /graphs/import, not for graph.restoreArchive; after the import, backfill_memory_projection is run once, before the first remember in the new graph. Neither format carries attached files; artifact bundle export remains unsupported."
     },
     "POST /graphs/{graph_id}/imports/rdf": {
       "classification": "implemented",
@@ -106,7 +106,7 @@
     },
     "POST /graphs/import": {
       "classification": "implemented",
-      "note": "Hosted graph archive import alias accepts mnemosyne-graph-export .tar.gz uploads, validates graph IDs and gzip magic at the route boundary, replays workspace/document Y.Doc updates through the desktop CRDT materialization path, rewrites the source graph's identity IRIs in the archive's statements to the target local graph term by term (literals and every other IRI stay as written) and the workspace's storage keys, and exposes the result through the local graph job facade."
+      "note": "Hosted graph archive import alias accepts mnemosyne-graph-export .tar.gz uploads, validates graph IDs and gzip magic at the route boundary, replays workspace/document Y.Doc updates through the desktop CRDT materialization path, rewrites the source graph's identity IRIs in the archive's statements to the target local graph term by term (literals and every other IRI stay as written) and the workspace's storage keys, makes the new graph's memory queue from the archive's memory rows as soon as the graph exists (memories_restored counts the archive's memories in the queue; memories_note says they came from a file), refuses before it makes the graph an archive whose statements, document ids or Y.Docs it cannot load, bounds its warnings (memory rows that gave no memory, memories not restored, documents the archive was made without), and exposes the result through the local graph job facade."
     },
     "GET /documents/{graph_id}": {
       "classification": "implemented",

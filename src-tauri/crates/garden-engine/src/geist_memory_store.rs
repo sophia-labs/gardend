@@ -68,7 +68,7 @@ fn default_memory_store(graph_id: &str) -> LocalMemoryStore {
 }
 
 /// Whether the graph has a memory queue file.
-pub fn memory_store_exists(graph_dir: &Path) -> bool {
+pub(crate) fn memory_store_exists(graph_dir: &Path) -> bool {
     memory_store_path(graph_dir).is_file()
 }
 
@@ -77,14 +77,15 @@ pub fn memory_store_exists(graph_dir: &Path) -> bool {
 /// of a memory (number, block, content, both dates). What the queue holds
 /// besides its records is set here: `next_number` is one past the highest
 /// number among the records (the rule [`read_memory_store`] applies to a
-/// queue that says less), and `archives` is empty.
-pub fn memory_store_from_records(
+/// queue that says less), and `archives` is empty. At the top of `u64` the
+/// next number stays there: it never wraps to a number a memory holds.
+pub(crate) fn memory_store_from_records(
     graph_id: &str,
     records: impl IntoIterator<Item = LocalMemoryRecord>,
 ) -> LocalMemoryStore {
     let mut store = default_memory_store(graph_id);
     for record in records {
-        store.next_number = store.next_number.max(record.number + 1);
+        store.next_number = store.next_number.max(record.number.saturating_add(1));
         store.memories.insert(record.number.to_string(), record);
     }
     store
@@ -108,7 +109,7 @@ pub fn read_memory_store(graph_dir: &Path, graph_id: &str) -> Result<LocalMemory
         .max()
         .unwrap_or(0);
     if store.next_number <= highest_number {
-        store.next_number = highest_number + 1;
+        store.next_number = highest_number.saturating_add(1);
     }
     Ok(store)
 }
@@ -204,6 +205,32 @@ mod tests {
         );
         assert!(store.archives.is_empty());
         assert_eq!(memory_store_from_records("copy", []).next_number, 1);
+    }
+
+    /// A memory numbered at the top of `u64` does not wrap the next number
+    /// round to one a memory already holds: made from records, and read
+    /// back from the file.
+    #[test]
+    fn the_next_number_never_wraps_past_the_highest_number() {
+        let record = |number: u64| LocalMemoryRecord {
+            number,
+            block_id: format!("memory-{number}"),
+            content: format!("content {number}"),
+            created_at: "1000".to_string(),
+            last_active: "2000".to_string(),
+        };
+        let store = memory_store_from_records("copy", [record(1), record(u64::MAX)]);
+        assert_eq!(store.next_number, u64::MAX);
+
+        let graph_dir =
+            std::env::temp_dir().join(format!("sophia-memory-store-{}", Uuid::new_v4()));
+        let mut on_disk = store.clone();
+        on_disk.next_number = 1;
+        write_memory_store(&graph_dir, &on_disk).unwrap();
+        let read = read_memory_store(&graph_dir, "copy").unwrap();
+        assert_eq!(read.next_number, u64::MAX);
+        assert_eq!(read.memories["1"].content, "content 1");
+        fs::remove_dir_all(graph_dir).unwrap();
     }
 
     #[test]

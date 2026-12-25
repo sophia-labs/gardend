@@ -9,8 +9,9 @@
 //! than recompiling the handler against test-only service shims.
 
 use garden_lib::crdt_engine::import_archive_ops::{
-    archive_statements_for_graph, parse_graph_archive, rewrite_graph_archive_rdf,
-    rewrite_graph_archive_workspace, GraphArchiveManifest,
+    archive_statements_for_graph, memory_rows_for_queue, parse_graph_archive,
+    rewrite_graph_archive_rdf, rewrite_graph_archive_workspace, GraphArchiveManifest,
+    MAX_ARCHIVE_MEMORY_NUMBER, MEMORY_ROWS_NAMED,
 };
 use serde_json::{json, Value};
 use yrs::updates::decoder::Decode;
@@ -567,13 +568,34 @@ fn memory_rows_take_the_new_graphs_id_and_become_queue_records() {
         [
             "memory row <urn:x:no-content> gave no memory: it has no mnemo:content",
             "memory row <urn:x:second-one> gave no memory: another row has its number 1",
+            "2 memory rows of the archive gave no memory. Their statements are in the new graph \
+             and say its id, so they will not last: the next remember, care or archive_memories \
+             there deletes them, as it deletes every memory row its queue does not hold.",
         ]
     );
 
+    // The row of each memory is kept apart from the other statements, whole:
+    // the seven statements the queue's writer writes for a record.
+    assert_eq!(statements.memory_rows.len(), 3);
+    for (row, subject) in statements.memory_rows.iter().zip([
+        "<urn:mnemosyne:local:graph:g-new:memory:1>",
+        "<urn:mnemosyne:local:graph:g-new:memory:2>",
+        "<urn:mnemosyne:local:graph:g-srcmemory/7>",
+    ]) {
+        assert_eq!(row.lines().count(), 7, "{row}");
+        assert!(
+            row.lines().all(|line| line.starts_with(subject)),
+            "{subject}: {row}"
+        );
+        assert!(!statements.n_quads.contains(row.as_str()), "{row}");
+    }
+
     // The statements: every memory row of the source says the new graph's
-    // id, and no other literal is changed.
-    let graph_ids: Vec<(&str, &str)> = statements
-        .n_quads
+    // id, and no other literal is changed. First the statements that are no
+    // memory's row (the rows that gave no memory last among them), then the
+    // memories' rows in number order.
+    let all = statements.all_n_quads();
+    let graph_ids: Vec<(&str, &str)> = all
         .lines()
         .filter_map(|line| {
             let (subject, rest) = line.split_once(&format!(" <{MNEMO}graphId> "))?;
@@ -583,17 +605,19 @@ fn memory_rows_take_the_new_graphs_id_and_become_queue_records() {
     assert_eq!(
         graph_ids,
         [
-            ("<urn:mnemosyne:local:graph:g-new:memory:2>", "\"g-new\""),
-            ("<urn:mnemosyne:local:graph:g-new:memory:1>", "\"g-new\""),
-            ("<urn:mnemosyne:local:graph:g-srcmemory/7>", "\"g-new\""),
             ("<urn:x:other>", "\"g-other\""),
             ("<urn:x:named>", "\"g-src\""),
             ("<urn:x:plain>", "\"g-src\""),
             ("<urn:x:typed>", "\"g-src\"@en"),
             ("<urn:x:no-content>", "\"g-new\""),
             ("<urn:x:second-one>", "\"g-new\""),
+            ("<urn:mnemosyne:local:graph:g-new:memory:1>", "\"g-new\""),
+            ("<urn:mnemosyne:local:graph:g-new:memory:2>", "\"g-new\""),
+            ("<urn:mnemosyne:local:graph:g-srcmemory/7>", "\"g-new\""),
         ]
     );
+    // A statement about a memory's subject that is not of its row stays
+    // with the other statements.
     assert!(
         statements
             .n_quads
@@ -602,13 +626,200 @@ fn memory_rows_take_the_new_graphs_id_and_become_queue_records() {
         statements.n_quads
     );
     assert!(
-        statements.n_quads.contains(&format!(
+        all.contains(&format!(
             "<{MNEMO}content> \"said \\\"g-src\\\"\\nagain\" .\n"
         )),
-        "{}",
-        statements.n_quads
+        "{all}"
     );
-    assert_eq!(statements.n_quads.lines().count(), archive.lines().count());
+    assert_eq!(all.lines().count(), archive.lines().count());
+    assert_eq!(
+        rewrite_graph_archive_rdf(&archive, &test_manifest(), "g-new").unwrap(),
+        all
+    );
+}
+
+/// M2. Which memory rows are loaded is decided by the new graph's queue as
+/// it is at the load. A row is loaded only while the queue holds its record
+/// as the archive gave it; a memory counts as restored while the queue
+/// holds it at all, cared for since or not.
+#[test]
+fn a_memory_row_is_loaded_only_while_the_queue_holds_its_record() {
+    let source = "urn:mnemosyne:user:u-src:graph:g-src";
+    let archive: String = (1..=4)
+        .map(|number| {
+            memory_row(
+                &format!("{source}:memory:{number}"),
+                &number.to_string(),
+                &format!("memory {number}"),
+            )
+        })
+        .collect();
+    let statements = archive_statements_for_graph(&archive, &test_manifest(), "g-new").unwrap();
+    let as_given: std::collections::BTreeMap<String, _> = statements
+        .memories
+        .iter()
+        .map(|memory| (memory.number.to_string(), memory.clone()))
+        .collect();
+
+    // A queue nobody has written since the import made it: every row.
+    let rows = memory_rows_for_queue(&statements, &as_given);
+    assert_eq!(rows.n_quads, statements.memory_rows.concat());
+    assert_eq!((rows.restored, rows.not_restored.as_slice()), (4, &[][..]));
+
+    // A queue written since: memory 2 was cared for, another memory holds
+    // number 3, memory 4 was archived, and a fifth was remembered.
+    let mut queue = as_given.clone();
+    queue.get_mut("2").unwrap().last_active = "3000".to_string();
+    queue.get_mut("3").unwrap().content = "another memory".to_string();
+    let mut fifth = queue.remove("4").unwrap();
+    fifth.number = 5;
+    queue.insert("5".to_string(), fifth);
+    let rows = memory_rows_for_queue(&statements, &queue);
+    assert_eq!(
+        rows.n_quads, statements.memory_rows[0],
+        "only the row of the record the queue holds as it was given"
+    );
+    assert_eq!(rows.restored, 2, "memories 1 and 2 are in the queue");
+    assert_eq!(rows.not_restored, [3, 4]);
+
+    // No queue at all: nothing is restored, and no row is loaded.
+    let rows = memory_rows_for_queue(&statements, &Default::default());
+    assert_eq!(
+        (
+            rows.n_quads.as_str(),
+            rows.restored,
+            rows.not_restored.len()
+        ),
+        ("", 0, 4)
+    );
+}
+
+/// One memory row of graph `g-src` in the default graph, as the queue's
+/// writer writes it, with `number` as its number literal.
+fn memory_row(subject: &str, number: &str, content: &str) -> String {
+    const MNEMO: &str = "https://mnemosyne.local/ns#";
+    format!(
+        "<{subject}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <{MNEMO}Memory> .\n\
+         <{subject}> <{MNEMO}graphId> \"g-src\" .\n\
+         <{subject}> <{MNEMO}memoryNumber> \"{number}\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n\
+         <{subject}> <{MNEMO}blockId> \"memory-{number}\" .\n\
+         <{subject}> <{MNEMO}content> \"{content}\" .\n\
+         <{subject}> <http://purl.org/dc/terms/created> \"1000\" .\n\
+         <{subject}> <{MNEMO}lastActiveAt> \"2000\" .\n"
+    )
+}
+
+/// M3. A memory's number is from 1 to 2^53 - 1. A row numbered past that
+/// gives no memory: at the top of `u64` the queue's next number would wrap
+/// round to 1 and the next `remember` would take memory 1's place, and past
+/// `i64` the queue's writer would write the number negative.
+#[test]
+fn a_memory_row_numbered_past_the_bound_gives_no_memory() {
+    let source = "urn:mnemosyne:user:u-src:graph:g-src";
+    let archive = [
+        memory_row(&format!("{source}:memory:1"), "1", "the first"),
+        memory_row(
+            &format!("{source}:memory:18446744073709551615"),
+            "18446744073709551615",
+            "at the top of u64",
+        ),
+        memory_row("urn:x:past-i64", "9223372036854775808", "past i64"),
+        memory_row("urn:x:two-to-the-53", "9007199254740992", "2^53"),
+        memory_row("urn:x:last-one", "9007199254740991", "2^53 - 1"),
+        memory_row("urn:x:zero", "0", "zero"),
+    ]
+    .concat();
+    let statements = archive_statements_for_graph(&archive, &test_manifest(), "g-new").unwrap();
+    assert_eq!(
+        statements
+            .memories
+            .iter()
+            .map(|memory| (memory.number, memory.content.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "the first"), (MAX_ARCHIVE_MEMORY_NUMBER, "2^53 - 1")],
+    );
+    assert_eq!(MAX_ARCHIVE_MEMORY_NUMBER, 9_007_199_254_740_991);
+    let skipped = statements.memory_rows_skipped.join("\n");
+    for (subject, number) in [
+        (
+            "urn:mnemosyne:user:u-src:graph:g-src:memory:18446744073709551615",
+            "18446744073709551615",
+        ),
+        ("urn:x:past-i64", "9223372036854775808"),
+        ("urn:x:two-to-the-53", "9007199254740992"),
+        ("urn:x:zero", "0"),
+    ] {
+        assert!(
+            skipped.contains(&format!(
+                "memory row <{subject}> gave no memory: its mnemo:memoryNumber \"{number}\" is \
+                 not a number from 1 to 9007199254740991"
+            )),
+            "{subject}: {skipped}"
+        );
+    }
+}
+
+/// M4. What the import says of the memory rows that gave no memory is
+/// bounded, whatever the archive holds: the first twenty are named, the rest
+/// are counted, and what a message quotes of the archive's own text is cut
+/// short. (An import's warnings are kept with its result.)
+#[test]
+fn skipped_memory_rows_are_named_up_to_a_bound() {
+    const MNEMO: &str = "https://mnemosyne.local/ns#";
+    const ROWS: usize = 5_000;
+    let long_number = "9".repeat(1 << 20);
+    let long_subject = format!("urn:x:a-long-subject:{}", "s".repeat(1 << 16));
+    let mut archive = memory_row("urn:x:memory:1", "1", "the first");
+    // First by subject: a row whose number is a megabyte of digits, and one
+    // whose subject is 64 KiB long.
+    archive.push_str(&memory_row("urn:x:a-long-number", &long_number, "numbered"));
+    archive.push_str(&memory_row(&long_subject, "0", "named"));
+    for row in 0..ROWS {
+        archive.push_str(&format!(
+            "<urn:x:bare:{row:05}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <{MNEMO}Memory> .\n\
+             <urn:x:bare:{row:05}> <{MNEMO}graphId> \"g-src\" .\n"
+        ));
+    }
+    let statements = archive_statements_for_graph(&archive, &test_manifest(), "g-new").unwrap();
+    assert_eq!(statements.memories.len(), 1);
+    let warnings = &statements.memory_rows_skipped;
+    assert_eq!(
+        warnings.len(),
+        MEMORY_ROWS_NAMED + 1,
+        "twenty named and one line for all of them, not {}",
+        warnings.len()
+    );
+    let longest = warnings.iter().map(String::len).max().unwrap();
+    assert!(
+        longest <= 600,
+        "the longest warning is {longest} bytes: what is quoted is cut short"
+    );
+    assert!(
+        warnings[0].starts_with(
+            "memory row <urn:x:a-long-number> gave no memory: its mnemo:memoryNumber \"9999"
+        ),
+        "{}",
+        warnings[0]
+    );
+    assert!(
+        warnings[1].starts_with("memory row <urn:x:a-long-subject:ssss"),
+        "{}",
+        warnings[1]
+    );
+    assert!(
+        warnings[20].starts_with(&format!(
+            "{} memory rows of the archive gave no memory (the first 20 are named above).",
+            ROWS + 2
+        )),
+        "{}",
+        warnings[20]
+    );
+    // S6. The line says what becomes of those rows' statements.
+    assert!(
+        warnings[20].contains("the next remember, care or archive_memories there deletes them"),
+        "{}",
+        warnings[20]
+    );
 }
 
 /// What the import can refuse from the statements alone, before it makes

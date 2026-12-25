@@ -26,6 +26,10 @@ pub const ARCHIVE_STATEMENTS_HEADER: &str = "x-sophia-archive-statements";
 /// How many attached files and images the graph holds that the archive
 /// leaves out, on its response.
 pub const ARCHIVE_FILES_LEFT_OUT_HEADER: &str = "x-sophia-archive-files-left-out";
+/// How many live documents the archive leaves out because their content is
+/// in no Y.Doc, on its response. The archive's manifest names them
+/// (`left_out.documents_without_ydoc`), and Import graph warns of them.
+pub const ARCHIVE_DOCUMENTS_LEFT_OUT_HEADER: &str = "x-sophia-archive-documents-left-out";
 
 /// `POST /graphs/{graph_id}/export`. Two formats, one set of rights
 /// (`graphs.export` and `rdf.dump`):
@@ -151,6 +155,10 @@ fn graph_archive_response(archive: GraphArchiveExport) -> Response {
         .header(
             ARCHIVE_FILES_LEFT_OUT_HEADER,
             (archive.attached_files_left_out + archive.images_left_out).to_string(),
+        )
+        .header(
+            ARCHIVE_DOCUMENTS_LEFT_OUT_HEADER,
+            archive.documents_without_ydoc_left_out.to_string(),
         )
         .header("x-sophia-archive-sha256", archive.sha256.as_str())
         .body(archive_body(archive.file));
