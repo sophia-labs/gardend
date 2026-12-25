@@ -435,7 +435,27 @@ pub mod test_support {
     use super::*;
     use opentelemetry_sdk::trace::InMemorySpanExporter;
 
+    /// One dispatcher that lives as long as the process, beside whatever
+    /// dispatcher a test makes: with two registered, `tracing` asks every
+    /// one of them what a callsite's interest is.
+    ///
+    /// With one registered it takes a shortcut and asks only the dispatcher
+    /// of the thread that reaches the callsite first, and caches the answer
+    /// for the process (`tracing-core` 0.1.36, `callsite::dispatchers`,
+    /// `Rebuilder::JustOne`). A test's dispatcher is scoped to the test's
+    /// thread. So when another thread, with no subscriber, was the first to
+    /// ask [`enabled`] (any thread that syncs a file asks, through
+    /// [`timer`]), the answer cached was "never", and the test's own thread
+    /// was then told its spans were off: it recorded none.
+    ///
+    /// Every test that makes a dispatcher of its own calls this first.
+    pub fn anchor_dispatch() {
+        static ANCHOR: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        ANCHOR.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    }
+
     pub fn capture(enabled: bool) -> (SdkTracerProvider, InMemorySpanExporter, tracing::Dispatch) {
+        anchor_dispatch();
         let exporter = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder()
             .with_simple_exporter(exporter.clone())
@@ -461,7 +481,14 @@ mod tests {
     fn http_extracts_w3c_context_and_records_only_route_templates() {
         use tower::ServiceExt;
         let (provider, exporter, dispatch) = test_support::capture(true);
+        // A thread with no subscriber is the first to ask whether spans are
+        // on, as a thread of another test that syncs a file can be. It is
+        // told they are off, and that answer must not become this thread's.
+        // (Run alone without `test_support::anchor_dispatch`, this test
+        // then records no span, every time.)
+        assert!(!std::thread::spawn(enabled).join().unwrap());
         tracing::dispatcher::with_default(&dispatch, || {
+            assert!(enabled(), "spans are on for the thread with the subscriber");
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -516,6 +543,8 @@ mod tests {
             .with_simple_exporter(exporter.clone())
             .with_simple_exporter(JsonFileExporter::open(&path).unwrap())
             .build();
+        // `TraceContext::capture` asks `enabled()` as the request does.
+        test_support::anchor_dispatch();
         let dispatch = tracing::Dispatch::new(subscriber(&provider, true));
         tracing::dispatcher::with_default(&dispatch, || {
             let root = tracing::info_span!(target: "gardend_otel", "file.root");
