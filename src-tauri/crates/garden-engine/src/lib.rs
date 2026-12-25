@@ -106,6 +106,7 @@ pub mod emporium;
 pub mod files_service;
 pub mod flow_board;
 pub mod flow_board_reconcile;
+pub mod graph_archive_export;
 pub mod graph_backup;
 pub mod graph_catalog_store;
 pub mod graph_duplicate_storage;

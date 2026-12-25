@@ -2,7 +2,6 @@ use crate::app_runtime::AppHandle;
 use crate::app_runtime::Manager;
 use crate::{
     clock::timestamp,
-    crdt_queue::CrdtOperation,
     document_service::{read_graph_documents_cold, read_workspace_record},
     graph_catalog_projection::hosted_graph_entry_from_record,
     graph_catalog_store::delete_cached_profile_graph_record,
@@ -622,22 +621,12 @@ async fn flush_source_projection_under_lease(
     app: &AppHandle,
     source_graph_id: &str,
 ) -> Result<(), String> {
-    let now = timestamp();
-    let operation = CrdtOperation {
-        operation_id: format!("duplicate-flush-{}", Uuid::new_v4().simple()),
-        kind: "crdt.flush".to_string(),
-        graph_id: source_graph_id.to_string(),
-        document_id: None,
-        payload: serde_json::json!({
-            "includeMaterialization": true,
-            "hydratePersistedSidecars": true,
-        }),
-        enqueue_timestamp: now,
-        trace_context: crate::telemetry::TraceContext::capture(),
-    };
-    crate::crdt_engine::flush_ops::apply(app, &operation)
-        .await
-        .map(|_| ())
+    crate::crdt_engine::flush_ops::flush_graph_under_lifecycle_lease(
+        app,
+        source_graph_id,
+        "duplicate",
+    )
+    .await
 }
 
 fn cleanup_failed_duplicate(

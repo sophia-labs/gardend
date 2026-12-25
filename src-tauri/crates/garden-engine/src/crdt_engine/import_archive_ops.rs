@@ -44,8 +44,13 @@ use yrs::{Any, Doc, Map as YMap, MapRef, Out, ReadTxn, StateVector, Transact, Up
 pub mod preservation_v2;
 
 const TAR_BLOCK_SIZE: usize = 512;
-const MAX_ARCHIVE_FILES: usize = 20_000;
-const MAX_EXTRACTED_SIZE: usize = 500 * 1024 * 1024;
+/// The most tar members an archive may hold (every header counts). Public so
+/// the exporter (`graph_archive_export`) refuses to write what this reader
+/// would refuse to read.
+pub const MAX_ARCHIVE_FILES: usize = 20_000;
+/// The most bytes an archive's members may hold together, and the most bytes
+/// the compressed archive itself may be. Public for the exporter, as above.
+pub const MAX_EXTRACTED_SIZE: usize = 500 * 1024 * 1024;
 // Payload limit plus one header and at most one padding block per member,
 // and bounded conventional terminal zero padding. This bounds *all* inflated
 // bytes, including unsupported members and data after the first zero header.

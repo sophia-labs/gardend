@@ -818,6 +818,33 @@ pub async fn apply(app: &AppHandle, operation: &CrdtOperation) -> Result<Value, 
         .map_err(ApplyOperationError::into_message)
 }
 
+/// The source snapshot boundary of a whole-graph read (duplicate, archive
+/// export): bring every live room and every persisted sidecar of `graph_id`
+/// to its files and projections. For a caller that ALREADY holds the graph's
+/// lifecycle-exclusive lease: the executor normally takes that lease before
+/// it dispatches `crdt.flush`, so enqueueing the flush would deadlock on the
+/// caller's own lease. This applies the same operation directly instead.
+/// `purpose` names the caller in the operation id (`{purpose}-flush-…`).
+pub async fn flush_graph_under_lifecycle_lease(
+    app: &AppHandle,
+    graph_id: &str,
+    purpose: &str,
+) -> Result<(), String> {
+    let operation = CrdtOperation {
+        operation_id: format!("{purpose}-flush-{}", uuid::Uuid::new_v4().simple()),
+        kind: "crdt.flush".to_string(),
+        graph_id: graph_id.to_string(),
+        document_id: None,
+        payload: json!({
+            "includeMaterialization": true,
+            HYDRATE_PERSISTED_SIDECARS_PAYLOAD_KEY: true,
+        }),
+        enqueue_timestamp: crate::clock::timestamp(),
+        trace_context: crate::telemetry::TraceContext::capture(),
+    };
+    apply(app, &operation).await.map(|_| ())
+}
+
 /// A flush failure that arrives as a bare `String` from an untyped helper (path lookups, tombstone reads, the room
 /// registry). It is sorted by the keyword list in `classify_flush_error`: the terminal markers there are permanent,
 /// everything else is a cold-tail fault that may clear, so Transient. This is the one place a message is inspected on
