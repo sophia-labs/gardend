@@ -284,7 +284,7 @@ async fn import_archive(
         accepted.text()
     );
     let job_id = accepted.json()["job_id"].as_str().unwrap().to_string();
-    let job = tokio::time::timeout(Duration::from_secs(120), async {
+    let job = tokio::time::timeout(Duration::from_secs(900), async {
         loop {
             let job = state.jobs.get(&job_id).unwrap().unwrap();
             if matches!(

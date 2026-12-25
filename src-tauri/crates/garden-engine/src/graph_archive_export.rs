@@ -150,7 +150,9 @@ pub async fn export_graph_archive_with_limits(
     graph_id: String,
     limits: ArchiveLimits,
 ) -> Result<GraphArchiveExport, GraphArchiveExportError> {
-    crate::ids::validate_local_id(&graph_id, "graph_id").map_err(failed)?;
+    // A name that cannot be a graph's id names no graph.
+    crate::ids::validate_local_id(&graph_id, "graph_id")
+        .map_err(GraphArchiveExportError::NotFound)?;
     // Never the self-healing lookup: an export of a graph that is not there
     // answers "not found", it does not create the graph to export it empty.
     let graph_dir =
@@ -167,7 +169,7 @@ pub async fn export_graph_archive_with_limits(
     // The same source snapshot boundary as `duplicate_graph`: the
     // lifecycle-exclusive lease, then the leased flush of every room and
     // sidecar. Held until the archive is written.
-    let _lease = coordinator
+    let lease = coordinator
         .acquire_lifecycle_exclusive(&graph_id)
         .await
         .map_err(failed)?;
@@ -180,8 +182,11 @@ pub async fn export_graph_archive_with_limits(
         return Err(failed("graph path changed while export authority was held"));
     }
     // File reads, the store walk and compression are synchronous: off the
-    // async workers, with the lease still held by this future.
+    // async workers. The lease goes with the work, as a SPARQL update's
+    // does: if the caller goes away and this future is dropped, the read
+    // that is still running stays under the lease until it ends.
     crate::app_runtime::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         #[cfg(any(test, feature = "test-support"))]
         test_hooks::pause_if_asked(&graph.graph_id);
         write_graph_archive(&graph_dir, &graph, limits)
