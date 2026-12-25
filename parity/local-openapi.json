@@ -5327,7 +5327,7 @@
           "graphs"
         ],
         "summary": "POST /graphs/{graph_id}/export",
-        "description": "Local native loopback route. Surface status: implemented-hosted-job. Scope mode: all.",
+        "description": "Export one graph. format \"trig\" (the default) records a finished job whose result holds the graph's statements as TriG, for other tools. format \"archive\" returns the graph archive that POST /graphs/import reads, as the response body: the workspace, every live document and the graph's own statements. Attached files, images, documents in the Trash, restore points and derived projections are not in an archive. Both formats need the scopes graphs.export and rdf.dump.",
         "x-sophia-status": "implemented-hosted-job",
         "x-sophia-required-scopes": [
           "graphs.export",
@@ -5346,7 +5346,52 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "format \"archive\": the graph archive, a gzip-compressed tar named {graph_id}.tar.gz",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-sophia-archive-documents": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "description": "Documents in the archive"
+              },
+              "x-sophia-archive-statements": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "description": "Statements in the archive"
+              },
+              "x-sophia-archive-files-left-out": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "description": "Attached files and images the graph holds that the archive leaves out"
+              },
+              "x-sophia-archive-sha256": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "SHA-256 of the archive bytes"
+              }
+            },
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "format \"trig\" (or none): the finished export job; read its result at /graphs/jobs/{job_id}/result",
             "content": {
               "application/json": {
                 "schema": {
@@ -5374,13 +5419,43 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No graph by this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The graph does not fit an archive that POST /graphs/import accepts (20,000 files, 500 MiB unpacked, 500 MiB compressed); nothing was exported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphExportRequest"
+              }
+            }
+          }
+        }
       }
     },
     "/mcp": {
@@ -15291,6 +15366,29 @@
             ]
           }
         }
+      },
+      "GraphExportRequest": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "trig",
+              "archive"
+            ],
+            "default": "trig"
+          },
+          "include_artifacts": {
+            "type": "boolean",
+            "default": false,
+            "description": "Must be false: neither format carries attached files."
+          },
+          "includeArtifacts": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": true
       },
       "GraphDuplicateRequest": {
         "type": "object",

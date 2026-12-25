@@ -228,6 +228,26 @@ function describeGraphRead(operation) {
   })) operation.responses[status] = errorResponse(reason)
 }
 
+// One route, two formats: `trig` (the default) answers 202 with a finished job whose result is the TriG text;
+// `archive` answers 200 with the graph archive itself, the .tar.gz that POST /graphs/import reads.
+function describeGraphExport(operation) {
+  operation.description = 'Export one graph. format "trig" (the default) records a finished job whose result holds the graph\'s statements as TriG, for other tools. format "archive" returns the graph archive that POST /graphs/import reads, as the response body: the workspace, every live document and the graph\'s own statements. Attached files, images, documents in the Trash, restore points and derived projections are not in an archive. Both formats need the scopes graphs.export and rdf.dump.'
+  operation.responses[202].description = 'format "trig" (or none): the finished export job; read its result at /graphs/jobs/{job_id}/result'
+  operation.responses[200] = {
+    description: 'format "archive": the graph archive, a gzip-compressed tar named {graph_id}.tar.gz',
+    headers: {
+      'Content-Disposition': { schema: { type: 'string' } },
+      'x-sophia-archive-documents': { schema: { type: 'integer', minimum: 0 }, description: 'Documents in the archive' },
+      'x-sophia-archive-statements': { schema: { type: 'integer', minimum: 0 }, description: 'Statements in the archive' },
+      'x-sophia-archive-files-left-out': { schema: { type: 'integer', minimum: 0 }, description: 'Attached files and images the graph holds that the archive leaves out' },
+      'x-sophia-archive-sha256': { schema: { type: 'string' }, description: 'SHA-256 of the archive bytes' },
+    },
+    content: { 'application/gzip': { schema: { type: 'string', format: 'binary' } } },
+  }
+  operation.responses[404] = errorResponse('No graph by this id')
+  operation.responses[422] = errorResponse('The graph does not fit an archive that POST /graphs/import accepts (20,000 files, 500 MiB unpacked, 500 MiB compressed); nothing was exported')
+}
+
 function addOperation(paths, route) {
   const method = route.method.toLowerCase()
   const key = routeKey(route)
@@ -310,6 +330,7 @@ function addOperation(paths, route) {
   }
 
   if (route.path === '/api/rdf/{graph_id}/data') describeGraphRead(operation)
+  if (key === 'POST /graphs/{graph_id}/export') describeGraphExport(operation)
   if (route.path === '/api/rdf/{graph_id}/sparql') describeProtocol(operation, method)
   paths[route.path][method] = operation
 }
@@ -497,6 +518,15 @@ const components = {
         title: { type: 'string' },
         description: { type: ['string', 'null'] },
       },
+    },
+    GraphExportRequest: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['trig', 'archive'], default: 'trig' },
+        include_artifacts: { type: 'boolean', default: false, description: 'Must be false: neither format carries attached files.' },
+        includeArtifacts: { type: 'boolean', default: false },
+      },
+      additionalProperties: true,
     },
     GraphDuplicateRequest: {
       type: 'object',
