@@ -759,6 +759,42 @@ fn a_memory_row_numbered_past_the_bound_gives_no_memory() {
     }
 }
 
+/// R1. A refusal for text that is not statements is bounded too: the parser
+/// names the token it met, which can be as long as the archive makes it.
+#[test]
+fn a_refusal_for_malformed_statements_does_not_quote_a_whole_token() {
+    for (what, archive) in [
+        (
+            "a long literal after the statement's dot",
+            format!(
+                "<urn:x:s> <urn:x:p> <urn:x:o> . \"{}\"\n",
+                "l".repeat(1 << 20)
+            ),
+        ),
+        (
+            "a long IRI after the statement's dot",
+            format!(
+                "<urn:x:s> <urn:x:p> <urn:x:o> . <urn:x:{}>\n",
+                "i".repeat(1 << 20)
+            ),
+        ),
+    ] {
+        let refused =
+            archive_statements_for_graph(&archive, &test_manifest(), "g-new").unwrap_err();
+        assert!(
+            refused.starts_with("parse the archive's statements: "),
+            "{what}: {}",
+            &refused[..refused.len().min(200)]
+        );
+        assert!(
+            refused.len() <= 600,
+            "{what}: the refusal is {} bytes: {}…",
+            refused.len(),
+            &refused[..200]
+        );
+    }
+}
+
 /// M4. What the import says of the memory rows that gave no memory is
 /// bounded, whatever the archive holds: the first twenty are named, the rest
 /// are counted, and what a message quotes of the archive's own text is cut

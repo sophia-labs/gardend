@@ -2365,6 +2365,264 @@ fn a_memory_row_numbered_past_the_bound_is_not_a_memory_and_does_not_last() {
     });
 }
 
+/// N1. A second attempt at an import does not wait for the memory write
+/// gate when the new graph's queue is there: it has nothing to write to it.
+/// Here the gate is held for the whole of the second attempt, as a
+/// `remember` holds it while its folder operation waits in the queue behind
+/// the import. The attempt finishes with the gate still held.
+#[test]
+fn a_second_attempt_at_an_import_does_not_wait_for_the_memory_write_gate() {
+    with_gardend("memory-gate-held", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            for memory in [
+                "The Bramley stands in row three.",
+                "The Egremont Russet keeps until March.",
+            ] {
+                remember(&state, SOURCE, memory).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+
+            // The first attempt makes the graph and its queue, and fails as
+            // a step to try again before it writes the workspace.
+            let operation = import_operation("archive-import-gate-1224", COPY, &exported.body);
+            crate::crdt_engine::import_archive_ops::fail_next_archive_step_for_test(
+                operation.operation_id.clone(),
+                crate::crdt_engine::import_archive_ops::ArchiveFailurePoint::BeforeWorkspace,
+            );
+            let stopped = attempt(&state, &operation).await;
+            assert!(
+                matches!(
+                    &stopped,
+                    Err(crate::crdt_engine::executor::ApplyOperationError::RetryableAfterHotCommit(error))
+                        if error.contains("injected")
+                ),
+                "{stopped:?}"
+            );
+            let queue = memory_queue_file(&state, COPY).expect("the first attempt made the queue");
+
+            let held = crate::emporium::write_gate::acquire_write_gate(COPY).await;
+            let started = std::time::Instant::now();
+            let imported =
+                tokio::time::timeout(Duration::from_secs(20), attempt(&state, &operation))
+                    .await
+                    .expect("the second attempt waited for the memory write gate")
+                    .unwrap_or_else(|error| panic!("the second attempt: {error:?}"));
+            eprintln!(
+                "the second attempt, with the gate held, took {:?}",
+                started.elapsed()
+            );
+            drop(held);
+
+            assert_eq!(imported["memories_restored"], 2, "{imported:#}");
+            assert_eq!(memory_queue_file(&state, COPY).unwrap(), queue);
+            assert_eq!(recalled(&state, COPY).await, recalled(&state, SOURCE).await);
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2]);
+        });
+    });
+}
+
+/// Wait, a little at a time, until `holds`; panic after fifteen seconds.
+async fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !holds() {
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "waited fifteen seconds for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// N1, as it happens: an import that is being tried again, and a `remember`
+/// in its new graph, do not wait for each other. Through the engine's own
+/// queue and drainer (the import is queued as the import route queues it).
+///
+/// The import's attempts fail after the graph and its queue are made and
+/// before its workspace is written, and are tried again. A `remember` in
+/// the new graph then holds the memory write gate and, finding no `memory`
+/// folder, queues the making of one: that operation is behind the import
+/// in the queue and waits there, with the gate held. When the import's
+/// next attempt can go on, it must not want the gate.
+#[test]
+fn an_import_being_tried_again_and_a_remember_in_its_graph_do_not_wait_for_each_other() {
+    use crate::crdt_engine::import_archive_ops::{
+        clear_archive_step_failure_for_test, fail_archive_step_until_cleared_for_test,
+        ArchiveFailurePoint,
+    };
+    use base64::Engine;
+    const NEW: &str = "The copy has a quince by the gate.";
+    const OPERATION: &str = "archive-import-interleaved-1224";
+    with_gardend("memory-gate-interleaved", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            for memory in [
+                "The Bramley stands in row three.",
+                "The Egremont Russet keeps until March.",
+                "The Worcester Pearmain is first to ripen.",
+            ] {
+                remember(&state, SOURCE, memory).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+
+            fail_archive_step_until_cleared_for_test(
+                OPERATION,
+                ArchiveFailurePoint::BeforeWorkspace,
+            );
+            let seen = std::cell::RefCell::new(Vec::<String>::new());
+            let folder_is_queued = || {
+                let pending =
+                    crate::crdt_operation_journal::recover_pending_crdt_operations(&state.app)
+                        .unwrap();
+                let kinds: Vec<String> = pending
+                    .iter()
+                    .map(|operation| format!("{} in {}", operation.kind, operation.graph_id))
+                    .collect();
+                if *seen.borrow() != kinds {
+                    eprintln!("pending operations: {kinds:?}");
+                    *seen.borrow_mut() = kinds;
+                }
+                pending.iter().any(|operation| {
+                    operation.graph_id == COPY && operation.kind == "workspace.createFolder"
+                })
+            };
+            let started = std::time::Instant::now();
+            let import = async {
+                let imported = tokio::time::timeout(
+                    Duration::from_secs(25),
+                    crate::crdt_queue::enqueue_crdt_operation(
+                        state.app.clone(),
+                        crate::crdt_operation_types::EnqueueCrdtOperationInput {
+                            kind: "graph.importArchive".to_string(),
+                            graph_id: COPY.to_string(),
+                            document_id: None,
+                            payload: json!({
+                                "operationId": OPERATION,
+                                "newGraphId": COPY,
+                                "tarGzBase64": base64::engine::general_purpose::STANDARD
+                                    .encode(&exported.body),
+                            }),
+                        },
+                    ),
+                )
+                .await;
+                (imported, started.elapsed())
+            };
+            let remembering = async {
+                wait_until("the import to make the new graph's queue", || {
+                    crate::graph_paths::existing_graph_dir(&state.app, COPY)
+                        .is_ok_and(|dir| dir.join("memory/memory-queue.json").is_file())
+                })
+                .await;
+                eprintln!("the queue is there at {:?}; remember", started.elapsed());
+                let remembered = tokio::time::timeout(
+                    Duration::from_secs(25),
+                    tool(
+                        &state,
+                        "remember",
+                        json!({ "graphId": COPY, "content": NEW, "block_ids": ["b-row-three"] }),
+                    ),
+                )
+                .await;
+                (remembered, started.elapsed())
+            };
+            let release = async {
+                // If it never is, the remember has not been given the
+                // graph's lease: an attempt of the import holds it while it
+                // waits for the gate the remember holds.
+                wait_until(
+                    "the remember's folder to be queued behind the import (the remember holds \
+                     the gate and has not been given the graph's lease)",
+                    || folder_is_queued(),
+                )
+                .await;
+                // The remember holds the gate while its folder waits.
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_millis(50),
+                        crate::emporium::write_gate::acquire_write_gate(COPY),
+                    )
+                    .await
+                    .is_err(),
+                    "the remember holds the memory write gate"
+                );
+                clear_archive_step_failure_for_test();
+                started.elapsed()
+            };
+            let ((imported, import_done), (remembered, remember_done), released) =
+                tokio::join!(import, remembering, release);
+            clear_archive_step_failure_for_test();
+            eprintln!(
+                "the import could go on at {released:?}; it ended at {import_done:?}, the \
+                 remember at {remember_done:?}\nimport: {imported:?}\nremember: {remembered:?}"
+            );
+            let imported = imported
+                .expect("the import waited for the remember")
+                .unwrap_or_else(|error| panic!("the import: {error}"));
+            let remembered = remembered.expect("the remember waited for the import");
+            assert_eq!(remembered["ok"], true, "{remembered}");
+            assert_eq!(imported["memories_restored"], 3, "{imported:#}");
+            assert!(
+                import_done < remember_done,
+                "the folder was behind the import"
+            );
+
+            let recall = recalled(&state, COPY).await;
+            assert_eq!(recall.as_array().unwrap().len(), 4, "{recall:#}");
+            assert_eq!(recall[0]["number"], 4, "{recall:#}");
+            assert_eq!(recall[0]["content"], NEW, "{recall:#}");
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2, 3, 4]);
+        });
+    });
+}
+
+/// N1, what the fix rests on: on a first attempt the import takes the gate
+/// before it makes the graph, so whoever holds the gate then holds it for a
+/// graph that is not there. A `remember` there fails in its survey, with
+/// the gate held, before it queues anything: it cannot be waiting for the
+/// import.
+#[test]
+fn a_remember_in_a_graph_that_is_not_there_fails_before_it_queues_anything() {
+    const NOWHERE: &str = "no-such-graph-1224";
+    with_gardend("memory-gate-no-graph", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            let record = crate::geist_memory_service::build_remember_record(&json!({
+                "content": "The copy has a quince by the gate.",
+                "block_ids": ["b-row-three"],
+            }))
+            .expect("a memory record");
+            let started = std::time::Instant::now();
+            let refused =
+                crate::geist_memory_service::ingest_memory_record(&state.app, NOWHERE, record)
+                    .await;
+            eprintln!(
+                "remember in {NOWHERE}, after {:?}: {refused:?}",
+                started.elapsed()
+            );
+            assert!(refused.is_err(), "{refused:?}");
+            assert!(
+                !crate::crdt_operation_journal::recover_pending_crdt_operations(&state.app)
+                    .unwrap()
+                    .iter()
+                    .any(|operation| operation.graph_id == NOWHERE),
+                "nothing was queued for the graph"
+            );
+            assert!(!graph_ids(&state).contains(&NOWHERE.to_string()));
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_secs(1),
+                    crate::emporium::write_gate::acquire_write_gate(NOWHERE),
+                )
+                .await
+                .is_ok(),
+                "the gate is free again"
+            );
+        });
+    });
+}
+
 /// S7. A refusal that comes from the archive alone is terminal on a second
 /// attempt too. The graph is there from a first attempt that failed as a
 /// step to try again; the archive's statements are then ones the new graph
@@ -2687,35 +2945,32 @@ fn an_empty_page_is_carried_through_two_rounds() {
 }
 
 /// S3. A stored Y.Doc that is there and cannot be read stops the export: it
-/// is not taken for a document with no Y.Doc and left out with a 200. (Here
-/// the export's flush is the first to read it and to fail; the exporter's
-/// own read of a stored Y.Doc makes the same distinction, and has its own
-/// test beside it, `graph_archive_export::tests`.)
-#[cfg(unix)]
+/// is not taken for a document with no Y.Doc and left out with a 200. In the
+/// place of the stored Y.Doc there is a directory, which nobody can read as
+/// a file. (Here the export's flush is the first to read it and to fail;
+/// the exporter's own read of a stored Y.Doc makes the same distinction,
+/// and has its own test beside it, `graph_archive_export::tests`.)
 #[test]
 fn a_stored_ydoc_that_cannot_be_read_stops_the_export() {
-    use std::os::unix::fs::PermissionsExt;
     const LEDGER: &str = "ledger-of-windfalls";
     with_gardend("unreadable-ydoc", |state, _scratch| {
         crate::app_runtime::async_runtime::block_on(async {
             save_file_only_document(&state, LEDGER, "Forty pounds of Bramleys.", false).await;
             let stored =
                 crate::ydoc_paths::document_ydoc_state_path(&graph_dir(&state, SOURCE), LEDGER);
-            let readable = std::fs::metadata(&stored).unwrap().permissions();
-            std::fs::set_permissions(&stored, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let bytes = std::fs::read(&stored).unwrap();
+            std::fs::remove_file(&stored).unwrap();
+            std::fs::create_dir(&stored).unwrap();
             let exported = export_archive(&state, SOURCE).await;
-            std::fs::set_permissions(&stored, readable).unwrap();
+            std::fs::remove_dir(&stored).unwrap();
+            std::fs::write(&stored, bytes).unwrap();
             assert_eq!(
                 exported.status,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "{}",
                 exported.text()
             );
-            assert!(
-                exported.text().contains(LEDGER) && exported.text().contains("Permission denied"),
-                "{}",
-                exported.text()
-            );
+            assert!(exported.text().contains(LEDGER), "{}", exported.text());
             // Readable again, it is what it was: left out, and named.
             let exported = export_archive(&state, SOURCE).await;
             assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());

@@ -46,6 +46,32 @@
 //! memories that are in the queue (`memories_restored`) and names the rest
 //! in a warning. The memory projection is not in an archive:
 //! `backfill_memory_projection` rebuilds it from the queue.
+//!
+//! The gate and the graph's lease. The import runs under the new graph's
+//! hot-write lease, at the head of the operation queue. A `remember` takes
+//! the gate first and, in a graph with no `memory` folder, queues the
+//! making of one and waits for it with the gate held: behind the import.
+//! So the import must never wait for a gate that a `remember` in its graph
+//! can hold. It takes the gate before it makes the graph, when whoever
+//! holds it holds it for a graph that is not there (a `remember` there
+//! fails in its survey and queues nothing), and keeps it until the queue is
+//! written. An attempt that finds the queue takes no gate at all: it has
+//! nothing to write to it. What is left is an attempt that finds the graph
+//! and no queue (an earlier one failed between the two): it waits for the
+//! gate for `MEMORY_WRITE_GATE_WAIT` at most, then fails as a step to try
+//! again.
+//!
+//! A limit that remains. `care` and `archive_memories` take no gate. One
+//! that lands between the import's reading of the queue and the end of its
+//! load (the parse and load of the statements, so the larger the archive
+//! the longer) leaves a row the queue does not agree with: a memory with
+//! two dates of last activity, or the row of a memory that was archived.
+//! `recall` reads the queue and stays right, and the next `remember`,
+//! `care` or `archive_memories` in the graph writes every row again from
+//! the queue. Until then an archive exported from the new graph carries
+//! the row as it is: the first gives no memory in a copy made of it (that
+//! import names it in a warning), the second comes back there as a live
+//! memory. `memories_restored` is the count at the reading of the queue.
 //! `graph.restoreArchive` takes its statements from its own preflight and
 //! restores no memory queue.
 //!
@@ -603,8 +629,13 @@ fn archive_statements(
         }
     }
 
+    // The parser names the token it met, whole: cut it, as every text of
+    // the archive's that a message quotes.
     fn parse_error(error: impl std::fmt::Display) -> String {
-        format!("parse the archive's statements: {error}")
+        format!(
+            "parse the archive's statements: {}",
+            quoted(&error.to_string(), 2 * QUOTED_CHARS)
+        )
     }
     let parse = || RdfParser::from_format(RdfFormat::NQuads).for_slice(rdf_n_quads.as_bytes());
     let graph_id_predicate = format!("{MNEMO_NS}graphId");
@@ -793,30 +824,20 @@ pub fn rewrite_graph_archive_rdf(
         .map(|statements| statements.all_n_quads())
 }
 
-/// How long the import waits for the new graph's memory write gate. The
-/// import holds the graph's lease while it waits, so it does not wait for
-/// ever on a holder of the gate that might want the lease: it fails as a
+/// How long an attempt that finds the new graph without a memory queue
+/// waits for the graph's memory write gate (see the module text, "The gate
+/// and the graph's lease"). The import holds the graph's lease while it
+/// waits, and the whole profile's operations wait behind it, so it does not
+/// wait long on a holder of the gate that may want the lease: it fails as a
 /// step to try again.
-const MEMORY_WRITE_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const MEMORY_WRITE_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Make the new graph's memory queue from the memories its archive gave
-/// (`ArchiveStatements::memories`), with the queue's own writer, unless the
-/// graph has a queue already. The look and the write are one step under the
-/// memory write gate, the gate `remember` holds from its plan to its queue
-/// write: a memory remembered in the new graph is either in the queue this
-/// finds (and the queue is left as it is) or numbered after the ones
-/// written here. A queue that is there is never written over: a second
-/// attempt at the same import finds the one the first made, with whatever
-/// was remembered, cared for or archived in the new graph since.
-async fn make_memory_queue(
-    app: &AppHandle,
+/// The new graph's memory write gate, waited for no longer than
+/// `MEMORY_WRITE_GATE_WAIT`.
+async fn memory_write_gate(
     graph_id: &str,
-    memories: &[LocalMemoryRecord],
-) -> Result<(), String> {
-    if memories.is_empty() {
-        return Ok(());
-    }
-    let _write_gate = tokio::time::timeout(
+) -> Result<crate::emporium::write_gate::WriteGateGuard, String> {
+    tokio::time::timeout(
         MEMORY_WRITE_GATE_WAIT,
         crate::emporium::write_gate::acquire_write_gate(graph_id),
     )
@@ -827,8 +848,44 @@ async fn make_memory_queue(
              import will be tried again",
             MEMORY_WRITE_GATE_WAIT.as_secs()
         )
-    })?;
+    })
+}
+
+/// Make the new graph's memory queue from the memories its archive gave
+/// (`ArchiveStatements::memories`), with the queue's own writer, unless the
+/// graph has a queue already.
+///
+/// A queue that is there is never written over, and is found without the
+/// gate: a second attempt at the same import finds the one the first made,
+/// with whatever was remembered, cared for or archived in the new graph
+/// since, and has nothing to write to it. (It must not wait for the gate
+/// either: a `remember` in the graph may hold it while it waits for the
+/// import to be done.)
+///
+/// Where there is none, the look and the write are one step under the
+/// memory write gate, the gate `remember` holds from its plan to its queue
+/// write: a memory remembered in the new graph is either in the queue this
+/// finds (and the queue is left as it is) or numbered after the ones
+/// written here. `held` is the gate as the attempt that made the graph has
+/// held it since before the graph was made; an attempt that found the
+/// graph waits for it here.
+async fn make_memory_queue(
+    app: &AppHandle,
+    graph_id: &str,
+    memories: &[LocalMemoryRecord],
+    held: Option<crate::emporium::write_gate::WriteGateGuard>,
+) -> Result<(), String> {
+    if memories.is_empty() {
+        return Ok(());
+    }
     let graph_dir = crate::graph_paths::existing_graph_dir(app, graph_id)?;
+    if crate::geist_memory_store::memory_store_exists(&graph_dir) {
+        return Ok(());
+    }
+    let _write_gate = match held {
+        Some(held) => held,
+        None => memory_write_gate(graph_id).await?,
+    };
     if !crate::geist_memory_store::memory_store_exists(&graph_dir) {
         crate::geist_memory_store::write_memory_store(
             &graph_dir,
@@ -3425,23 +3482,48 @@ fn archive_failure(error: String, durable_started: bool) -> ApplyOperationError 
 pub enum ArchiveFailurePoint {
     /// After the graph is made, before its memory queue is.
     BeforeMemoryQueue,
+    /// After the memory queue is made, before the workspace is written.
+    BeforeWorkspace,
     BeforeDocument,
 }
 
+/// The operation and the step to fail, and whether every attempt fails
+/// there until the test clears it (`true`) or only the next one.
 #[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_ARCHIVE_STEP: std::sync::OnceLock<
-    std::sync::Mutex<Option<(String, ArchiveFailurePoint)>>,
+    std::sync::Mutex<Option<(String, ArchiveFailurePoint, bool)>>,
 > = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "test-support"))]
+fn set_archive_step_failure_for_test(failure: Option<(String, ArchiveFailurePoint, bool)>) {
+    *FAIL_NEXT_ARCHIVE_STEP
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = failure;
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_archive_step_for_test(
     operation_id: impl Into<String>,
     point: ArchiveFailurePoint,
 ) {
-    *FAIL_NEXT_ARCHIVE_STEP
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((operation_id.into(), point));
+    set_archive_step_failure_for_test(Some((operation_id.into(), point, false)));
+}
+
+/// Every attempt of `operation_id` fails at `point`, as a step to try
+/// again, until `clear_archive_step_failure_for_test`: an import that keeps
+/// being retried while a test arranges what it will meet.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_archive_step_until_cleared_for_test(
+    operation_id: impl Into<String>,
+    point: ArchiveFailurePoint,
+) {
+    set_archive_step_failure_for_test(Some((operation_id.into(), point, true)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn clear_archive_step_failure_for_test() {
+    set_archive_step_failure_for_test(None);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -3455,11 +3537,16 @@ fn maybe_fail_archive_step_for_test(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if pending
         .as_ref()
-        .is_some_and(|(expected_id, expected_point)| {
+        .is_some_and(|(expected_id, expected_point, _)| {
             expected_id == operation_id && *expected_point == point
         })
     {
-        pending.take();
+        if pending
+            .as_ref()
+            .is_some_and(|(_, _, until_cleared)| !until_cleared)
+        {
+            pending.take();
+        }
         return Err(ApplyOperationError::RetryableAfterHotCommit(format!(
             "injected graph.importArchive failure at {point:?} for {operation_id}"
         )));
@@ -3691,6 +3778,25 @@ pub async fn apply_classified(
         .unwrap_or_else(|| new_graph_id.clone());
     let requested_description = manifest.source_graph_description.clone();
 
+    // The memory write gate, taken before the graph is made by the attempt
+    // that makes it and kept until the graph's memory queue is written:
+    // nobody who holds the gate of a graph that is not there can be waiting
+    // for this import (module text, "The gate and the graph's lease").
+    let memory_queue_gate = if !restore_existing
+        && existing.is_none()
+        && import_statements
+            .as_ref()
+            .is_some_and(|statements| !statements.memories.is_empty())
+    {
+        Some(
+            memory_write_gate(&new_graph_id)
+                .await
+                .map_err(ApplyOperationError::RetryableAfterHotCommit)?,
+        )
+    } else {
+        None
+    };
+
     let graph_started = Instant::now();
     let (graph, restore_contract) = if restore_existing {
         let graph = existing.expect("restore target existence checked");
@@ -3741,10 +3847,13 @@ pub async fn apply_classified(
     #[cfg(any(test, feature = "test-support"))]
     maybe_fail_archive_step_for_test(operation_id, ArchiveFailurePoint::BeforeMemoryQueue)?;
     if let Some(statements) = &import_statements {
-        make_memory_queue(app, &new_graph_id, &statements.memories)
+        make_memory_queue(app, &new_graph_id, &statements.memories, memory_queue_gate)
             .await
             .map_err(ApplyOperationError::RetryableAfterHotCommit)?;
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    maybe_fail_archive_step_for_test(operation_id, ArchiveFailurePoint::BeforeWorkspace)?;
 
     // Workspace Y.Doc: apply the archived full update, rewrite identity
     // paths, persist with a materialized snapshot (same shape the desktop

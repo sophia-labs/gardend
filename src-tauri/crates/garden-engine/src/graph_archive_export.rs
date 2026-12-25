@@ -506,7 +506,13 @@ fn write_graph_archive(
                 "import": "This archive is made for Import graph (POST /graphs/import, the \
                     operation graph.importArchive), which makes a new graph from it. It is not \
                     an input for graph.restoreArchive: a restore follows another contract and \
-                    restores no memory queue.",
+                    restores no memory queue. A limit of the import: a care or archive_memories \
+                    in the new graph while its statements are still being loaded can leave a \
+                    memory row that the graph's memory queue does not agree with. recall stays \
+                    right, and the next remember, care or archive_memories there writes the \
+                    rows again from the queue; an archive exported from the new graph before \
+                    that can lose that memory, or bring back one that was archived, in a copy \
+                    made of it.",
             },
         },
         "left_out": {
@@ -1585,11 +1591,11 @@ mod tests {
     /// S3. Only a stored Y.Doc that is not there counts as none. One that is
     /// there and cannot be read fails the export, where the documents are
     /// sorted into carried and left out and where a document is written: it
-    /// is not a document "whose content is in no Y.Doc".
-    #[cfg(unix)]
+    /// is not a document "whose content is in no Y.Doc". The one here is a
+    /// directory in the file's place, which no user can read as a file
+    /// (a file mode would not stop root).
     #[test]
     fn a_stored_ydoc_that_cannot_be_read_is_not_a_missing_one() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let graph_dir = scratch.path();
         assert!(matches!(stored_ydoc(graph_dir, "absent"), Ok(None)));
@@ -1598,22 +1604,35 @@ mod tests {
             Ok(false)
         ));
 
-        let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, "locked");
+        let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, "there");
         std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
         std::fs::write(&state_path, empty_ydoc_update()).unwrap();
         assert_eq!(
-            stored_ydoc(graph_dir, "locked").unwrap(),
+            stored_ydoc(graph_dir, "there").unwrap(),
             Some(empty_ydoc_update())
         );
-        std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let read = stored_ydoc(graph_dir, "locked");
-        let sorted = content_is_in_no_ydoc(graph_dir, "locked");
-        let written = document_state_bytes(graph_dir, "graph", "locked");
-        std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, "locked");
+        std::fs::create_dir_all(&state_path).unwrap();
         for (what, error) in [
-            ("read", read.err().map(|error| error.to_string())),
-            ("sorted", sorted.err().map(|error| error.to_string())),
-            ("written", written.err().map(|error| error.to_string())),
+            (
+                "read",
+                stored_ydoc(graph_dir, "locked")
+                    .err()
+                    .map(|error| error.to_string()),
+            ),
+            (
+                "sorted",
+                content_is_in_no_ydoc(graph_dir, "locked")
+                    .err()
+                    .map(|error| error.to_string()),
+            ),
+            (
+                "written",
+                document_state_bytes(graph_dir, "graph", "locked")
+                    .err()
+                    .map(|error| error.to_string()),
+            ),
         ] {
             let error = error.unwrap_or_else(|| panic!("{what}: an unreadable Y.Doc is an error"));
             assert!(
