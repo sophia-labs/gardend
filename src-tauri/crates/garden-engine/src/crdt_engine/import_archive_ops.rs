@@ -257,29 +257,139 @@ fn parse_manifest(value: &Value) -> Result<GraphArchiveManifest, String> {
     })
 }
 
-/// Port of rewriteGraphArchiveRdf: source graph URN → local graph URN, plus
-/// the user/graph storage-path forms (`users/{u}/` → `users/default/`,
-/// `graphs/{g}/` → `graphs/{newId}/`).
+/// The source graph's own IRI as an archive spells it:
+/// `urn:mnemosyne:user:{source_user_id}:graph:{source_graph_id}`.
+pub fn archive_source_graph_iri(manifest: &GraphArchiveManifest) -> String {
+    format!(
+        "urn:mnemosyne:user:{}:graph:{}",
+        manifest.source_user_id, manifest.source_graph_id
+    )
+}
+
+/// `iri` as the new graph names it, when `iri` is one of the source graph's
+/// identity IRIs: exactly [`archive_source_graph_iri`], or that IRI continued
+/// by `:`, `#` or `/` (`…:user:rdf`, `…:tree:apple`, `…#thing`, `…/thing`).
+/// The continuation is kept; the root becomes
+/// `urn:mnemosyne:local:graph:{target_graph_id}`. Every other IRI answers
+/// `None`: another graph's whose id merely begins with this one's, and any
+/// IRI that has the source's id or a storage path somewhere inside it.
+pub fn rewrite_graph_archive_iri(
+    iri: &str,
+    manifest: &GraphArchiveManifest,
+    target_graph_id: &str,
+) -> Option<String> {
+    let source_root = archive_source_graph_iri(manifest);
+    let rest = iri.strip_prefix(source_root.as_str())?;
+    (rest.is_empty() || rest.starts_with([':', '#', '/']))
+        .then(|| format!("urn:mnemosyne:local:graph:{target_graph_id}{rest}"))
+}
+
+/// Whether the import of an archive refuses statements in the graph named
+/// `graph_name`, whatever id the new graph is given: the name, as
+/// [`rewrite_graph_archive_iri`] renames it, is one the dataset loader
+/// reserves (`rdf_authority::is_reserved_rdf_graph_iri`: the new graph's own
+/// main graph, its `:projection:*` and `:ledger:*`, the profile's graphs).
+/// Asked of two new graphs that share no name, so that a name reserved only
+/// in a graph of one particular id is not taken for one refused everywhere.
+/// The exporter asks this of every graph it would write.
+pub fn archive_graph_name_is_refused(manifest: &GraphArchiveManifest, graph_name: &str) -> bool {
+    let refused_in = |target: &str| {
+        let renamed = rewrite_graph_archive_iri(graph_name, manifest, target);
+        crate::rdf_authority::is_reserved_rdf_graph_iri(
+            target,
+            renamed.as_deref().unwrap_or(graph_name),
+        )
+    };
+    refused_in("archive-import-a") && refused_in("archive-import-b")
+}
+
+/// Rewrite an archive's statements for the new graph, by RDF term.
+///
+/// The statements are parsed as N-Quads, and in each one every IRI that is
+/// one of the source graph's identity IRIs ([`rewrite_graph_archive_iri`]:
+/// the source graph IRI itself, or that IRI continued by `:`, `#` or `/`) is
+/// renamed to the new graph: as a subject, a predicate, an object, a graph
+/// name, and inside a triple term. Nothing else is touched. A literal is
+/// never changed, whatever its text (a storage path, the graph's id, the
+/// graph's own IRI written out); its datatype IRI is not changed either; and
+/// no other IRI is changed, whatever it contains.
+///
+/// This was a replacement over the text of the whole file (the source graph
+/// IRI, then `users/{u}/` and `graphs/{g}/` wherever they appeared), which
+/// changed what an author had written: a literal `"see graphs/{g}/readme"`
+/// and an IRI `https://example.org/graphs/{g}/x` came back naming the new
+/// graph, and another graph's IRI whose id began with this one's was
+/// renamed with it. The storage keys of documents and attached files are in
+/// the workspace Y.Doc, where `rewrite_graph_archive_workspace` rewrites
+/// them; no statement the importer loads carries one it reads.
+///
+/// Text that is not N-Quads is an error, as it was at the load that follows.
 pub fn rewrite_graph_archive_rdf(
     rdf_n_quads: &str,
     manifest: &GraphArchiveManifest,
     target_graph_id: &str,
-) -> String {
-    let source_graph_uri = format!(
-        "urn:mnemosyne:user:{}:graph:{}",
-        manifest.source_user_id, manifest.source_graph_id
-    );
-    let target_graph_uri = format!("urn:mnemosyne:local:graph:{target_graph_id}");
-    rdf_n_quads
-        .replace(&source_graph_uri, &target_graph_uri)
-        .replace(
-            &format!("users/{}/", manifest.source_user_id),
-            "users/default/",
-        )
-        .replace(
-            &format!("graphs/{}/", manifest.source_graph_id),
-            &format!("graphs/{target_graph_id}/"),
-        )
+) -> Result<String, String> {
+    use oxigraph::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term, Triple};
+    use std::fmt::Write as _;
+
+    struct Rename<'a> {
+        manifest: &'a GraphArchiveManifest,
+        target_graph_id: &'a str,
+    }
+    impl Rename<'_> {
+        fn node(&self, node: NamedNode) -> Result<NamedNode, String> {
+            match rewrite_graph_archive_iri(node.as_str(), self.manifest, self.target_graph_id) {
+                Some(iri) => NamedNode::new(iri)
+                    .map_err(|error| format!("rewrite the archive's statements: {error}")),
+                None => Ok(node),
+            }
+        }
+        fn subject(&self, subject: NamedOrBlankNode) -> Result<NamedOrBlankNode, String> {
+            Ok(match subject {
+                NamedOrBlankNode::NamedNode(node) => self.node(node)?.into(),
+                blank => blank,
+            })
+        }
+        fn term(&self, term: Term) -> Result<Term, String> {
+            Ok(match term {
+                Term::NamedNode(node) => self.node(node)?.into(),
+                Term::Triple(triple) => {
+                    let Triple {
+                        subject,
+                        predicate,
+                        object,
+                    } = *triple;
+                    Term::Triple(Box::new(Triple {
+                        subject: self.subject(subject)?,
+                        predicate: self.node(predicate)?,
+                        object: self.term(object)?,
+                    }))
+                }
+                // A blank node or a literal: as written.
+                other => other,
+            })
+        }
+    }
+
+    let rename = Rename {
+        manifest,
+        target_graph_id,
+    };
+    let mut rewritten = String::with_capacity(rdf_n_quads.len());
+    for quad in RdfParser::from_format(RdfFormat::NQuads).for_slice(rdf_n_quads.as_bytes()) {
+        let quad = quad.map_err(|error| format!("parse the archive's statements: {error}"))?;
+        let quad = Quad {
+            subject: rename.subject(quad.subject)?,
+            predicate: rename.node(quad.predicate)?,
+            object: rename.term(quad.object)?,
+            graph_name: match quad.graph_name {
+                GraphName::NamedNode(node) => rename.node(node)?.into(),
+                other => other,
+            },
+        };
+        let _ = writeln!(rewritten, "{quad} .");
+    }
+    Ok(rewritten)
 }
 
 /// Port of rewriteGraphArchiveWorkspace: one transaction rewriting
@@ -3120,7 +3230,10 @@ pub async fn apply_classified(
         let rewritten = if let Some(preflight) = &restore_preflight {
             preflight.user_rdf.clone()
         } else {
+            // Text that is not N-Quads failed at the load below before the
+            // rewrite read terms; it fails here now, in the same way.
             rewrite_graph_archive_rdf(&parsed.rdf_n_quads, manifest, &new_graph_id)
+                .map_err(ApplyOperationError::RetryableAfterHotCommit)?
         };
         record_import_phase(
             app,

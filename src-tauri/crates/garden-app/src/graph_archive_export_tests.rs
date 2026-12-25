@@ -456,13 +456,30 @@ fn statements(
     (authored, derived)
 }
 
+/// Whether `term` is an IRI that is graph `graph`'s own identity: its IRI
+/// (`urn:mnemosyne:local:graph:{id}`), or that IRI continued by `:`, `#` or
+/// `/`. A literal is never one, whatever its text; nor is another IRI that
+/// has the graph's id somewhere in it.
+fn own_identity_rest<'a>(term: &'a str, graph: &str) -> Option<&'a str> {
+    let iri = term.strip_prefix('<')?.strip_suffix('>')?;
+    let rest = iri.strip_prefix(crate::rdf::graph_subject(graph).as_str())?;
+    (rest.is_empty() || rest.starts_with([':', '#', '/'])).then_some(rest)
+}
+
+/// The statements as the copy must hold them: every IRI that is the source
+/// graph's own identity names the copy, and nothing else is changed. Computed
+/// term by term, here, not with the importer's code.
 fn statements_renamed(set: &BTreeSet<Statement>, from: &str, to: &str) -> BTreeSet<Statement> {
-    let (from, to) = (
-        crate::rdf::graph_subject(from),
-        crate::rdf::graph_subject(to),
-    );
+    let to_root = crate::rdf::graph_subject(to);
     set.iter()
-        .map(|statement| statement.clone().map(|term| term.replace(&from, &to)))
+        .map(|statement| {
+            statement
+                .clone()
+                .map(|term| match own_identity_rest(&term, from) {
+                    Some(rest) => format!("<{to_root}{rest}>"),
+                    None => term,
+                })
+        })
         .collect()
 }
 
@@ -502,6 +519,15 @@ async fn document_reading(state: &Arc<LoopbackState>, graph: &str, document_id: 
     }
     reading
 }
+
+/// A literal that reads like one of the graph's storage paths.
+const PATH_LITERAL: &str = "see graphs/orchard-1224/readme";
+/// Somebody else's IRI with the graph's id in its path.
+const UNRELATED_IRI: &str = "https://example.org/graphs/orchard-1224/x";
+/// Literals whose text is the graph's own IRI: as an archive spells it, and
+/// as this machine does.
+const HOSTED_NAME_LITERAL: &str = "urn:mnemosyne:user:default:graph:orchard-1224:tree:apple";
+const LOCAL_NAME_LITERAL: &str = "urn:mnemosyne:local:graph:orchard-1224:tree:apple";
 
 const DOCUMENTS: [(&str, &str, Option<&str>, &str); 3] = [
     (
@@ -586,6 +612,20 @@ async fn plant(state: &Arc<LoopbackState>, scratch: &Path) {
         "rdf_load",
         json!({ "graphId": SOURCE, "format": "turtle", "data":
             "@prefix o: <https://example.org/orchard#> .\no:quince o:ripens \"October\" ; o:note [ o:text \"inner\" ] .\n" }),
+    )
+    .await;
+    // What an author wrote that happens to spell the graph's id, a storage
+    // path, or the graph's own IRI as text. None of it is the graph's
+    // identity: all of it must come back as written.
+    tool(
+        state,
+        "sparql_update",
+        json!({ "graphId": SOURCE, "update": format!(
+            "INSERT DATA {{ <urn:orchard:notes> \
+             <urn:orchard:path> \"{PATH_LITERAL}\" ; \
+             <urn:orchard:elsewhere> <{UNRELATED_IRI}> ; \
+             <urn:orchard:hosted> \"{HOSTED_NAME_LITERAL}\" ; \
+             <urn:orchard:local> \"{LOCAL_NAME_LITERAL}\" . }}") }),
     )
     .await;
     let label = scratch.join("orchard-label.txt");
@@ -678,7 +718,21 @@ fn an_exported_graph_imports_as_the_same_graph_under_a_new_id() {
             // in the archive names a local graph IRI.
             let n_quads =
                 String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
-            assert!(!n_quads.contains("urn:mnemosyne:local:graph:"), "{n_quads}");
+            let local_root = crate::rdf::graph_subject(SOURCE);
+            assert!(
+                !n_quads.contains(&format!("<{local_root}>"))
+                    && !n_quads.contains(&format!("<{local_root}:")),
+                "{n_quads}"
+            );
+            // What the author wrote as text is in the archive as written.
+            for written in [
+                format!("\"{PATH_LITERAL}\""),
+                format!("<{UNRELATED_IRI}>"),
+                format!("\"{HOSTED_NAME_LITERAL}\""),
+                format!("\"{LOCAL_NAME_LITERAL}\""),
+            ] {
+                assert!(n_quads.contains(&written), "{written}\n{n_quads}");
+            }
             assert!(
                 n_quads.contains(&format!(
                     "<urn:mnemosyne:user:default:graph:{SOURCE}:tree:apple>"
@@ -761,11 +815,29 @@ fn an_exported_graph_imports_as_the_same_graph_under_a_new_id() {
             // The same statements, after the importer's own identity rewrite.
             let (source_authored, _) = statements(&state, SOURCE);
             let (copy_authored, copy_derived) = statements(&state, COPY);
-            assert_eq!(source_authored.len(), 7, "{source_authored:#?}");
+            assert_eq!(source_authored.len(), 11, "{source_authored:#?}");
             assert_eq!(
                 statements_renamed(&source_authored, SOURCE, COPY),
                 copy_authored
             );
+            // Authored text that spells the source's id, a path or its IRI
+            // is in the copy as it was written: the import rewrites the
+            // source graph's identity IRIs and nothing else.
+            for (predicate, object) in [
+                ("<urn:orchard:path>", format!("\"{PATH_LITERAL}\"")),
+                ("<urn:orchard:elsewhere>", format!("<{UNRELATED_IRI}>")),
+                ("<urn:orchard:hosted>", format!("\"{HOSTED_NAME_LITERAL}\"")),
+                ("<urn:orchard:local>", format!("\"{LOCAL_NAME_LITERAL}\"")),
+            ] {
+                assert!(
+                    copy_authored
+                        .iter()
+                        .any(|statement| statement[1] == "<urn:orchard:notes>"
+                            && statement[2] == predicate
+                            && statement[3] == object),
+                    "{predicate} {object} is in the copy as written: {copy_authored:#?}"
+                );
+            }
             let copy_root = crate::rdf::graph_subject(COPY);
             assert!(
                 ask(&state, COPY, &format!(
@@ -787,8 +859,18 @@ fn an_exported_graph_imports_as_the_same_graph_under_a_new_id() {
                 !copy_authored
                     .iter()
                     .chain(&copy_derived)
+                    .any(|statement| statement.iter().any(|term| {
+                        own_identity_rest(term, SOURCE).is_some()
+                            || term
+                                .starts_with(&format!("<urn:mnemosyne:user:default:graph:{SOURCE}"))
+                    })),
+                "no IRI in the copy's store is the source graph's"
+            );
+            assert!(
+                !copy_derived
+                    .iter()
                     .any(|statement| statement.iter().any(|term| term.contains(SOURCE))),
-                "nothing in the copy's store names the source"
+                "nothing the engine derived for the copy names the source"
             );
 
             // 3. Attached files. The source has the bytes; the archive does
@@ -1082,6 +1164,776 @@ fn an_edit_during_an_export_waits_and_is_not_in_the_archive() {
     });
 }
 
+/// The export's reply once it reached its snapshot and is held there.
+async fn paused_export(
+    state: &Arc<LoopbackState>,
+) -> (tokio::task::JoinHandle<Reply>, test_hooks::ExportPause) {
+    let pause = test_hooks::pause_next_export(SOURCE);
+    let exporting = {
+        let state = state.clone();
+        tokio::spawn(async move { export_archive(&state, SOURCE).await })
+    };
+    let (reached, pause) =
+        tokio::task::spawn_blocking(move || (pause.reached_within(Duration::from_secs(30)), pause))
+            .await
+            .unwrap();
+    assert!(reached, "the export reached its snapshot");
+    (exporting, pause)
+}
+
+/// 1(b). A statement load is a write: the MCP tool `rdf_load` and the route
+/// `POST /api/rdf/load` (one graph, and a dataset into several) wait for the
+/// export's lease as a SPARQL update does, land afterwards, and are not in
+/// the archive.
+#[test]
+fn a_load_during_an_export_waits_and_is_not_in_the_archive() {
+    with_gardend("loads-wait", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "sparql_update",
+                json!({ "graphId": SOURCE, "update":
+                    "INSERT DATA { <urn:orchard:before> <urn:orchard:p> \"before the export\" }" }),
+            )
+            .await;
+            let (exporting, pause) = paused_export(&state).await;
+
+            let by_tool = {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": { "name": "rdf_load", "arguments": { "graphId": SOURCE,
+                            "format": "turtle",
+                            "data": "<urn:late:tool> <urn:late:p> \"by the tool\" ." } } });
+                    post(&state, "/mcp", Some(MASTER), body).await
+                })
+            };
+            let by_route = {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    post(
+                        &state,
+                        "/api/rdf/load",
+                        Some(MASTER),
+                        json!({ "graphId": SOURCE, "format": "turtle",
+                            "data": "<urn:late:route> <urn:late:p> \"by the route\" ." }),
+                    )
+                    .await
+                })
+            };
+            let by_dataset = {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    post(
+                        &state,
+                        "/api/rdf/load",
+                        Some(MASTER),
+                        json!({ "graphId": SOURCE, "format": "application/n-quads",
+                            "preserveGraphs": true,
+                            "data": "<urn:late:one> <urn:late:p> \"a dataset\" <urn:late:first> .\n\
+                                     <urn:late:two> <urn:late:p> \"a dataset\" <urn:late:second> .\n" }),
+                    )
+                    .await
+                })
+            };
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let finished = [
+                ("rdf_load", by_tool.is_finished()),
+                ("POST /api/rdf/load", by_route.is_finished()),
+                ("POST /api/rdf/load, a dataset", by_dataset.is_finished()),
+            ];
+            let waited = !exporting.is_finished();
+
+            pause.release();
+            let exported = exporting.await.unwrap();
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let by_tool = by_tool.await.unwrap();
+            assert_eq!(by_tool.status, StatusCode::OK, "{}", by_tool.text());
+            assert!(by_tool.json()["error"].is_null(), "{}", by_tool.text());
+            for load in [by_route, by_dataset] {
+                let load = load.await.unwrap();
+                assert_eq!(load.status, StatusCode::OK, "{}", load.text());
+            }
+            let archive = members(&exported.body);
+            let n_quads =
+                String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
+            assert!(n_quads.contains("urn:orchard:before"), "{n_quads}");
+            assert_eq!(
+                (finished, waited, n_quads.contains("urn:late:")),
+                (
+                    [
+                        ("rdf_load", false),
+                        ("POST /api/rdf/load", false),
+                        ("POST /api/rdf/load, a dataset", false),
+                    ],
+                    true,
+                    false
+                ),
+                "(which loads finished while the export held its lease, whether the export \
+                 was still held, whether a late statement is in the archive)\n{n_quads}"
+            );
+
+            // The loads landed in the source, whole, and the next export has
+            // them.
+            for subject in ["tool", "route", "one", "two"] {
+                assert!(
+                    ask(
+                        &state,
+                        SOURCE,
+                        &format!("<urn:late:{subject}> <urn:late:p> ?o")
+                    )
+                    .await,
+                    "{subject}"
+                );
+            }
+            let next = export_archive(&state, SOURCE).await;
+            let next = members(&next.body);
+            let n_quads = String::from_utf8(member(&next, "graph.nq").unwrap().to_vec()).unwrap();
+            assert_eq!(n_quads.matches("urn:late:p").count(), 4, "{n_quads}");
+        });
+    });
+}
+
+/// The content of a stored document Y.Doc, as TipTap XML.
+fn ydoc_text(bytes: &[u8]) -> String {
+    crate::crdt_engine::projection::ydoc_to_tiptap_xml(&loaded_ydoc(bytes))
+}
+
+fn manifest_of(archive: &[(String, Vec<u8>)]) -> Value {
+    serde_json::from_slice(member(archive, "manifest.json").unwrap()).unwrap()
+}
+
+fn sorted_keys(value: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .unwrap_or_else(|| panic!("an object: {value}"))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    keys
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes
+        .windows(text.len())
+        .any(|window| window == text.as_bytes())
+}
+
+/// 2. A graph's memories are part of the graph. `remember` stores each as
+/// statements in the graph (`mnemo:Memory`), and those travel in `graph.nq`,
+/// on purpose: the TriG export gives them to the same caller. What does not
+/// travel is everything `recall` reads them through: the memory queue (a
+/// file of the graph's folder) and the memory projection (a reserved graph).
+/// So the copy holds what was remembered, as statements, and cannot recall
+/// it; and `backfill_memory_projection`, which files the queue into the
+/// projection, finds no queue on the copy. The manifest says all of this.
+#[test]
+fn memories_travel_as_statements_and_the_copy_cannot_recall_them() {
+    const MEMORY: &str = "The Bramley stands in row three.";
+    with_gardend("memory", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "apple", "title": "Apple",
+                    "content": "Rows and trees." }),
+            )
+            .await;
+            let remembered = tool(
+                &state,
+                "remember",
+                json!({ "graphId": SOURCE, "content": MEMORY, "block_ids": ["b-row-three"] }),
+            )
+            .await;
+            assert_eq!(remembered["ok"], true, "{remembered}");
+            let recalled = tool(
+                &state,
+                "recall",
+                json!({ "graphId": SOURCE, "query": "Bramley" }),
+            )
+            .await;
+            assert!(recalled.to_string().contains(MEMORY), "{recalled}");
+
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            let n_quads =
+                String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
+            assert!(
+                n_quads.contains(MEMORY) && n_quads.contains("https://mnemosyne.local/ns#Memory"),
+                "the memory is a statement of the graph, and travels:\n{n_quads}"
+            );
+            let manifest = manifest_of(&archive);
+            assert_eq!(manifest["carried"]["memory_statements"], 1, "{manifest:#}");
+            assert_eq!(
+                manifest["left_out"]["memory_queue"]["records"], 1,
+                "{manifest:#}"
+            );
+            assert!(
+                manifest["left_out"]["reserved_graphs"]["projection:memory"]["statements"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0),
+                "the memory projection is left out, counted: {manifest:#}"
+            );
+
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+
+            // What the copy holds: the memory, as a statement.
+            let (copy_authored, copy_derived) = statements(&state, COPY);
+            let memory_rows: Vec<&Statement> = copy_authored
+                .iter()
+                .chain(&copy_derived)
+                .filter(|statement| statement[3].contains(MEMORY))
+                .collect();
+            assert_eq!(
+                memory_rows.len(),
+                1,
+                "the copy holds the memory once, as a statement: {memory_rows:#?}"
+            );
+            assert_eq!(
+                memory_rows[0][2], "<https://mnemosyne.local/ns#content>",
+                "{memory_rows:#?}"
+            );
+
+            // It is in the copy's default graph, under the copy's name, and
+            // its literals are as written: the row still says the source's
+            // id, so the engine's own rewrite of memory rows (keyed on that
+            // literal) will not find it under the copy's.
+            assert_eq!(memory_rows[0][0], "DEFAULT", "{memory_rows:#?}");
+            assert_eq!(
+                memory_rows[0][1],
+                format!("<{}:memory:1>", crate::rdf::graph_subject(COPY))
+            );
+            assert!(
+                copy_authored
+                    .iter()
+                    .any(|statement| statement[1] == memory_rows[0][1]
+                        && statement[2] == "<https://mnemosyne.local/ns#graphId>"
+                        && statement[3] == format!("\"{SOURCE}\"")),
+                "{copy_authored:#?}"
+            );
+            // What the copy cannot do: recall it. Not at once, and not after
+            // the backfill, which has no queue to file.
+            let copy_recall = tool(
+                &state,
+                "recall",
+                json!({ "graphId": COPY, "query": "Bramley" }),
+            )
+            .await;
+            assert!(!copy_recall.to_string().contains(MEMORY), "{copy_recall}");
+            let backfill = tool(
+                &state,
+                "backfill_memory_projection",
+                json!({ "graphId": COPY }),
+            )
+            .await;
+            assert_eq!(backfill["scanned"], 0, "{backfill}");
+            let after = tool(
+                &state,
+                "recall",
+                json!({ "graphId": COPY, "query": "Bramley" }),
+            )
+            .await;
+            assert!(!after.to_string().contains(MEMORY), "{after}");
+            // The source still recalls it.
+            let source = tool(
+                &state,
+                "recall",
+                json!({ "graphId": SOURCE, "query": "Bramley" }),
+            )
+            .await;
+            assert!(source.to_string().contains(MEMORY), "{source}");
+        });
+    });
+}
+
+/// 3. The manifest names every class of thing the graph holds that the
+/// archive does not: with a count where counting is cheap, by name where it
+/// is not. And it says what travels inside the Y.Docs without being a
+/// statement: the titles of the documents in the Trash (the workspace is
+/// carried whole) and the comments (each in its document's Y.Doc).
+#[test]
+fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
+    const BINNED_TITLE: &str = "Windfalls nobody gathered";
+    const COMMENT: &str = "Is this the Bramley?";
+    with_gardend("manifest", |state, scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            plant(&state, &scratch).await;
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "binned", "title": BINNED_TITLE,
+                    "content": "Left under the tree." }),
+            )
+            .await;
+            let trashed = request(
+                &state,
+                "DELETE",
+                &format!("/navigation/{SOURCE}/documents/binned"),
+                Some(MASTER),
+                "application/json",
+                Vec::new(),
+            )
+            .await;
+            assert!(trashed.status.is_success(), "{}", trashed.text());
+            tool(
+                &state,
+                "remember",
+                json!({ "graphId": SOURCE, "content": "Frost came late.", "block_ids": ["b-frost"] }),
+            )
+            .await;
+            tool(
+                &state,
+                "create_restore_point",
+                json!({ "graphId": SOURCE, "label": "before the harvest" }),
+            )
+            .await;
+
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            let manifest = manifest_of(&archive);
+
+            let left_out = &manifest["left_out"];
+            assert_eq!(
+                sorted_keys(left_out),
+                [
+                    "attached_files",
+                    "document_history",
+                    "images",
+                    "memory_queue",
+                    "other_graph_files",
+                    "reserved_graphs",
+                    "restore_points",
+                    "trashed_documents",
+                ],
+                "{manifest:#}"
+            );
+            assert_eq!(left_out["attached_files"], 1);
+            assert_eq!(left_out["images"], 0);
+            assert_eq!(left_out["trashed_documents"], 1);
+            assert_eq!(left_out["restore_points"], 1, "{left_out:#}");
+            assert_eq!(
+                sorted_keys(&left_out["document_history"]),
+                ["documents", "snapshots"]
+            );
+            assert_eq!(
+                sorted_keys(&left_out["memory_queue"]),
+                ["archives", "records"]
+            );
+            assert_eq!(left_out["memory_queue"]["records"], 1);
+
+            // Every reserved graph of the store is accounted for, by name;
+            // the ones an agent's work fills are named even when empty.
+            let reserved = &left_out["reserved_graphs"];
+            for name in [
+                "main",
+                "projection:memory",
+                "projection:salience",
+                "projection:song",
+                "projection:session",
+                "projection:agent-world",
+            ] {
+                assert_eq!(
+                    sorted_keys(&reserved[name]),
+                    ["graphs", "statements"],
+                    "{name}: {reserved:#}"
+                );
+            }
+            let store =
+                crate::rdf_store_service::open_graph_store(&graph_dir(&state, SOURCE)).unwrap();
+            let (mut reserved_in_store, mut carried_in_store) = (0u64, 0u64);
+            for quad in store.quads_for_pattern(None, None, None, None) {
+                let name = quad.unwrap().graph_name.to_string();
+                if crate::rdf_authority::is_reserved_rdf_graph_iri(
+                    SOURCE,
+                    name.trim_start_matches('<').trim_end_matches('>'),
+                ) {
+                    reserved_in_store += 1;
+                } else {
+                    carried_in_store += 1;
+                }
+            }
+            let counted: u64 = reserved
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|group| group["statements"].as_u64().unwrap())
+                .sum();
+            assert!(reserved_in_store > 0);
+            assert_eq!(counted, reserved_in_store, "{reserved:#}");
+            assert_eq!(manifest["rdf_triple_count"], carried_in_store);
+            assert!(
+                reserved["projection:memory"]["statements"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+
+            // The folder's other entries, by name: nothing in the graph's
+            // folder is left out without the manifest saying so.
+            let read_from = ["graph.json", "documents", "ydocs", "store.oxigraph"];
+            let counted_elsewhere = ["artifacts", "images", "restore-points", "memory"];
+            let other: BTreeSet<String> = std::fs::read_dir(graph_dir(&state, SOURCE))
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| {
+                    !read_from.contains(&name.as_str())
+                        && !counted_elsewhere.contains(&name.as_str())
+                })
+                .collect();
+            let named: BTreeSet<String> = left_out["other_graph_files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(named, other);
+
+            // What is carried, and what travels without being a statement.
+            let carried = &manifest["carried"];
+            assert_eq!(
+                sorted_keys(carried),
+                ["documents", "memory_statements", "notes", "statements"],
+                "{manifest:#}"
+            );
+            assert_eq!(carried["documents"], 3);
+            assert_eq!(carried["statements"], manifest["rdf_triple_count"]);
+            assert_eq!(carried["memory_statements"], 1);
+            assert_eq!(
+                sorted_keys(&carried["notes"]),
+                ["comments", "memory", "trash"]
+            );
+            let workspace_member = member(&archive, "crdt/workspace.yjs").unwrap();
+            let apple_member = member(&archive, "crdt/documents/apple.yjs").unwrap();
+            assert!(member(&archive, "crdt/documents/binned.yjs").is_none());
+            assert!(
+                holds(workspace_member, BINNED_TITLE),
+                "the title of a document in the Trash travels in the workspace"
+            );
+            assert!(
+                holds(apple_member, COMMENT) && !holds(workspace_member, COMMENT),
+                "a comment travels in its document's Y.Doc"
+            );
+            let trig = post(
+                &state,
+                &format!("/graphs/{SOURCE}/export"),
+                Some(MASTER),
+                json!({}),
+            )
+            .await;
+            let job_id = trig.json()["job_id"].as_str().unwrap().to_string();
+            let trig = request(
+                &state,
+                "GET",
+                &format!("/graphs/jobs/{job_id}/result"),
+                Some(MASTER),
+                "application/json",
+                Vec::new(),
+            )
+            .await
+            .json()["data"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(
+                !trig.contains(BINNED_TITLE) && !trig.contains(COMMENT),
+                "neither is in the TriG export"
+            );
+            for (note, word) in [
+                ("trash", "Trash"),
+                ("comments", "comments"),
+                ("memory", "recall"),
+            ] {
+                assert!(
+                    carried["notes"][note]
+                        .as_str()
+                        .is_some_and(|text| text.contains(word)),
+                    "{note}: {carried:#}"
+                );
+            }
+        });
+    });
+}
+
+/// 5. An archive Import graph would refuse is not made. A named graph whose
+/// name, once the importer has rewritten it for the new graph, is one of the
+/// names the importer refuses (the new graph's own main graph, its
+/// `:projection:*` and `:ledger:*`) stops the export with a 422 that names
+/// it: its statements are an author's, and an archive without them would
+/// import cleanly and pass for the graph.
+#[test]
+fn a_graph_name_the_importer_refuses_stops_the_export_and_is_named() {
+    with_gardend("refused-names", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "note", "title": "Note", "content": "Kept." }),
+            )
+            .await;
+            let hosted = format!("urn:mnemosyne:user:default:graph:{SOURCE}");
+            for refused_name in [
+                format!("{hosted}:projection:x"),
+                format!("{hosted}:ledger:x"),
+                hosted.clone(),
+            ] {
+                tool(
+                    &state,
+                    "sparql_update",
+                    json!({ "graphId": SOURCE, "update": format!(
+                        "INSERT DATA {{ GRAPH <{refused_name}> {{ <urn:orchard:s> <urn:orchard:p> \"kept by an author\" }} }}") }),
+                )
+                .await;
+                let refused = export_archive(&state, SOURCE).await;
+                assert_eq!(
+                    refused.status,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{refused_name}: {}",
+                    refused.text()
+                );
+                assert_eq!(refused.header("content-type"), "application/json");
+                let message = refused.json()["error"].as_str().unwrap().to_string();
+                assert!(
+                    message.contains(&format!("<{refused_name}>"))
+                        && message.contains("Import graph refuses")
+                        && message.contains("Nothing was exported"),
+                    "{message}"
+                );
+                // Moved to a name the importer takes, the statements travel.
+                tool(
+                    &state,
+                    "sparql_update",
+                    json!({ "graphId": SOURCE, "update": format!(
+                        "MOVE GRAPH <{refused_name}> TO GRAPH <urn:orchard:moved>") }),
+                )
+                .await;
+                let exported = export_archive(&state, SOURCE).await;
+                assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+                let archive = members(&exported.body);
+                let n_quads =
+                    String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
+                assert!(
+                    n_quads.contains("\"kept by an author\" <urn:orchard:moved>"),
+                    "{n_quads}"
+                );
+            }
+            let exported = export_archive(&state, SOURCE).await;
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+        });
+    });
+}
+
+/// 6. A live document whose id is too long for the member name the importer
+/// reads (over 96 characters) stops the export with a 422 that names it, not
+/// a 500: an archive without it would import cleanly with the document
+/// missing. In the Trash it is left out like any trashed document, and the
+/// graph exports.
+#[test]
+fn a_document_id_the_importer_cannot_read_stops_the_export_and_is_named() {
+    with_gardend("long-id", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            let fits = "f".repeat(96);
+            let too_long = "t".repeat(97);
+            for id in [&fits, &too_long] {
+                tool(
+                    &state,
+                    "write_document",
+                    json!({ "graphId": SOURCE, "documentId": id, "title": "Long", "content": "Words." }),
+                )
+                .await;
+            }
+            let refused = export_archive(&state, SOURCE).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{}",
+                refused.text()
+            );
+            let message = refused.json()["error"].as_str().unwrap().to_string();
+            assert!(
+                message.contains(&too_long)
+                    && !message.contains(&fits)
+                    && message.contains("96 characters")
+                    && message.contains("Nothing was exported"),
+                "{message}"
+            );
+            let trashed = request(
+                &state,
+                "DELETE",
+                &format!("/navigation/{SOURCE}/documents/{too_long}"),
+                Some(MASTER),
+                "application/json",
+                Vec::new(),
+            )
+            .await;
+            assert!(trashed.status.is_success(), "{}", trashed.text());
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            assert_eq!(imported["document_ids"], json!([fits]));
+        });
+    });
+}
+
+/// 7. The export flushes before it reads. A document a client made in open
+/// rooms (its entry in the workspace Y.Doc, its content in its own room) has
+/// no record on disk until a flush writes one, and the archive's list of
+/// documents is read from the records: without the flush the document would
+/// not be in the archive. It is.
+#[test]
+fn a_document_not_yet_flushed_is_in_the_archive() {
+    use yrs::{Any, Map, MapPrelim, WriteTxn};
+    const LATE: &str = "Grafted this morning, not yet saved.";
+    with_gardend("flush", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "note", "title": "Note",
+                    "content": "On disk already." }),
+            )
+            .await;
+            tool(&state, "flush_crdt", json!({ "graphId": SOURCE })).await;
+
+            // A client's frames, as the websocket applies them: into the
+            // workspace's room and the new document's room.
+            use crate::app_runtime::Manager;
+            let dir = graph_dir(&state, SOURCE);
+            let rooms = state.app.state::<crate::crdt_engine::rooms::RoomRegistry>();
+            let full = |doc: &yrs::Doc| {
+                doc.transact()
+                    .encode_state_as_update_v1(&yrs::StateVector::default())
+            };
+            let listed = yrs::Doc::new();
+            {
+                let mut txn = listed.transact_mut();
+                let documents = txn.get_or_insert_map("documents");
+                let entry = documents.insert(&mut txn, "graft", MapPrelim::default());
+                entry.insert(&mut txn, "title", "Graft");
+                entry.insert(&mut txn, "parentId", Any::Null);
+                entry.insert(&mut txn, "section", "documents");
+                entry.insert(&mut txn, "order", 9.0);
+                entry.insert(&mut txn, "createdAt", 1.0);
+                entry.insert(&mut txn, "updatedAt", 1.0);
+                entry.insert(&mut txn, "readOnly", false);
+            }
+            rooms
+                .get_or_create(
+                    &format!("workspace:{SOURCE}"),
+                    crate::ydoc_paths::workspace_ydoc_state_path(&dir),
+                )
+                .await
+                .expect("the workspace's room")
+                .apply_client_update(&full(&listed))
+                .await
+                .expect("the workspace room takes the client's update");
+            let written = crate::crdt_engine::builder::ydoc_from_tiptap_json(&json!({
+                "type": "doc",
+                "content": [{
+                    "type": "paragraph",
+                    "attrs": { "data-block-id": "late-graft" },
+                    "content": [{ "type": "text", "text": LATE }],
+                }],
+            }));
+            rooms
+                .get_or_create(
+                    &format!("doc:{SOURCE}:graft"),
+                    crate::ydoc_paths::document_ydoc_state_path(&dir, "graft"),
+                )
+                .await
+                .expect("the document's room")
+                .apply_client_update(&full(&written))
+                .await
+                .expect("the document room takes the client's update");
+            assert!(
+                !crate::graph_paths::documents_dir(&dir)
+                    .join("graft")
+                    .join("document.json")
+                    .exists(),
+                "the document is in the rooms and has no record on disk yet"
+            );
+
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            assert_eq!(
+                member_names(&archive),
+                [
+                    "manifest.json",
+                    "graph.nq",
+                    "crdt/workspace.yjs",
+                    "crdt/documents/graft.yjs",
+                    "crdt/documents/note.yjs",
+                ],
+                "the archive holds the document that was not yet flushed"
+            );
+            let archived = ydoc_text(member(&archive, "crdt/documents/graft.yjs").unwrap());
+            assert!(archived.contains(LATE), "{archived}");
+            assert_eq!(exported.header("x-sophia-archive-documents"), "2");
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            let copy = document_text(&state, COPY, "graft").await.to_string();
+            assert!(copy.contains(LATE), "{copy}");
+        });
+    });
+}
+
+/// 9. One archive export of a graph at a time. A second request while the
+/// first is being built answers 409 at once and takes no lease, so a caller
+/// cannot queue exclusive leases on a graph; when the first is built, the
+/// next request is served.
+#[test]
+fn a_second_export_of_a_graph_being_exported_is_refused() {
+    with_gardend("one-at-a-time", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "note", "title": "Note", "content": "Kept." }),
+            )
+            .await;
+            let (exporting, pause) = paused_export(&state).await;
+            let second =
+                tokio::time::timeout(Duration::from_secs(5), export_archive(&state, SOURCE)).await;
+            let trig = tokio::time::timeout(
+                Duration::from_secs(5),
+                post(
+                    &state,
+                    &format!("/graphs/{SOURCE}/export"),
+                    Some(MASTER),
+                    json!({}),
+                ),
+            )
+            .await;
+            pause.release();
+            let first = exporting.await.unwrap();
+            assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+            let second = second.expect("the second export answers without waiting for the first");
+            assert_eq!(second.status, StatusCode::CONFLICT, "{}", second.text());
+            assert_eq!(
+                second.json()["error"],
+                format!(
+                    "An archive of graph {SOURCE} is being exported. Wait for it to finish, then \
+                     export again."
+                )
+            );
+            // The TriG export takes no lease and is not held up by it.
+            assert_eq!(
+                trig.expect("the TriG export answers").status,
+                StatusCode::ACCEPTED
+            );
+            let third = export_archive(&state, SOURCE).await;
+            assert_eq!(third.status, StatusCode::OK, "{}", third.text());
+        });
+    });
+}
+
 /// 6. The archive asks what the TriG export asks: `graphs.export` and
 /// `rdf.dump`, both. A caller without them is refused, and a caller with
 /// exactly them gets the archive.
@@ -1231,6 +2083,24 @@ fn the_trig_export_is_what_it_was() {
             .unwrap();
             let expected = quads(&engine.data);
             assert!(expected.len() > 20, "a planted graph has statements");
+            // The text itself, byte for byte: the engine's dump re-serialized
+            // without the machine paths, written out here and not through
+            // the route's code.
+            let expected_data = {
+                let mut writer = oxigraph::io::RdfSerializer::from_format(RdfFormat::TriG)
+                    .for_writer(Vec::new());
+                for quad in
+                    RdfParser::from_format(RdfFormat::TriG).for_slice(engine.data.as_bytes())
+                {
+                    let quad = quad.unwrap();
+                    let predicate = quad.predicate.as_str();
+                    let local = predicate.rsplit(['#', '/']).next().unwrap_or(predicate);
+                    if local != "localPath" && local != "ydocStatePath" {
+                        writer.serialize_quad(&quad).unwrap();
+                    }
+                }
+                String::from_utf8(writer.finish().unwrap()).unwrap()
+            };
             assert!(
                 engine.data.contains("localPath") || engine.data.contains("ydocStatePath"),
                 "the engine's dump has the machine paths the export leaves out"
@@ -1248,6 +2118,21 @@ fn the_trig_export_is_what_it_was() {
                 assert_eq!(accepted.status, StatusCode::ACCEPTED, "{body}");
                 assert_eq!(accepted.header("content-type"), "application/json");
                 assert_eq!(accepted.header("content-disposition"), "", "not a download");
+                // The headers the reply had before the archive format
+                // existed, and no other.
+                let mut header_names: Vec<&str> =
+                    accepted.headers.keys().map(|name| name.as_str()).collect();
+                header_names.sort();
+                assert_eq!(
+                    header_names,
+                    [
+                        "access-control-allow-credentials",
+                        "access-control-expose-headers",
+                        "content-type",
+                        "vary",
+                    ],
+                    "{body}"
+                );
                 let envelope = accepted.json();
                 let mut keys: Vec<&str> = envelope
                     .as_object()
@@ -1294,6 +2179,41 @@ fn the_trig_export_is_what_it_was() {
                 assert!(!data.contains("localPath") && !data.contains("ydocStatePath"));
                 assert_eq!(quads(data), expected, "{body}");
                 assert_eq!(result["quadCount"], expected.len());
+                assert_eq!(data, expected_data, "{body}: the text, byte for byte");
+                let expected_result = json!({ "data": expected_data, "format": "TriG",
+                    "mediaType": "application/trig", "quadCount": expected.len() });
+                assert_eq!(result, expected_result, "{body}: the whole result");
+                // The whole envelope, as it was: only the job's id differs
+                // from one call to the next.
+                let links = json!({
+                    "status": format!("/graphs/jobs/{job_id}"),
+                    "result": format!("/graphs/jobs/{job_id}/result"),
+                    "websocket": {
+                        "description":
+                            "Send this payload after connecting to /ws to stream job updates.",
+                        "payload": { "type": "subscribe", "job_id": job_id },
+                    },
+                });
+                assert_eq!(
+                    envelope,
+                    json!({
+                        "job_id": job_id,
+                        "status": "succeeded",
+                        "detail": {
+                            "type": "export_graph",
+                            "result_ready": true,
+                            "result_mime_type": "application/json",
+                            "result_bytes": serde_json::to_vec(&expected_result).unwrap().len(),
+                            "links": links,
+                            "result_inline": expected_result,
+                            "graph_id": SOURCE,
+                        },
+                        "progress": null,
+                        "trace_id": job_id,
+                        "links": links,
+                    }),
+                    "{body}: the whole envelope"
+                );
                 seen.push(data.to_string());
             }
             assert!(seen.windows(2).all(|pair| pair[0] == pair[1]));
@@ -1321,17 +2241,17 @@ fn resident_kib() -> u64 {
         .expect("ps prints the resident size")
 }
 
-/// Not a check: a measurement, run on demand, of the export's time and
-/// resident memory on a large graph. Does nothing unless
-/// `GARDEN_ARCHIVE_EXPORT_SCALE="documents,KiB per document,statements"` is
-/// set, e.g. `2000,16,200000`. The archive is read back as a stream and
-/// counted, never held, so the peak is the server side's.
+/// Not a check: a measurement, run on demand (`-- --ignored`), of the
+/// export's time and resident memory on a large graph, sized by
+/// `GARDEN_ARCHIVE_EXPORT_SCALE="documents,KiB per document,statements"`,
+/// e.g. `2000,16,200000`. The archive is read back as a stream and counted,
+/// never held, so the peak is the server side's.
 #[test]
+#[ignore = "a benchmark: set GARDEN_ARCHIVE_EXPORT_SCALE and run with -- --ignored"]
 fn scale_probe_measures_a_large_export() {
     use futures_util::StreamExt;
-    let Ok(spec) = std::env::var("GARDEN_ARCHIVE_EXPORT_SCALE") else {
-        return;
-    };
+    let spec = std::env::var("GARDEN_ARCHIVE_EXPORT_SCALE")
+        .expect("GARDEN_ARCHIVE_EXPORT_SCALE=documents,KiB per document,statements");
     let sizes: Vec<usize> = spec
         .split(',')
         .map(|part| part.trim().parse().expect("a number"))

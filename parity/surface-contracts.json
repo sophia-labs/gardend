@@ -112,7 +112,7 @@
       "ownerAdapter": "Rust loopback graph export alias over local RDF dump plus local job records",
       "schema": "parity/local-openapi.json",
       "liveProbe": "parity:loopback graphExport section",
-      "note": "RDF export is live-tested end-to-end through the local job result facade; the probe verifies job envelope shape, TriG result format, quad count, and the /navigation job-result alias. format archive returns the graph archive that POST /graphs/import reads as a streamed application/gzip body (200), bounded by the importer's own limits (422 past them); its round trip through the real importer is tested in garden-app graph_archive_export_tests. Artifact bundle export remains unsupported and returns a stable 400 in both formats (intentional, not a parity gap).",
+      "note": "RDF export is live-tested end-to-end through the local job result facade; the probe verifies job envelope shape, TriG result format, quad count, and the /navigation job-result alias. format archive returns the graph archive that POST /graphs/import reads as a streamed application/gzip body (200), bounded by the importer's own limits (422 past them, and 422 for a document id or a graph name the importer could not read), one per graph at a time (409); its statements are read from one snapshot of the store, and its round trip through the real importer is tested in garden-app graph_archive_export_tests. Artifact bundle export remains unsupported and returns a stable 400 in both formats (intentional, not a parity gap).",
       "routes": [
         "POST /graphs/{graph_id}/export"
       ],

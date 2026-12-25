@@ -231,7 +231,7 @@ function describeGraphRead(operation) {
 // One route, two formats: `trig` (the default) answers 202 with a finished job whose result is the TriG text;
 // `archive` answers 200 with the graph archive itself, the .tar.gz that POST /graphs/import reads.
 function describeGraphExport(operation) {
-  operation.description = 'Export one graph. format "trig" (the default) records a finished job whose result holds the graph\'s statements as TriG, for other tools. format "archive" returns the graph archive that POST /graphs/import reads, as the response body: the workspace, every live document and the graph\'s own statements. Attached files, images, documents in the Trash, restore points and derived projections are not in an archive. Both formats need the scopes graphs.export and rdf.dump.'
+  operation.description = 'Export one graph. format "trig" (the default) records a finished job whose result holds the graph\'s statements as TriG, for other tools. format "archive" returns the graph archive that POST /graphs/import reads, as the response body: the workspace, every live document, and the graph\'s statements, among them the memory statements stored in the graph (mnemo:Memory rows travel as statements, as written). Not in an archive: attached files, images, the contents of documents in the Trash, restore points, document history, the memory queue that recall and backfill_memory_projection read (the new graph holds what was remembered as statements and cannot recall it), and the reserved graphs the import refuses (the memory projection, salience, song, agent sessions and every other :projection:* and :ledger:* graph). The archive\'s manifest.json counts and names what was left out (left_out) and says what travels inside the Y.Docs without being a statement (carried.notes: the titles of documents in the Trash, comments). One archive export of a graph runs at a time. Both formats need the scopes graphs.export and rdf.dump.'
   operation.responses[202].description = 'format "trig" (or none): the finished export job; read its result at /graphs/jobs/{job_id}/result'
   operation.responses[200] = {
     description: 'format "archive": the graph archive, a gzip-compressed tar named {graph_id}.tar.gz',
@@ -245,7 +245,8 @@ function describeGraphExport(operation) {
     content: { 'application/gzip': { schema: { type: 'string', format: 'binary' } } },
   }
   operation.responses[404] = errorResponse('No graph by this id')
-  operation.responses[422] = errorResponse('The graph does not fit an archive that POST /graphs/import accepts (20,000 files, 500 MiB unpacked, 500 MiB compressed); nothing was exported')
+  operation.responses[409] = errorResponse('format "archive": an archive of this graph is being exported already; nothing was started')
+  operation.responses[422] = errorResponse('format "archive": the graph cannot be an archive that POST /graphs/import reads whole: it is past the import\'s bounds (20,000 files, 500 MiB unpacked, 500 MiB compressed), a live document has an id over 96 characters, or a named graph holds statements the import refuses. The message names the cause; nothing was exported')
 }
 
 function addOperation(paths, route) {

@@ -113,8 +113,14 @@ async fn export_graph_archive_response(
         Err(GraphArchiveExportError::NotFound(message)) => {
             loopback_error(StatusCode::NOT_FOUND, &message)
         }
-        Err(GraphArchiveExportError::TooLarge(message)) => {
-            loopback_error(StatusCode::UNPROCESSABLE_ENTITY, &message)
+        // What the graph is stops the export: its size, a document or a
+        // graph name the importer could not read. The message names it.
+        Err(
+            GraphArchiveExportError::TooLarge(message) | GraphArchiveExportError::Refused(message),
+        ) => loopback_error(StatusCode::UNPROCESSABLE_ENTITY, &message),
+        // One archive export of a graph at a time.
+        Err(GraphArchiveExportError::Busy(message)) => {
+            loopback_error(StatusCode::CONFLICT, &message)
         }
         Err(GraphArchiveExportError::Failed(message)) => {
             loopback_error(StatusCode::INTERNAL_SERVER_ERROR, &message)

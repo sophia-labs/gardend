@@ -7,45 +7,91 @@
 //!
 //! | Member | What it holds |
 //! |---|---|
-//! | `manifest.json` | version 1, format `mnemosyne-graph-export`, the source identity, the counts, `files`, what was left out |
-//! | `graph.nq` | the graph's own statements as N-Quads: every named graph the importer may write (`:user:rdf` and any other unreserved graph), in the importer's source identity |
+//! | `manifest.json` | version 1, format `mnemosyne-graph-export`, the source identity, the counts, `files`, what is carried and what was left out |
+//! | `graph.nq` | the graph's statements as N-Quads: the default graph and every named graph the importer may write (`:user:rdf` and any other unreserved graph), in the importer's source identity |
 //! | `crdt/workspace.yjs` | the workspace Y.Doc, a v1 full-state update |
 //! | `crdt/documents/{id}.yjs` | one per live document, a v1 full-state update |
 //!
-//! What an archive does NOT hold, because the importer cannot restore it:
-//! attached files and images (`includes_artifacts` is `false`), the documents
-//! in the Trash, restore points and document history, and the store-only
-//! projections (memory, salience, song, agent sessions, published
-//! operations), which the importer refuses as reserved graphs. The
-//! file-backed projections (workspace, documents) are rebuilt by the importer
-//! from the Y.Docs, so they are not written either.
+//! # What is carried that is easy to miss
 //!
-//! Consistency: the export holds the graph's lifecycle-exclusive lease and
-//! applies the same flush `duplicate_graph` does, then reads the files and
-//! the store under that lease. Every write to the graph (API operations and
-//! client frames) waits for the lease, so the archive is one cut of the graph
-//! and an edit made during the export lands after it, in the source only.
+//! - **Memory statements.** `remember` stores each memory as statements in
+//!   the graph (`mnemo:Memory` rows in the default graph). A graph's memories
+//!   are part of the graph, the TriG export gives them to the same caller,
+//!   and they travel in `graph.nq`, on purpose. Their literals travel as
+//!   written, so a row still says `mnemo:graphId "<source id>"` in the copy.
+//! - **The workspace, whole.** `crdt/workspace.yjs` holds the titles and
+//!   places of the documents in the Trash, whose contents are left out.
+//! - **Comments.** Each is in its document's Y.Doc.
 //!
-//! Memory: one pass. The statements are spooled to an unnamed temporary file
-//! (a tar member's size comes before its bytes), each Y.Doc is read and
-//! written one at a time, and the archive itself is an unnamed temporary file
-//! the caller streams. The peak is the largest single Y.Doc plus the
-//! compressor's window.
+//! # What is left out
+//!
+//! The manifest's `left_out` names all of it, counted where counting is
+//! cheap: attached files and images (`includes_artifacts` is `false`), the
+//! contents of the documents in the Trash, restore points, document history,
+//! the memory queue and its archives (the file `recall` and
+//! `backfill_memory_projection` read: without it the copy holds the memory
+//! statements and can neither recall them nor rebuild the projection from
+//! them), every reserved graph of the store by name (the graph's own main
+//! graph, `:projection:*` with the memory projection, salience, song and the
+//! agent sessions among them, `:ledger:*`: the importer refuses statements
+//! in them, and rebuilds the workspace and document projections from the
+//! Y.Docs), and every other entry of the graph's folder, by name.
+//!
+//! # What stops an export
+//!
+//! An archive Import graph would refuse is not made, and neither is one that
+//! would import with an author's content missing: a graph past the
+//! importer's bounds, a live document whose id is longer than the member
+//! name the importer reads, and a named graph the importer would refuse in
+//! any new graph each stop the export with a message that names the cause.
+//!
+//! # Consistency
+//!
+//! The export holds the graph's lifecycle-exclusive lease and applies the
+//! same flush `duplicate_graph` does, then reads the files and the store
+//! under that lease. What waits for the lease: document and workspace
+//! operations, client frames, SPARQL updates, and statement loads
+//! (`rdf_load`, `POST /api/rdf/load`, the RDF file import). What does not:
+//! code that writes the store directly and takes no lifecycle lease. Two
+//! such writers are known by reading them: memory materialization
+//! (`geist_memory_rdf`, reached from `care` and the memory archive) and
+//! `workflow_book_apply`'s update and load. The store's writers have not
+//! been audited, so there may be more. The lease is therefore not what
+//! makes the statements consistent: every statement of an archive is read
+//! from ONE snapshot of the store (`Store::iter`), so a write that commits
+//! during the read is in the archive whole or not at all, whoever made it.
+//! The Y.Docs are read under the lease, after the flush, and every writer
+//! of those waits for it.
+//!
+//! One archive export of a graph runs at a time: a second request while one
+//! is being built is refused (`Busy`), so exclusive leases cannot be queued.
+//!
+//! # Memory
+//!
+//! One pass. The statements are spooled to an unnamed temporary file (a tar
+//! member's size comes before its bytes), each Y.Doc is read and written one
+//! at a time, and the archive itself is an unnamed temporary file the caller
+//! streams. The peak is the largest single Y.Doc plus the compressor's
+//! window. The store is walked once, whole: the reserved graphs are read to
+//! be counted and are not written.
 
 use crate::app_runtime::{AppHandle, Manager};
-use crate::crdt_engine::import_archive_ops::{MAX_ARCHIVE_FILES, MAX_EXTRACTED_SIZE};
+use crate::crdt_engine::import_archive_ops::{
+    archive_graph_name_is_refused, GraphArchiveManifest, MAX_ARCHIVE_FILES, MAX_EXTRACTED_SIZE,
+};
 use crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator;
 use crate::document_types::DocumentRecord;
 use crate::graph_record_store::GraphRecord;
 use flate2::{write::GzEncoder, Compression};
 use oxigraph::io::{RdfFormat, RdfSerializer};
 use oxigraph::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term, Triple};
-use oxigraph::store::Store;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use yrs::updates::decoder::Decode;
 use yrs::{ReadTxn, StateVector, Transact, Update};
 
@@ -61,6 +107,12 @@ const WORKSPACE_MEMBER: &str = "crdt/workspace.yjs";
 const DOCUMENTS_DIR: &str = "crdt/documents/";
 /// Members beside the documents: the manifest, the statements, the workspace.
 const FIXED_MEMBERS: usize = 3;
+/// The longest member name the importer's tar reader takes after a prefix:
+/// the ustar `name` field. `crdt/documents` goes in the `prefix` field, so a
+/// document's `{id}.yjs` must fit here.
+const USTAR_NAME_MAX: usize = 100;
+/// The longest document id an archive can carry.
+pub const MAX_DOCUMENT_ID_LEN: usize = USTAR_NAME_MAX - ".yjs".len();
 
 /// What the reader of an archive accepts. [`ArchiveLimits::importer`] is the
 /// importer's own bounds, by the importer's own constants.
@@ -91,13 +143,23 @@ pub enum GraphArchiveExportError {
     /// The graph does not fit an archive the importer accepts. Nothing was
     /// exported.
     TooLarge(String),
+    /// The graph holds something an archive cannot carry and must not drop
+    /// (a live document or an author's statements the importer could not
+    /// read). Nothing was exported.
+    Refused(String),
+    /// An archive of this graph is being exported already.
+    Busy(String),
     Failed(String),
 }
 
 impl GraphArchiveExportError {
     pub fn message(&self) -> &str {
         match self {
-            Self::NotFound(message) | Self::TooLarge(message) | Self::Failed(message) => message,
+            Self::NotFound(message)
+            | Self::TooLarge(message)
+            | Self::Refused(message)
+            | Self::Busy(message)
+            | Self::Failed(message) => message,
         }
     }
 }
@@ -128,6 +190,32 @@ pub struct GraphArchiveExport {
     pub attached_files_left_out: usize,
     pub images_left_out: usize,
     pub trashed_documents_left_out: usize,
+}
+
+/// One archive export of a graph at a time, by the graph's folder. Held from
+/// before the lease is asked for until the archive is written.
+struct ExportInFlight(PathBuf);
+
+fn exports_in_flight() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
+    static IN_FLIGHT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    IN_FLIGHT
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl ExportInFlight {
+    fn begin(graph_dir: &Path) -> Option<Self> {
+        exports_in_flight()
+            .insert(graph_dir.to_path_buf())
+            .then(|| Self(graph_dir.to_path_buf()))
+    }
+}
+
+impl Drop for ExportInFlight {
+    fn drop(&mut self) {
+        exports_in_flight().remove(&self.0);
+    }
 }
 
 /// Export `graph_id` as a graph archive the importer reads.
@@ -163,6 +251,14 @@ pub async fn export_graph_archive_with_limits(
                 failed(error)
             }
         })?;
+    // Before the lease is asked for: a second export of a graph being
+    // exported is refused, not queued behind the first's lease.
+    let in_flight = ExportInFlight::begin(&graph_dir).ok_or_else(|| {
+        GraphArchiveExportError::Busy(format!(
+            "An archive of graph {graph_id} is being exported. Wait for it to finish, then \
+             export again."
+        ))
+    })?;
     let coordinator = app
         .try_state::<GraphPersistenceCoordinator>()
         .ok_or_else(|| failed("graph persistence coordinator is unavailable"))?;
@@ -186,6 +282,7 @@ pub async fn export_graph_archive_with_limits(
     // does: if the caller goes away and this future is dropped, the read
     // that is still running stays under the lease until it ends.
     crate::app_runtime::async_runtime::spawn_blocking(move || {
+        let _in_flight = in_flight;
         let _lease = lease;
         #[cfg(any(test, feature = "test-support"))]
         test_hooks::pause_if_asked(&graph.graph_id);
@@ -283,13 +380,18 @@ fn write_graph_archive(
     if document_ids.len() + FIXED_MEMBERS > limits.max_files {
         return Err(too_many_files(document_ids.len(), limits));
     }
+    refuse_unreadable_document_ids(&document_ids)?;
     let left_out = count_left_out(graph_dir);
 
     // The statements, spooled: their size must be known before their bytes.
     let mut spool = tempfile::tempfile()
         .map_err(|error| failed(format!("create the statements spool: {error}")))?;
-    let (rdf_statement_count, rdf_bytes) =
-        spool_statements(graph_dir, graph_id, &mut spool, limits)?;
+    let Spooled {
+        statements: rdf_statement_count,
+        bytes: rdf_bytes,
+        memory_statements,
+        reserved,
+    } = spool_statements(graph_dir, graph_id, &mut spool, limits)?;
 
     let workspace_path = crate::ydoc_paths::workspace_ydoc_state_path(graph_dir);
     let workspace_bytes = if workspace_path.is_file() {
@@ -331,10 +433,37 @@ fn write_graph_archive(
         "rdf_triple_count": rdf_statement_count,
         "exported_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "exporter": { "name": "gardend", "version": env!("CARGO_PKG_VERSION") },
+        "carried": {
+            "documents": document_ids.len(),
+            "statements": rdf_statement_count,
+            "memory_statements": memory_statements,
+            "notes": {
+                "memory": "Memory statements stored in the graph (mnemo:Memory rows) travel in \
+                    graph.nq as statements, as written. What recall reads them through does not \
+                    travel: see left_out.memory_queue and left_out.reserved_graphs. The new \
+                    graph holds what was remembered and cannot recall it, and \
+                    backfill_memory_projection finds no queue there to file.",
+                "trash": "crdt/workspace.yjs is the whole workspace: it holds the titles and \
+                    places of the documents in the Trash. Their contents are left out.",
+                "comments": "Each document's comments travel inside its Y.Doc, \
+                    crdt/documents/{id}.yjs.",
+            },
+        },
         "left_out": {
             "attached_files": left_out.attached_files,
             "images": left_out.images,
             "trashed_documents": left_out.trashed_documents,
+            "restore_points": left_out.restore_points,
+            "document_history": {
+                "documents": left_out.history_documents,
+                "snapshots": left_out.history_snapshots,
+            },
+            "memory_queue": {
+                "records": left_out.memory_records,
+                "archives": left_out.memory_archives,
+            },
+            "reserved_graphs": reserved,
+            "other_graph_files": left_out.other_graph_files,
         },
         "files": {
             "rdf": RDF_MEMBER,
@@ -468,60 +597,128 @@ impl<W: Write> ArchiveMembers<W> {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct LeftOut {
     attached_files: usize,
     images: usize,
     trashed_documents: usize,
+    restore_points: usize,
+    history_documents: usize,
+    history_snapshots: usize,
+    memory_records: usize,
+    memory_archives: usize,
+    other_graph_files: Vec<String>,
 }
 
-/// What the graph holds that an archive cannot carry, counted so the manifest
-/// and the caller can say so.
-fn count_left_out(graph_dir: &Path) -> LeftOut {
-    let entries = |dir: std::path::PathBuf| -> usize {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| {
-                        entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|name| !name.starts_with('.'))
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
-    };
-    let documents_dir = crate::graph_paths::documents_dir(graph_dir);
-    let trashed_documents = std::fs::read_dir(&documents_dir)
+/// The entries of a graph's folder the archive is made from.
+const GRAPH_FILES_READ: [&str; 4] = ["graph.json", "documents", "ydocs", "store.oxigraph"];
+/// The entries of a graph's folder `left_out` counts under a name of its own.
+const GRAPH_FILES_COUNTED: [&str; 4] = [
+    "artifacts",
+    "images",
+    crate::time_travel_paths::RESTORE_POINTS_DIR,
+    "memory",
+];
+
+fn entry_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
         .map(|entries| {
             entries
                 .flatten()
                 .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-                .filter(|document_id| {
-                    documents_dir
-                        .join(document_id)
-                        .join("document.json")
-                        .is_file()
-                        && crate::document_trash_service::document_is_trashed(
-                            graph_dir,
-                            document_id,
-                        )
-                        && !crate::document_tombstone_store::document_is_tombstoned(
-                            graph_dir,
-                            document_id,
-                        )
-                        .unwrap_or(true)
-                })
-                .count()
+                .collect()
         })
-        .unwrap_or(0);
-    LeftOut {
-        attached_files: entries(crate::graph_paths::artifacts_dir(graph_dir)),
-        images: entries(crate::graph_paths::images_dir(graph_dir)),
-        trashed_documents,
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn visible_entries(dir: &Path) -> usize {
+    entry_names(dir)
+        .iter()
+        .filter(|name| !name.starts_with('.'))
+        .count()
+}
+
+/// What the graph holds that an archive does not carry, so the manifest and
+/// the caller can say so: counted where the count is a directory listing,
+/// named where it is not.
+fn count_left_out(graph_dir: &Path) -> LeftOut {
+    let documents_dir = crate::graph_paths::documents_dir(graph_dir);
+    let mut left_out = LeftOut {
+        attached_files: visible_entries(&crate::graph_paths::artifacts_dir(graph_dir)),
+        images: visible_entries(&crate::graph_paths::images_dir(graph_dir)),
+        ..LeftOut::default()
+    };
+    for document_id in entry_names(&documents_dir) {
+        let document_dir = documents_dir.join(&document_id);
+        if document_dir.join("document.json").is_file()
+            && crate::document_trash_service::document_is_trashed(graph_dir, &document_id)
+            && !crate::document_tombstone_store::document_is_tombstoned(graph_dir, &document_id)
+                .unwrap_or(true)
+        {
+            left_out.trashed_documents += 1;
+        }
+        let history = crate::document_history_store::document_history_dir(graph_dir, &document_id);
+        if visible_entries(&history) > 0 {
+            left_out.history_documents += 1;
+            left_out.history_snapshots += visible_entries(
+                &crate::document_history_store::document_history_snapshots_dir(
+                    graph_dir,
+                    &document_id,
+                ),
+            );
+        }
     }
+    let restore_points = crate::time_travel_paths::restore_points_dir(graph_dir);
+    left_out.restore_points = entry_names(&restore_points)
+        .iter()
+        .filter(|name| restore_points.join(name).is_dir())
+        .count();
+    // The memory queue (`geist_memory_store`: `memory/memory-queue.json`),
+    // read as plain JSON: the count of its records and of its archives.
+    if let Ok(queue) = crate::storage::read_json::<serde_json::Value>(
+        &graph_dir.join("memory").join("memory-queue.json"),
+    ) {
+        left_out.memory_records = queue["memories"]
+            .as_object()
+            .map_or(0, |records| records.len());
+        left_out.memory_archives = queue["archives"].as_array().map_or(0, Vec::len);
+    }
+    left_out.other_graph_files = entry_names(graph_dir)
+        .into_iter()
+        .filter(|name| {
+            !GRAPH_FILES_READ.contains(&name.as_str())
+                && !GRAPH_FILES_COUNTED.contains(&name.as_str())
+        })
+        .collect();
+    left_out
+}
+
+/// A live document whose id does not fit the member name the importer reads
+/// stops the export: left out, the archive would import cleanly with the
+/// document missing (the workspace would still list it).
+fn refuse_unreadable_document_ids(document_ids: &[String]) -> Result<(), GraphArchiveExportError> {
+    let too_long: Vec<&str> = document_ids
+        .iter()
+        .filter(|id| id.len() > MAX_DOCUMENT_ID_LEN)
+        .map(String::as_str)
+        .collect();
+    let Some(first) = too_long.first() else {
+        return Ok(());
+    };
+    let others = match too_long.len() - 1 {
+        0 => String::new(),
+        more => format!(" ({more} more like it)"),
+    };
+    Err(GraphArchiveExportError::Refused(format!(
+        "Document {first} has an id of {} characters{others}. A graph archive names each \
+         document's file by its id, and Import graph reads ids of at most \
+         {MAX_DOCUMENT_ID_LEN} characters, so an archive cannot carry this document, and an \
+         archive without it would import with the document missing. Copy its content to a new \
+         document and move this one to the Trash, then export again. Nothing was exported.",
+        first.len(),
+    )))
 }
 
 fn require_ydoc_update(bytes: &[u8], what: &str) -> Result<(), GraphArchiveExportError> {
@@ -600,6 +797,7 @@ fn source_identity_iri(iri: &str, local_root: &str, source_root: &str) -> Option
 }
 
 struct SourceIdentity {
+    graph_id: String,
     local_root: String,
     source_root: String,
 }
@@ -607,6 +805,7 @@ struct SourceIdentity {
 impl SourceIdentity {
     fn new(graph_id: &str) -> Self {
         Self {
+            graph_id: graph_id.to_string(),
             local_root: crate::rdf::graph_subject(graph_id),
             source_root: source_graph_iri(graph_id),
         }
@@ -664,62 +863,178 @@ pub fn source_graph_iri(graph_id: &str) -> String {
     format!("urn:mnemosyne:user:{ARCHIVE_SOURCE_USER_ID}:graph:{graph_id}")
 }
 
-/// The graphs of `store` an archive carries: the default graph and every
-/// named graph the importer may write. The reserved ones (the graph root,
-/// `:projection:*`, `:ledger:*`, the profile's) are either rebuilt by the
-/// importer from the Y.Docs or refused by it.
-fn exported_graph_names(store: &Store, graph_id: &str) -> Result<Vec<GraphName>, String> {
-    let mut named: Vec<GraphName> = Vec::new();
-    for graph in store.named_graphs() {
-        match graph.map_err(|error| format!("list the graph's named graphs: {error}"))? {
-            NamedOrBlankNode::NamedNode(node) => {
-                if !crate::rdf_authority::is_reserved_rdf_graph_iri(graph_id, node.as_str()) {
-                    named.push(node.into());
-                }
-            }
-            NamedOrBlankNode::BlankNode(node) => named.push(node.into()),
+/// How many graphs and statements of one kind of reserved graph the store
+/// holds. They are not in the archive.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct ReservedGraphs {
+    graphs: usize,
+    statements: usize,
+}
+
+/// The reserved graphs the manifest names even when the store holds none:
+/// the graph's own main graph, and what an agent's work fills.
+const RESERVED_ALWAYS_NAMED: [&str; 6] = [
+    "main",
+    "projection:memory",
+    "projection:salience",
+    "projection:song",
+    "projection:session",
+    "projection:agent-world",
+];
+
+/// The name `left_out.reserved_graphs` counts a reserved graph under: `main`
+/// for the graph's own IRI, else its kind and first segment
+/// (`projection:memory`, also for `…:projection:memory:agent:{id}`;
+/// `projection:document` for every document's; `ledger:fold`), and `profile`
+/// for the profile's graphs.
+fn reserved_group(iri: &str, local_root: &str) -> String {
+    let Some(rest) = iri.strip_prefix(local_root) else {
+        return "profile".to_string();
+    };
+    let mut segments = rest.trim_start_matches(':').splitn(3, ':');
+    match (segments.next(), segments.next()) {
+        (Some(""), _) | (None, _) => "main".to_string(),
+        (Some(kind), Some(name)) => format!("{kind}:{name}"),
+        (Some(kind), None) => kind.to_string(),
+    }
+}
+
+struct Spooled {
+    statements: usize,
+    bytes: u64,
+    /// `mnemo:Memory` rows among the statements carried.
+    memory_statements: usize,
+    reserved: BTreeMap<String, ReservedGraphs>,
+}
+
+/// Where the statements of one graph of the store go.
+enum Place {
+    Carried,
+    /// Left out, counted under this name.
+    Reserved(String),
+}
+
+impl SourceIdentity {
+    /// The importer's view of the archive this export writes.
+    fn manifest(&self) -> GraphArchiveManifest {
+        GraphArchiveManifest {
+            source_user_id: ARCHIVE_SOURCE_USER_ID.to_string(),
+            source_graph_id: self.graph_id.clone(),
+            source_graph_title: None,
+            source_graph_description: None,
+            includes_artifacts: false,
         }
     }
-    named.sort_by_key(|graph| graph.to_string());
-    let mut graphs = vec![GraphName::DefaultGraph];
-    graphs.extend(named);
-    Ok(graphs)
+
+    /// Whether the statements of `graph` are carried, left out as a reserved
+    /// graph, or stop the export: a graph an author may write (it is not
+    /// reserved here) whose name the importer would refuse in any new graph.
+    /// Decided with the importer's own rewrite and the loader's own
+    /// predicate (`archive_graph_name_is_refused`).
+    fn place(&self, graph: &GraphName) -> Result<Place, GraphArchiveExportError> {
+        let GraphName::NamedNode(node) = graph else {
+            return Ok(Place::Carried);
+        };
+        let iri = node.as_str();
+        if crate::rdf_authority::is_reserved_rdf_graph_iri(&self.graph_id, iri) {
+            return Ok(Place::Reserved(reserved_group(iri, &self.local_root)));
+        }
+        let archived = source_identity_iri(iri, &self.local_root, &self.source_root);
+        if archive_graph_name_is_refused(&self.manifest(), archived.as_deref().unwrap_or(iri)) {
+            return Err(GraphArchiveExportError::Refused(format!(
+                "This graph holds statements in the named graph <{iri}>. Import graph refuses \
+                 statements under that name: in the new graph it would be the graph's own main \
+                 graph, a projection or a ledger. An archive with them could not be imported, \
+                 and an archive without them would lose them. Move them to a graph name of your \
+                 own (SPARQL: MOVE GRAPH <{iri}> TO GRAPH <...>), then export again. Nothing was \
+                 exported."
+            )));
+        }
+        Ok(Place::Carried)
+    }
+}
+
+fn is_memory_row(quad: &Quad) -> bool {
+    quad.predicate.as_str() == crate::runtime_config::RDF_TYPE
+        && matches!(&quad.object, Term::NamedNode(class)
+            if class.as_str().strip_prefix(crate::runtime_config::MNEMO_NS) == Some("Memory"))
 }
 
 /// Write the graph's own statements to `spool` as N-Quads in source
-/// identity. Answers how many statements and how many bytes.
+/// identity: the default graph and every named graph the importer may write.
+/// The reserved graphs (the graph root, `:projection:*`, `:ledger:*`, the
+/// profile's) are either rebuilt by the importer from the Y.Docs or refused
+/// by it: they are counted, not written.
+///
+/// Every statement comes from ONE snapshot of the store (`Store::iter` takes
+/// one for the whole walk), so the archive's statements are one moment of
+/// the graph whatever is written meanwhile, by a writer that waits for the
+/// lifecycle lease or by one that does not.
 fn spool_statements(
     graph_dir: &Path,
     graph_id: &str,
     spool: &mut File,
     limits: ArchiveLimits,
-) -> Result<(usize, u64), GraphArchiveExportError> {
+) -> Result<Spooled, GraphArchiveExportError> {
+    let mut reserved: BTreeMap<String, ReservedGraphs> = RESERVED_ALWAYS_NAMED
+        .iter()
+        .map(|name| (name.to_string(), ReservedGraphs::default()))
+        .collect();
     if !graph_dir.join("store.oxigraph").exists() {
-        return Ok((0, 0));
+        return Ok(Spooled {
+            statements: 0,
+            bytes: 0,
+            memory_statements: 0,
+            reserved,
+        });
     }
     let store = crate::rdf_store_service::open_graph_store(graph_dir).map_err(failed)?;
     let identity = SourceIdentity::new(graph_id);
-    let graphs = exported_graph_names(&store, graph_id).map_err(failed)?;
     let mut serializer = RdfSerializer::from_format(RdfFormat::NQuads).for_writer(BoundedSpool {
         inner: BufWriter::with_capacity(1 << 16, spool),
         written: 0,
         limit: limits.max_extracted_bytes,
     });
-    let mut count = 0usize;
+    let (mut count, mut memory_statements) = (0usize, 0usize);
     let over_limit = |error: &std::io::Error| error.to_string().contains(SPOOL_LIMIT_REACHED);
-    for graph in &graphs {
-        for quad in store.quads_for_pattern(None, None, None, Some(graph.as_ref())) {
-            let quad =
-                quad.map_err(|error| failed(format!("read the graph's statements: {error}")))?;
-            let quad = identity.quad(quad).map_err(failed)?;
-            serializer.serialize_quad(&quad).map_err(|error| {
-                if over_limit(&error) {
-                    too_many_bytes(limits.max_extracted_bytes + 1, limits)
-                } else {
-                    failed(format!("write the graph's statements: {error}"))
+    // The graph the walk is in, and where its statements go. The store
+    // yields a graph's statements together; the set keeps the count of
+    // graphs right if it ever does not.
+    let mut current: Option<(GraphName, Place)> = None;
+    let mut reserved_seen: HashSet<String> = HashSet::new();
+    for quad in store.iter() {
+        let quad = quad.map_err(|error| failed(format!("read the graph's statements: {error}")))?;
+        if current
+            .as_ref()
+            .is_none_or(|(graph, _)| graph != &quad.graph_name)
+        {
+            let place = identity.place(&quad.graph_name)?;
+            if let Place::Reserved(group) = &place {
+                if reserved_seen.insert(quad.graph_name.to_string()) {
+                    reserved.entry(group.clone()).or_default().graphs += 1;
                 }
-            })?;
-            count += 1;
+            }
+            current = Some((quad.graph_name.clone(), place));
+        }
+        if let Some((_, Place::Reserved(group))) = &current {
+            reserved.entry(group.clone()).or_default().statements += 1;
+            continue;
+        }
+        if is_memory_row(&quad) {
+            memory_statements += 1;
+        }
+        let quad = identity.quad(quad).map_err(failed)?;
+        serializer.serialize_quad(&quad).map_err(|error| {
+            if over_limit(&error) {
+                too_many_bytes(limits.max_extracted_bytes + 1, limits)
+            } else {
+                failed(format!("write the graph's statements: {error}"))
+            }
+        })?;
+        count += 1;
+        #[cfg(any(test, feature = "test-support"))]
+        if count == 1 {
+            test_hooks::first_statement_read(graph_id);
         }
     }
     let mut bounded = serializer
@@ -745,7 +1060,12 @@ fn spool_statements(
         })?
         .flush()
         .map_err(|error| failed(format!("write the graph's statements: {error}")))?;
-    Ok((count, written))
+    Ok(Spooled {
+        statements: count,
+        bytes: written,
+        memory_statements,
+        reserved,
+    })
 }
 
 /// Test-only: hold one export of a graph at its snapshot (the lease held, the
@@ -821,6 +1141,37 @@ pub mod test_hooks {
         ExportPause {
             reached: reached_rx,
             release: release_tx,
+        }
+    }
+
+    type MidRead = (String, Box<dyn FnOnce() + Send>);
+    static MID_READ: OnceLock<Mutex<Option<MidRead>>> = OnceLock::new();
+
+    /// Run `act` once, in the middle of the next read of `graph_id`'s
+    /// statements: after the first statement is written, before the second
+    /// is read. For the test that the statements are one moment of the store.
+    pub fn after_first_statement_of(graph_id: &str, act: impl FnOnce() + Send + 'static) {
+        *MID_READ
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((graph_id.to_string(), Box::new(act)));
+    }
+
+    pub(super) fn first_statement_read(graph_id: &str) {
+        let armed = {
+            let mut slot = MID_READ
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot.as_ref().is_some_and(|(armed, _)| armed == graph_id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, act)) = armed {
+            act();
         }
     }
 
@@ -913,10 +1264,79 @@ mod tests {
             includes_artifacts: false,
         };
         assert_eq!(
-            rewrite_graph_archive_rdf(&line, &manifest, "copy"),
+            rewrite_graph_archive_rdf(&line, &manifest, "copy").unwrap(),
             "<urn:mnemosyne:local:graph:copy:thing:a> <https://example.org/p> \
              <urn:mnemosyne:local:graph:copy> <urn:mnemosyne:local:graph:copy:user:rdf> .\n"
         );
+    }
+
+    /// 1(a). Every statement of an archive is read from one snapshot of the
+    /// store. A writer that gets past the lease (the engine has writers that
+    /// take none) and commits in the middle of the read is in the archive
+    /// whole or not at all: here it commits after the first statement was
+    /// read, so not at all, and the next read has all of it.
+    #[test]
+    fn the_statements_are_one_moment_of_the_store() {
+        use oxigraph::model::{GraphNameRef, Literal, NamedNodeRef, QuadRef};
+        let scratch = tempfile::tempdir().unwrap();
+        let graph_dir = scratch.path().join("moment-1224");
+        std::fs::create_dir_all(&graph_dir).unwrap();
+        fn write(graph_dir: &Path, when: &str, graphs: &[Option<&str>]) {
+            let store = crate::rdf_store_service::open_graph_store(graph_dir).unwrap();
+            for (index, graph) in graphs.iter().enumerate() {
+                let subject = format!("urn:moment:{when}:{index}");
+                let object = Literal::new_simple_literal(when);
+                store
+                    .insert(QuadRef::new(
+                        NamedNodeRef::new(&subject).unwrap(),
+                        NamedNodeRef::new("urn:moment:written").unwrap(),
+                        &object,
+                        match graph {
+                            Some(name) => GraphNameRef::NamedNode(NamedNodeRef::new(name).unwrap()),
+                            None => GraphNameRef::DefaultGraph,
+                        },
+                    ))
+                    .unwrap();
+            }
+        }
+        let before = [None, Some("urn:moment:early"), Some("urn:moment:late")];
+        write(&graph_dir, "before", &before);
+        // One load into four graphs: the default graph, two graphs the read
+        // has yet to reach, and a graph that did not exist when it began.
+        let during = [
+            None,
+            Some("urn:moment:early"),
+            Some("urn:moment:late"),
+            Some("urn:moment:new"),
+        ];
+        test_hooks::after_first_statement_of("moment-1224", {
+            let graph_dir = graph_dir.clone();
+            move || write(&graph_dir, "during", &during)
+        });
+        let read = |graph_dir: &Path| {
+            let mut spool = tempfile::tempfile().unwrap();
+            spool_statements(
+                graph_dir,
+                "moment-1224",
+                &mut spool,
+                ArchiveLimits::importer(),
+            )
+            .unwrap();
+            spool.seek(SeekFrom::Start(0)).unwrap();
+            let mut text = String::new();
+            spool.read_to_string(&mut text).unwrap();
+            text
+        };
+        let archive = read(&graph_dir);
+        assert_eq!(archive.matches("\"before\"").count(), 3, "{archive}");
+        assert_eq!(
+            archive.matches("\"during\"").count(),
+            0,
+            "a write committed in the middle of the read is in the archive in part:\n{archive}"
+        );
+        let next = read(&graph_dir);
+        assert_eq!(next.matches("\"before\"").count(), 3, "{next}");
+        assert_eq!(next.matches("\"during\"").count(), 4, "{next}");
     }
 
     #[test]

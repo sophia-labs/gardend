@@ -404,15 +404,130 @@ fn rejects_invalid_octal_size_fields() {
 // rewrite_graph_archive_rdf
 // ---------------------------------------------------------------------------
 
+/// The rewrite is by RDF term. The source graph's identity IRIs name the new
+/// graph, in every position; a literal is as it was written, even one that
+/// spells a storage path of the source (this was rewritten when the rewrite
+/// was a replacement over the file's text; no statement the importer loads
+/// carries a storage key it reads, those are in the workspace Y.Doc).
 #[test]
-fn rewrites_rdf_graph_uri_and_storage_paths_exactly() {
-    let rewritten = rewrite_graph_archive_rdf(SOURCE_NQUADS, &test_manifest(), "g-new");
+fn rewrites_the_source_graphs_identity_iris_and_nothing_else() {
+    let rewritten = rewrite_graph_archive_rdf(SOURCE_NQUADS, &test_manifest(), "g-new").unwrap();
     let expected = concat!(
         "<urn:mnemosyne:local:graph:g-new:doc:doc-1> <http://mnemosyne.dev/doc#title> \"Doc One\" <urn:mnemosyne:local:graph:g-new> .\n",
-        "<urn:mnemosyne:local:graph:g-new:doc:doc-1> <http://mnemosyne.dev/doc#storage> \"users/default/graphs/g-new/documents/doc-1/source.md\" <urn:mnemosyne:local:graph:g-new> .\n",
+        "<urn:mnemosyne:local:graph:g-new:doc:doc-1> <http://mnemosyne.dev/doc#storage> \"users/u-src/graphs/g-src/documents/doc-1/source.md\" <urn:mnemosyne:local:graph:g-new> .\n",
         "<urn:x:unrelated> <urn:x:p> \"leave graphs/other/ and users/u-src2/ alone\" .\n",
     );
     assert_eq!(rewritten, expected);
+}
+
+#[test]
+fn rewrite_leaves_literals_and_other_iris_as_written() {
+    let source = "urn:mnemosyne:user:u-src:graph:g-src";
+    let cases = [
+        // Identity IRIs: the graph's IRI, and it continued by `:`, `#`, `/`,
+        // as subject, predicate, object and graph name.
+        (
+            format!("<{source}> <{source}:p> <{source}#o> <{source}/g> .\n"),
+            "<urn:mnemosyne:local:graph:g-new> <urn:mnemosyne:local:graph:g-new:p> \
+             <urn:mnemosyne:local:graph:g-new#o> <urn:mnemosyne:local:graph:g-new/g> .\n"
+                .to_string(),
+        ),
+        // A literal that spells a storage path, the graph's id, or the
+        // graph's own IRI in full: as written.
+        (
+            "<urn:x:s> <urn:x:p> \"see graphs/g-src/readme\" .\n".to_string(),
+            "<urn:x:s> <urn:x:p> \"see graphs/g-src/readme\" .\n".to_string(),
+        ),
+        (
+            format!("<urn:x:s> <urn:x:p> \"it was {source}:doc:doc-1 then\" .\n"),
+            format!("<urn:x:s> <urn:x:p> \"it was {source}:doc:doc-1 then\" .\n"),
+        ),
+        (
+            format!("<urn:x:s> <urn:x:p> \"users/u-src/x\"@en <{source}:user:rdf> .\n"),
+            "<urn:x:s> <urn:x:p> \"users/u-src/x\"@en <urn:mnemosyne:local:graph:g-new:user:rdf> .\n"
+                .to_string(),
+        ),
+        // A datatype IRI is part of a literal.
+        (
+            format!("<urn:x:s> <urn:x:p> \"1\"^^<{source}:datatype> .\n"),
+            format!("<urn:x:s> <urn:x:p> \"1\"^^<{source}:datatype> .\n"),
+        ),
+        // Somebody else's IRIs: one with the id in its path, one with the
+        // storage path forms, another graph whose id begins with this one's,
+        // and the same graph id under another user.
+        (
+            "<https://example.org/graphs/g-src/x> <https://example.org/users/u-src/p> <urn:x:o> .\n"
+                .to_string(),
+            "<https://example.org/graphs/g-src/x> <https://example.org/users/u-src/p> <urn:x:o> .\n"
+                .to_string(),
+        ),
+        (
+            format!("<{source}2:doc:a> <urn:x:p> <{source}-old> <{source}2> .\n"),
+            format!("<{source}2:doc:a> <urn:x:p> <{source}-old> <{source}2> .\n"),
+        ),
+        (
+            "<urn:mnemosyne:user:u-other:graph:g-src:doc:a> <urn:x:p> <urn:mnemosyne:local:graph:g-src> .\n"
+                .to_string(),
+            "<urn:mnemosyne:user:u-other:graph:g-src:doc:a> <urn:x:p> <urn:mnemosyne:local:graph:g-src> .\n"
+                .to_string(),
+        ),
+        // A blank node keeps its label.
+        (
+            format!("_:b7 <urn:x:p> _:b8 <{source}> .\n"),
+            "_:b7 <urn:x:p> _:b8 <urn:mnemosyne:local:graph:g-new> .\n".to_string(),
+        ),
+    ];
+    for (archive, expected) in cases {
+        assert_eq!(
+            rewrite_graph_archive_rdf(&archive, &test_manifest(), "g-new").unwrap(),
+            expected,
+            "{archive}"
+        );
+    }
+    assert_eq!(
+        rewrite_graph_archive_rdf("", &test_manifest(), "g-new").unwrap(),
+        ""
+    );
+    let not_n_quads = rewrite_graph_archive_rdf("this is not N-Quads\n", &test_manifest(), "g-new");
+    assert!(
+        not_n_quads
+            .as_ref()
+            .is_err_and(|error| error.contains("parse the archive's statements")),
+        "{not_n_quads:?}"
+    );
+}
+
+/// The names the import refuses whatever the new graph is called, which is
+/// what the exporter asks before it writes a graph.
+#[test]
+fn rewritten_names_the_import_refuses_in_any_new_graph() {
+    use garden_lib::crdt_engine::import_archive_ops::archive_graph_name_is_refused;
+    let manifest = test_manifest();
+    let source = "urn:mnemosyne:user:u-src:graph:g-src";
+    for (name, refused) in [
+        (source.to_string(), true),
+        (format!("{source}:projection:memory"), true),
+        (format!("{source}:ledger:fold"), true),
+        ("urn:mnemosyne:local:profile:anything".to_string(), true),
+        (format!("{source}:user:rdf"), false),
+        (format!("{source}:projections"), false),
+        ("urn:orchard:almanac".to_string(), false),
+        // Reserved only in a graph of that one id, not in any new graph.
+        (
+            "urn:mnemosyne:local:graph:archive-import-a:projection:x".to_string(),
+            false,
+        ),
+        (
+            "urn:mnemosyne:local:graph:g-src:projection:x".to_string(),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            archive_graph_name_is_refused(&manifest, &name),
+            refused,
+            "{name}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
