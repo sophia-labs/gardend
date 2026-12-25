@@ -84,6 +84,10 @@ pub(super) struct DeleteGraphQuery {
 pub(super) struct GraphExportInput {
     #[serde(default, alias = "include_artifacts")]
     pub(super) include_artifacts: bool,
+    /// `trig` (the default: the statements as a TriG job result) or `archive`
+    /// (the graph archive `POST /graphs/import` reads, as the response body).
+    #[serde(default)]
+    pub(super) format: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +197,13 @@ mod tests {
         }))
         .unwrap();
         assert!(export.include_artifacts);
+        assert_eq!(export.format, None, "no format is today's TriG export");
+        let archive = serde_json::from_value::<GraphExportInput>(serde_json::json!({
+            "format": "archive",
+        }))
+        .unwrap();
+        assert_eq!(archive.format.as_deref(), Some("archive"));
+        assert!(!archive.include_artifacts);
 
         let viz = serde_json::from_value::<HostedWorkspaceVizQuery>(serde_json::json!({
             "wait_ms": 10,

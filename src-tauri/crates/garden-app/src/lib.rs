@@ -129,7 +129,11 @@ pub mod geist_memory_rdf;
 pub mod geist_memory_store;
 pub mod geist_song_lines;
 #[doc(hidden)]
+pub use garden_engine::graph_archive_export;
+#[doc(hidden)]
 pub use garden_engine::graph_backup;
+#[cfg(test)]
+mod graph_archive_export_tests;
 pub mod graph_catalog_projection;
 #[doc(hidden)]
 pub use garden_engine::graph_catalog_store;

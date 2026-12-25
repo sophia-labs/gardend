@@ -52,11 +52,15 @@ use tower_http::cors::CorsLayer;
 /// 2026-09-17). Same-origin callers (the Vite dev proxy, MCP adapters) never
 /// noticed, which is why the harnesses passed. Keep this list in step with
 /// every `response.headers.get('x-…')` in the frontend.
-pub const EXPOSED_RESPONSE_HEADERS: [&str; 4] = [
+pub const EXPOSED_RESPONSE_HEADERS: [&str; 7] = [
     crate::document_incarnation_store::DOCUMENT_INCARNATION_HEADER,
     crate::graph_record_store::GRAPH_INCARNATION_HEADER,
     "x-next-since",
     "x-user-id",
+    // What a graph archive holds and leaves out, for the page that saves it.
+    crate::loopback_graph_export_routes::ARCHIVE_DOCUMENTS_HEADER,
+    crate::loopback_graph_export_routes::ARCHIVE_STATEMENTS_HEADER,
+    crate::loopback_graph_export_routes::ARCHIVE_FILES_LEFT_OUT_HEADER,
 ];
 
 pub fn loopback_cors_layer() -> CorsLayer {
