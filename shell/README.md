@@ -34,8 +34,9 @@ says what goes where. The UI and the engine must come from the same moment: a Sh
 to sync.
 
 **The icon** comes in four optical sizes. Use the four square Goo impressions in a
-matching Shrubbery checkout. The smallest plate keeps the silhouette and eyes.
-The larger plates add a book edge, a nib and fine engraving. To reproduce
+matching Shrubbery checkout. They are printed in one ink on the dark ground, with
+amber for the eyes alone and a paper star above. The smallest plate keeps the
+silhouette and eyes; the larger plates add the engraved line. To reproduce
 the family on a Mac from the root of Gardend, use an empty directory.
 
 ```sh
