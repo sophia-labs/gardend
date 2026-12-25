@@ -106,6 +106,9 @@ pub mod emporium;
 pub mod files_service;
 pub mod flow_board;
 pub mod flow_board_reconcile;
+/// The memory queue of a graph (`memory/memory-queue.json`): what `remember` appends to and `recall` reads. In this crate
+/// so that the archive import can make a new graph's queue with the queue's own writer.
+pub mod geist_memory_store;
 pub mod graph_archive_export;
 pub mod graph_backup;
 pub mod graph_catalog_store;

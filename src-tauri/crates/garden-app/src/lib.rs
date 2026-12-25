@@ -126,7 +126,8 @@ pub use garden_engine::flow_board;
 pub use garden_engine::flow_board_reconcile;
 pub mod geist_memory_archive;
 pub mod geist_memory_rdf;
-pub mod geist_memory_store;
+#[doc(hidden)]
+pub use garden_engine::geist_memory_store;
 pub mod geist_song_lines;
 #[doc(hidden)]
 pub use garden_engine::graph_archive_export;

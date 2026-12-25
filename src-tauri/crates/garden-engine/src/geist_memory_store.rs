@@ -1,13 +1,9 @@
 use crate::storage::{create_dir_all, read_json, write_json};
 use serde::{Deserialize, Serialize};
-#[cfg(any(test, feature = "test-support"))]
-use std::fs;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-#[cfg(any(test, feature = "test-support"))]
-use uuid::Uuid;
 
 const MEMORY_STORE_SCHEMA_VERSION: u32 = 1;
 const MEMORY_STORE_FILE: &str = "memory-queue.json";
@@ -69,6 +65,29 @@ fn default_memory_store(graph_id: &str) -> LocalMemoryStore {
         memories: BTreeMap::new(),
         archives: Vec::new(),
     }
+}
+
+/// Whether the graph has a memory queue file.
+pub fn memory_store_exists(graph_dir: &Path) -> bool {
+    memory_store_path(graph_dir).is_file()
+}
+
+/// A graph's memory queue holding `records`, as the archive import makes it
+/// for a new graph from the memory rows it was given. A record carries all
+/// of a memory (number, block, content, both dates). What the queue holds
+/// besides its records is set here: `next_number` is one past the highest
+/// number among the records (the rule [`read_memory_store`] applies to a
+/// queue that says less), and `archives` is empty.
+pub fn memory_store_from_records(
+    graph_id: &str,
+    records: impl IntoIterator<Item = LocalMemoryRecord>,
+) -> LocalMemoryStore {
+    let mut store = default_memory_store(graph_id);
+    for record in records {
+        store.next_number = store.next_number.max(record.number + 1);
+        store.memories.insert(record.number.to_string(), record);
+    }
+    store
 }
 
 pub fn read_memory_store(graph_dir: &Path, graph_id: &str) -> Result<LocalMemoryStore, String> {
@@ -141,6 +160,8 @@ pub fn write_memory_archive_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use uuid::Uuid;
 
     #[test]
     fn memory_sort_key_prefers_last_active_when_newer() {
@@ -161,6 +182,28 @@ mod tests {
 
         assert_eq!(memory_sort_key(&recent), "2000");
         assert_eq!(memory_sort_key(&legacy), "3000");
+    }
+
+    #[test]
+    fn a_store_made_from_records_numbers_the_next_memory_after_them() {
+        let record = |number: u64| LocalMemoryRecord {
+            number,
+            block_id: format!("memory-{number}"),
+            content: format!("content {number}"),
+            created_at: "1000".to_string(),
+            last_active: "2000".to_string(),
+        };
+        let store = memory_store_from_records("copy", [record(2), record(11), record(7)]);
+        assert_eq!(store.graph_id, "copy");
+        assert_eq!(store.schema_version, MEMORY_STORE_SCHEMA_VERSION);
+        assert_eq!(store.next_number, 12);
+        assert_eq!(
+            store.memories.keys().collect::<Vec<_>>(),
+            ["11", "2", "7"],
+            "keyed by number, as the queue's own appends key them"
+        );
+        assert!(store.archives.is_empty());
+        assert_eq!(memory_store_from_records("copy", []).next_number, 1);
     }
 
     #[test]
