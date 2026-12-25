@@ -37,8 +37,10 @@
 //! them: they are not rows, and stay behind), every document whose content
 //! is in its record and in no Y.Doc (an archive carries a document as its
 //! Y.Doc and would hold such a one empty; the documents that list archived
-//! memories are written so, and are in no workspace, so the Trash does not
-//! take them: they are left out and named and do not stop the export),
+//! memories are written so, and by reading its writer so are the Song's
+//! (`geist_projection_document`); the archive documents are in no
+//! workspace, so the Trash does not take them: they are left out and named
+//! and do not stop the export),
 //! every reserved graph of the store by name (the graph's own
 //! main graph, `:projection:*`, `:ledger:*`: the importer refuses statements
 //! in them), and every other entry of the graph's folder, by name.
@@ -111,7 +113,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use yrs::updates::decoder::Decode;
-use yrs::{ReadTxn, StateVector, Transact, Update};
+use yrs::Update;
 
 /// The user every gardend graph belongs to in archive identity. Storage keys
 /// say `users/default/`, and the importer maps any source user to it.
@@ -797,11 +799,11 @@ fn require_ydoc_update(bytes: &[u8], what: &str) -> Result<(), GraphArchiveExpor
     })
 }
 
-/// The v1 full-state update of a Y.Doc nothing was ever written to.
+/// The v1 full-state update of a Y.Doc nothing was ever written to: what a
+/// record saved with no Y.Doc update gets for a stored Y.Doc
+/// (`document_sidecar_store::write_ydoc_update`).
 fn empty_ydoc_update() -> Vec<u8> {
-    yrs::Doc::new()
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default())
+    crate::document_sidecar_store::empty_ydoc_update_v1()
 }
 
 /// The most ids `left_out.documents_without_ydoc` names; its count is of all.
