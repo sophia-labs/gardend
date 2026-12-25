@@ -51,7 +51,8 @@ pub(super) async fn loopback_rdf_load(
     }
     let LoadRequest { input, options } = load;
     // Recorded in the source ledger on a graph under source authority
-    // (`source_sync::record_authored_write`); unchanged elsewhere.
+    // (`source_sync::record_authored_write`); unchanged elsewhere. The load
+    // itself waits for the graph lifecycle lease, as a SPARQL update does.
     let graph_id = input.graph_id.clone();
     let writer = state.app.clone();
     loopback_app_result(
@@ -60,7 +61,7 @@ pub(super) async fn loopback_rdf_load(
             &graph_id,
             "rdfLoad",
             crate::source_sync::AuthoredScope::UserGraphs,
-            async { options.load(writer, input) },
+            crate::sparql_admission::run_external_rdf_load(writer, options, input),
         )
         .await,
     )

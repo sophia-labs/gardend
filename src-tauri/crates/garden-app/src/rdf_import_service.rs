@@ -44,7 +44,8 @@ pub(super) fn detect_rdf_import_mime(
     Ok(mime_type.to_string())
 }
 
-pub(super) fn import_rdf_into_graph(
+/// Under the graph lifecycle lease (`sparql_admission::run_external_rdf_load`).
+pub(super) async fn import_rdf_into_graph(
     app: AppHandle,
     graph_id: String,
     filename: String,
@@ -53,18 +54,19 @@ pub(super) fn import_rdf_into_graph(
     options: RdfLoadOptions,
 ) -> Result<serde_json::Value, String> {
     let data = rdf_import_utf8_data(bytes)?;
-    let receipt = options
-        .load(
-            app,
-            RdfLoadInput {
-                graph_id: graph_id.clone(),
-                data,
-                format: mime_type.clone(),
-                base_iri: None,
-                target_graph_iri: None,
-            },
-        )
-        .map_err(|e| e.message())?;
+    let receipt = crate::sparql_admission::run_external_rdf_load(
+        app,
+        options,
+        RdfLoadInput {
+            graph_id: graph_id.clone(),
+            data,
+            format: mime_type.clone(),
+            base_iri: None,
+            target_graph_iri: None,
+        },
+    )
+    .await
+    .map_err(|e| e.message())?;
 
     let mut reply = serde_json::json!({
         "graph_id": graph_id.clone(),

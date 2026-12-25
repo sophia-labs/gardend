@@ -78,7 +78,7 @@ use crate::{
     },
     memory_semantic_recall_service::mcp_local_memory_semantic_recall,
     orientation_service::mcp_local_surface,
-    rdf_service::{mcp_local_rdf_dump, mcp_local_rdf_load, mcp_local_sparql_query},
+    rdf_service::{mcp_local_rdf_dump, mcp_local_rdf_load_leased, mcp_local_sparql_query},
     salience_important_blocks::mcp_local_get_important_blocks,
     salience_service::{mcp_local_get_block_values, mcp_local_get_values, mcp_local_revaluate},
     semantic_reasoner::mcp_local_semantic_reason,
@@ -966,7 +966,7 @@ fn tramp_rdf_load<'a>(ctx: &'a McpCallCtx<'a>, args: &'a Value) -> McpHandlerFut
         args,
         "rdfLoad",
         crate::source_sync::AuthoredScope::UserGraphs,
-        Box::pin(async move { mcp_local_rdf_load(app, args) }),
+        Box::pin(async move { mcp_local_rdf_load_leased(app, args).await }),
     )
 }
 

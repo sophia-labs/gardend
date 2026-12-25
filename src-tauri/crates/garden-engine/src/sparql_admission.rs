@@ -341,7 +341,7 @@ async fn acquire_query_lease(
     hot_write: bool,
 ) -> AppResult<QueryLease> {
     if hot_write {
-        return acquire_graph_lease_before(app, graph_id, deadline)
+        return acquire_graph_lease_before(app, graph_id, deadline, "SPARQL admission")
             .await
             .map(QueryLease::HotWrite);
     }
@@ -393,7 +393,9 @@ pub async fn run_external_sparql_update_unrecorded(
         .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
     let start_deadline = admission.update_start_deadline();
     let permit = admission.acquire_before(start_deadline).await?;
-    let graph_lease = acquire_graph_lease_before(&app, &input.graph_id, start_deadline).await?;
+    let graph_lease =
+        acquire_graph_lease_before(&app, &input.graph_id, start_deadline, "SPARQL admission")
+            .await?;
     // Close the race in which restore engages its guard while this update is
     // waiting for either admission or the graph lease. If this check wins,
     // the worker retains the graph lease and finishes before restore can
@@ -411,15 +413,51 @@ pub async fn run_external_sparql_update_unrecorded(
     .map_err(join_error)?
 }
 
+/// Runs an external statement load (the `rdf_load` tool, `POST /api/rdf/load`,
+/// the RDF file import) on the blocking executor under the graph lifecycle
+/// lease, as [`run_external_sparql_update_unrecorded`] runs an update.
+///
+/// A load is a write to the graph's store. Without the lease it ran beside a
+/// lifecycle-exclusive holder (duplicate, archive export, restore) and its
+/// statements could land in the middle of that holder's read. With it, a load
+/// waits for the holder, and is refused before any work when the update start
+/// deadline passes first, as an update is. It takes no evaluation permit: a
+/// load evaluates no query.
+///
+/// Callers record it as an authored write, as they did
+/// (`source_sync::record_authored_write`).
+pub async fn run_external_rdf_load(
+    app: AppHandle,
+    options: crate::rdf_service::RdfLoadOptions,
+    input: crate::rdf_service::RdfLoadInput,
+) -> AppResult<crate::rdf_service::RdfLoadReceipt> {
+    let deadline = app
+        .try_state::<SparqlAdmission>()
+        .map(|admission| admission.update_start_deadline());
+    let graph_lease = match deadline {
+        Some(deadline) => {
+            acquire_graph_lease_before(&app, &input.graph_id, deadline, "RDF load").await?
+        }
+        None => acquire_graph_lease(&app, &input.graph_id).await?,
+    };
+    tokio::task::spawn_blocking(crate::telemetry::blocking(move || {
+        let _graph_lease = graph_lease;
+        options.load(app, input)
+    }))
+    .await
+    .map_err(|error| AppError::internal(format!("RDF load blocking worker failed: {error}")))?
+}
+
 async fn acquire_graph_lease_before(
     app: &AppHandle,
     graph_id: &str,
     deadline: tokio::time::Instant,
+    who: &str,
 ) -> AppResult<Option<crate::crdt_engine::persistence_coordinator::HotWriteLease>> {
     match tokio::time::timeout_at(deadline, acquire_graph_lease(app, graph_id)).await {
         Ok(result) => result,
         Err(_) => Err(AppError::capacity(format!(
-            "SPARQL admission deadline elapsed waiting for graph lifecycle lease {graph_id}"
+            "{who} deadline elapsed waiting for graph lifecycle lease {graph_id}"
         ))),
     }
 }

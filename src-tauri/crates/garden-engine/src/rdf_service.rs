@@ -90,6 +90,27 @@ pub async fn mcp_local_sparql_query(
         .map_err(|error| AppError::serialization(format!("serialize sparql result: {error}")))
 }
 
+/// The `rdf_load` tool: the load, under the graph lifecycle lease
+/// (`sparql_admission::run_external_rdf_load`).
+pub async fn mcp_local_rdf_load_leased(
+    app: AppHandle,
+    arguments: &serde_json::Value,
+) -> AppResult<serde_json::Value> {
+    let options = RdfLoadOptions::deserialize(arguments)
+        .map_err(|e| AppError::validation(format!("invalid RDF load options: {e}")))?;
+    let result = crate::sparql_admission::run_external_rdf_load(
+        app,
+        options,
+        rdf_load_input_from_mcp_args(arguments),
+    )
+    .await?;
+    serde_json::to_value(result)
+        .map_err(|error| AppError::serialization(format!("serialize rdf load result: {error}")))
+}
+
+/// The load itself, taking no lease: for a caller that already holds the
+/// graph's lease. The `rdf_load` tool goes through
+/// [`mcp_local_rdf_load_leased`].
 pub fn mcp_local_rdf_load(
     app: AppHandle,
     arguments: &serde_json::Value,

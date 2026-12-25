@@ -152,9 +152,7 @@ pub(super) async fn loopback_hosted_import_rdf(
         &graph_id,
         "rdfImport",
         crate::source_sync::AuthoredScope::UserGraphs,
-        async {
-            import_rdf_into_graph(writer, import_graph_id, filename, mime_type, bytes, options)
-        },
+        import_rdf_into_graph(writer, import_graph_id, filename, mime_type, bytes, options),
     )
     .await;
     let record = match state.jobs.insert_finished(
