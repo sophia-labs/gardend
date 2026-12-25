@@ -381,7 +381,7 @@ fn write_graph_archive(
         return Err(too_many_files(document_ids.len(), limits));
     }
     refuse_unreadable_document_ids(&document_ids)?;
-    let left_out = count_left_out(graph_dir);
+    let left_out = count_left_out(graph_dir, graph_id);
 
     // The statements, spooled: their size must be known before their bytes.
     let mut spool = tempfile::tempfile()
@@ -602,7 +602,8 @@ struct LeftOut {
     attached_files: usize,
     images: usize,
     trashed_documents: usize,
-    restore_points: usize,
+    /// `None`: the restore-point index could not be read.
+    restore_points: Option<usize>,
     history_documents: usize,
     history_snapshots: usize,
     memory_records: usize,
@@ -641,9 +642,16 @@ fn visible_entries(dir: &Path) -> usize {
 }
 
 /// What the graph holds that an archive does not carry, so the manifest and
-/// the caller can say so: counted where the count is a directory listing,
-/// named where it is not.
-fn count_left_out(graph_dir: &Path) -> LeftOut {
+/// the caller can say so: counted where the count is cheap, named where it
+/// is not.
+///
+/// Restore points and document history are counted from their indexes (the
+/// restore-point index, each document's `history.json`), never by listing
+/// their bundles or payloads: a hosted cell keeps the indexes on its disk
+/// and may hold the payloads in cold storage only
+/// (`durable_plane::object::layout::file_class`), where a listing would
+/// count what is resident and not what exists.
+fn count_left_out(graph_dir: &Path, graph_id: &str) -> LeftOut {
     let documents_dir = crate::graph_paths::documents_dir(graph_dir);
     let mut left_out = LeftOut {
         attached_files: visible_entries(&crate::graph_paths::artifacts_dir(graph_dir)),
@@ -659,22 +667,26 @@ fn count_left_out(graph_dir: &Path) -> LeftOut {
         {
             left_out.trashed_documents += 1;
         }
-        let history = crate::document_history_store::document_history_dir(graph_dir, &document_id);
-        if visible_entries(&history) > 0 {
-            left_out.history_documents += 1;
-            left_out.history_snapshots += visible_entries(
-                &crate::document_history_store::document_history_snapshots_dir(
-                    graph_dir,
-                    &document_id,
-                ),
-            );
+        let history_index =
+            crate::document_history_store::document_history_store_path(graph_dir, &document_id);
+        if history_index.is_file() {
+            match crate::storage::read_json::<
+                crate::document_history_store::LocalDocumentHistoryStore,
+            >(&history_index)
+            {
+                Ok(index) if index.snapshots.is_empty() => {}
+                Ok(index) => {
+                    left_out.history_documents += 1;
+                    left_out.history_snapshots += index.snapshots.len();
+                }
+                // A history that cannot be read is still a history left out.
+                Err(_) => left_out.history_documents += 1,
+            }
         }
     }
-    let restore_points = crate::time_travel_paths::restore_points_dir(graph_dir);
-    left_out.restore_points = entry_names(&restore_points)
-        .iter()
-        .filter(|name| restore_points.join(name).is_dir())
-        .count();
+    left_out.restore_points = crate::time_travel_store::read_index(graph_dir, graph_id)
+        .ok()
+        .map(|index| index.entries.len());
     // The memory queue (`geist_memory_store`: `memory/memory-queue.json`),
     // read as plain JSON: the count of its records and of its archives.
     if let Ok(queue) = crate::storage::read_json::<serde_json::Value>(
