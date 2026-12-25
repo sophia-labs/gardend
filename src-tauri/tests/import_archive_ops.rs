@@ -9,8 +9,8 @@
 //! than recompiling the handler against test-only service shims.
 
 use garden_lib::crdt_engine::import_archive_ops::{
-    parse_graph_archive, rewrite_graph_archive_rdf, rewrite_graph_archive_workspace,
-    GraphArchiveManifest,
+    archive_statements_for_graph, parse_graph_archive, rewrite_graph_archive_rdf,
+    rewrite_graph_archive_workspace, GraphArchiveManifest,
 };
 use serde_json::{json, Value};
 use yrs::updates::decoder::Decode;
@@ -499,6 +499,161 @@ fn rewrite_leaves_literals_and_other_iris_as_written() {
 
 /// The names the import refuses whatever the new graph is called, which is
 /// what the exporter asks before it writes a graph.
+/// The one literal the import changes, and the memories it reads. A memory
+/// row is a subject of the default graph that is a `mnemo:Memory` and says
+/// `mnemo:graphId "<source graph id>"`: its `mnemo:graphId` becomes the new
+/// graph's id, and its fields become one record of the new graph's queue.
+#[test]
+fn memory_rows_take_the_new_graphs_id_and_become_queue_records() {
+    const MNEMO: &str = "https://mnemosyne.local/ns#";
+    const TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+    const CREATED: &str = "http://purl.org/dc/terms/created";
+    let source = "urn:mnemosyne:user:u-src:graph:g-src";
+    let row = |subject: &str, graph_id: &str, number: &str, content: Option<&str>, graph: &str| {
+        let mut row = format!(
+            "<{subject}> <{TYPE}> <{MNEMO}Memory> {graph}.\n\
+             <{subject}> <{MNEMO}graphId> \"{graph_id}\" {graph}.\n\
+             <{subject}> <{MNEMO}memoryNumber> \"{number}\"^^<http://www.w3.org/2001/XMLSchema#integer> {graph}.\n\
+             <{subject}> <{MNEMO}blockId> \"memory-{number}\" {graph}.\n\
+             <{subject}> <{CREATED}> \"1000\" {graph}.\n\
+             <{subject}> <{MNEMO}lastActiveAt> \"2000\" {graph}.\n"
+        );
+        if let Some(content) = content {
+            row.push_str(&format!(
+                "<{subject}> <{MNEMO}content> \"{content}\" {graph}.\n"
+            ));
+        }
+        row
+    };
+    let archive = [
+        // Two memories of the source graph, the second written first, with
+        // a quote, a line break and a mention of the source's id.
+        row(&format!("{source}:memory:2"), "g-src", "2", Some("said \\\"g-src\\\"\\nagain"), ""),
+        row(&format!("{source}:memory:1"), "g-src", "1", Some("the first"), ""),
+        // A row of the old subject form: a memory of the source all the same.
+        row("urn:mnemosyne:local:graph:g-srcmemory/7", "g-src", "7", Some("the seventh"), ""),
+        // Not memories of the source graph: one that names another graph,
+        // one in a named graph, one that is not a mnemo:Memory, and a
+        // literal that only reads like the id.
+        row("urn:x:other", "g-other", "3", Some("another graph's"), ""),
+        row("urn:x:named", "g-src", "4", Some("in a named graph"), "<urn:x:g> "),
+        format!("<urn:x:plain> <{MNEMO}graphId> \"g-src\" .\n"),
+        format!("<{source}:memory:1> <urn:x:p> \"g-src\" .\n"),
+        format!("<urn:x:typed> <{TYPE}> <{MNEMO}Memory> .\n<urn:x:typed> <{MNEMO}graphId> \"g-src\"@en .\n"),
+        // Memory rows no record can be made from: one with no content, and
+        // one whose number another row has.
+        row("urn:x:no-content", "g-src", "5", None, ""),
+        row("urn:x:second-one", "g-src", "1", Some("also the first"), ""),
+    ]
+    .concat();
+
+    let statements = archive_statements_for_graph(&archive, &test_manifest(), "g-new").unwrap();
+
+    let record = |number: u64, content: &str| {
+        json!({ "number": number, "blockId": format!("memory-{number}"), "content": content,
+            "createdAt": "1000", "lastActive": "2000" })
+    };
+    assert_eq!(
+        serde_json::to_value(&statements.memories).unwrap(),
+        json!([
+            record(1, "the first"),
+            record(2, "said \"g-src\"\nagain"),
+            record(7, "the seventh"),
+        ]),
+        "one record for each memory row of the source, in number order"
+    );
+    assert_eq!(
+        statements.memory_rows_skipped,
+        [
+            "memory row <urn:x:no-content> gave no memory: it has no mnemo:content",
+            "memory row <urn:x:second-one> gave no memory: another row has its number 1",
+        ]
+    );
+
+    // The statements: every memory row of the source says the new graph's
+    // id, and no other literal is changed.
+    let graph_ids: Vec<(&str, &str)> = statements
+        .n_quads
+        .lines()
+        .filter_map(|line| {
+            let (subject, rest) = line.split_once(&format!(" <{MNEMO}graphId> "))?;
+            Some((subject, rest.split(' ').next().unwrap()))
+        })
+        .collect();
+    assert_eq!(
+        graph_ids,
+        [
+            ("<urn:mnemosyne:local:graph:g-new:memory:2>", "\"g-new\""),
+            ("<urn:mnemosyne:local:graph:g-new:memory:1>", "\"g-new\""),
+            ("<urn:mnemosyne:local:graph:g-srcmemory/7>", "\"g-new\""),
+            ("<urn:x:other>", "\"g-other\""),
+            ("<urn:x:named>", "\"g-src\""),
+            ("<urn:x:plain>", "\"g-src\""),
+            ("<urn:x:typed>", "\"g-src\"@en"),
+            ("<urn:x:no-content>", "\"g-new\""),
+            ("<urn:x:second-one>", "\"g-new\""),
+        ]
+    );
+    assert!(
+        statements
+            .n_quads
+            .contains("<urn:mnemosyne:local:graph:g-new:memory:1> <urn:x:p> \"g-src\" .\n"),
+        "{}",
+        statements.n_quads
+    );
+    assert!(
+        statements.n_quads.contains(&format!(
+            "<{MNEMO}content> \"said \\\"g-src\\\"\\nagain\" .\n"
+        )),
+        "{}",
+        statements.n_quads
+    );
+    assert_eq!(statements.n_quads.lines().count(), archive.lines().count());
+}
+
+/// What the import can refuse from the statements alone, before it makes
+/// anything: text that is not N-Quads, and a statement in a graph the new
+/// graph reserves.
+#[test]
+fn statements_the_new_graph_cannot_hold_are_refused_when_read() {
+    let source = "urn:mnemosyne:user:u-src:graph:g-src";
+    let refused = |archive: String| {
+        archive_statements_for_graph(&archive, &test_manifest(), "g-new").unwrap_err()
+    };
+    assert_eq!(
+        refused(format!(
+            "<urn:x:s> <urn:x:p> <urn:x:o> <{source}:projection:memory> .\n"
+        )),
+        "The archive holds statements in the graph \
+         <urn:mnemosyne:user:u-src:graph:g-src:projection:memory>, a name reserved in the new \
+         graph (as <urn:mnemosyne:local:graph:g-new:projection:memory>: its main graph, a \
+         projection or a ledger). Nothing was imported."
+    );
+    for reserved in [
+        source.to_string(),
+        format!("{source}:ledger:fold"),
+        "urn:mnemosyne:local:graph:g-new:projection:song".to_string(),
+    ] {
+        assert!(
+            refused(format!("<urn:x:s> <urn:x:p> <urn:x:o> <{reserved}> .\n"))
+                .contains("a name reserved in the new graph"),
+            "{reserved}"
+        );
+    }
+    assert!(
+        refused("<urn:x:s> <urn:x:p> <urn:x:o> .\nnot a statement\n".to_string())
+            .starts_with("parse the archive's statements: "),
+    );
+    // A graph of the author's own, and the default graph: read.
+    let read = archive_statements_for_graph(
+        &format!("<urn:x:s> <urn:x:p> <urn:x:o> <{source}:user:rdf> .\n<urn:x:s> <urn:x:p> <urn:x:o> .\n"),
+        &test_manifest(),
+        "g-new",
+    )
+    .unwrap();
+    assert_eq!(read.n_quads.lines().count(), 2);
+}
+
 #[test]
 fn rewritten_names_the_import_refuses_in_any_new_graph() {
     use garden_lib::crdt_engine::import_archive_ops::archive_graph_name_is_refused;

@@ -78,7 +78,7 @@
     },
     "POST /graphs/{graph_id}/export": {
       "classification": "implemented",
-      "note": "Hosted graph export alias. format trig (the default) records a local job and exposes a TriG RDF dump through the graph job result facade. format archive returns the mnemosyne-graph-export .tar.gz that POST /graphs/import reads (workspace, live documents, the graph's statements with the memory statements stored in it) as the response body; its manifest names what was left out (the memory queue and projection among it), one runs per graph at a time (409), and a graph the import could not read whole is refused (422). Neither format carries attached files; artifact bundle export remains unsupported."
+      "note": "Hosted graph export alias. format trig (the default) records a local job and exposes a TriG RDF dump through the graph job result facade. format archive returns the mnemosyne-graph-export .tar.gz that POST /graphs/import reads (workspace, live documents, the graph's statements with its memories as mnemo:Memory rows, from which the import makes the new graph's memory queue) as the response body; its manifest names what was left out (archived memories, a witness's memories and the memory projection among it), one runs per graph at a time (409), and a graph the import could not read whole is refused (422). Neither format carries attached files; artifact bundle export remains unsupported."
     },
     "POST /graphs/{graph_id}/imports/rdf": {
       "classification": "implemented",

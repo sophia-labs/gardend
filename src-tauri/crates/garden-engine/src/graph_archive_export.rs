@@ -14,11 +14,15 @@
 //!
 //! # What is carried that is easy to miss
 //!
-//! - **Memory statements.** `remember` stores each memory as statements in
-//!   the graph (`mnemo:Memory` rows in the default graph). A graph's memories
-//!   are part of the graph, the TriG export gives them to the same caller,
-//!   and they travel in `graph.nq`, on purpose. Their literals travel as
-//!   written, so a row still says `mnemo:graphId "<source id>"` in the copy.
+//! - **Memories.** A graph's memories are part of the graph. `remember`
+//!   keeps each live memory of the graph's memory queue as statements too
+//!   (a `mnemo:Memory` row in the default graph, one statement for each
+//!   field of the queue's record), and those rows travel in `graph.nq`. The
+//!   import makes the new graph's memory queue from them and gives the rows
+//!   the new graph's id (`import_archive_ops::archive_statements_for_graph`),
+//!   so `recall`, `care` and `remember` work on the copy as on the source:
+//!   the same memories under the same numbers, and a new one numbered after
+//!   them. The manifest's `carried.memories` counts them.
 //! - **The workspace, whole.** `crdt/workspace.yjs` holds the titles and
 //!   places of the documents in the Trash, whose contents are left out.
 //! - **Comments.** Each is in its document's Y.Doc.
@@ -28,14 +32,28 @@
 //! The manifest's `left_out` names all of it, counted where counting is
 //! cheap: attached files and images (`includes_artifacts` is `false`), the
 //! contents of the documents in the Trash, restore points, document history,
-//! the memory queue and its archives (the file `recall` and
-//! `backfill_memory_projection` read: without it the copy holds the memory
-//! statements and can neither recall them nor rebuild the projection from
-//! them), every reserved graph of the store by name (the graph's own main
-//! graph, `:projection:*` with the memory projection, salience, song and the
-//! agent sessions among them, `:ledger:*`: the importer refuses statements
-//! in them, and rebuilds the workspace and document projections from the
-//! Y.Docs), and every other entry of the graph's folder, by name.
+//! archived memories (`archive_memories` moves them out of the queue's live
+//! records into its `archives` list, a file, and a document that lists
+//! them: they are not rows, and stay behind), every document whose content
+//! is in its record and in no Y.Doc (an archive carries a document as its
+//! Y.Doc and would hold such a one empty; the documents that list archived
+//! memories are written so, and are in no workspace, so the Trash does not
+//! take them: they are left out and named and do not stop the export),
+//! every reserved graph of the store by name (the graph's own
+//! main graph, `:projection:*`, `:ledger:*`: the importer refuses statements
+//! in them), and every other entry of the graph's folder, by name.
+//!
+//! Of the reserved graphs: the import rebuilds the workspace and document
+//! projections from the Y.Docs. The memory projection (`projection:memory`)
+//! is rebuilt on the copy by `backfill_memory_projection`, from the queue
+//! the import made, as claims that carry the backfill tag: what a memory's
+//! record held beyond its text (its sources, kind, tags, what it
+//! superseded) was in the projection only and does not travel. The
+//! memories of a witness (filed under an observer) are in no queue and no
+//! row, only in that witness's projection graph
+//! (`projection:memory:agent`): they do not travel. Salience, song, agent
+//! sessions and agent worlds are not carried, and nothing in the import
+//! rebuilds them.
 //!
 //! # What stops an export
 //!
@@ -377,11 +395,22 @@ fn write_graph_archive(
             .collect();
     document_ids.sort();
     document_ids.dedup();
+    let mut left_out = count_left_out(graph_dir, graph_id);
+    // A document whose content is in its record and in no Y.Doc stays
+    // behind, named: an archive carries a document as its Y.Doc and would
+    // hold this one empty. `archive_memories` writes the documents that list
+    // archived memories so.
+    document_ids.retain(|document_id| {
+        let stays_behind = content_is_in_no_ydoc(graph_dir, document_id);
+        if stays_behind {
+            left_out.documents_without_ydoc.push(document_id.clone());
+        }
+        !stays_behind
+    });
     if document_ids.len() + FIXED_MEMBERS > limits.max_files {
         return Err(too_many_files(document_ids.len(), limits));
     }
     refuse_unreadable_document_ids(&document_ids)?;
-    let left_out = count_left_out(graph_dir, graph_id);
 
     // The statements, spooled: their size must be known before their bytes.
     let mut spool = tempfile::tempfile()
@@ -389,7 +418,7 @@ fn write_graph_archive(
     let Spooled {
         statements: rdf_statement_count,
         bytes: rdf_bytes,
-        memory_statements,
+        memories,
         reserved,
     } = spool_statements(graph_dir, graph_id, &mut spool, limits)?;
 
@@ -436,13 +465,22 @@ fn write_graph_archive(
         "carried": {
             "documents": document_ids.len(),
             "statements": rdf_statement_count,
-            "memory_statements": memory_statements,
+            "memories": memories,
             "notes": {
-                "memory": "Memory statements stored in the graph (mnemo:Memory rows) travel in \
-                    graph.nq as statements, as written. What recall reads them through does not \
-                    travel: see left_out.memory_queue and left_out.reserved_graphs. The new \
-                    graph holds what was remembered and cannot recall it, and \
-                    backfill_memory_projection finds no queue there to file.",
+                "memory": "The graph's memories travel. Each live memory of its memory queue is \
+                    a mnemo:Memory row in graph.nq (carried.memories). Import graph makes the new \
+                    graph's memory queue from those rows and gives them the new graph's id, so \
+                    recall, care and remember work there: the same memories under the same \
+                    numbers, and a new one numbered after them. Not carried: the memory \
+                    projection (left_out.reserved_graphs, projection:memory), which \
+                    backfill_memory_projection rebuilds on the new graph from its queue, as \
+                    claims with the backfill tag and without what a memory's record held beyond \
+                    its text (sources, kind, tags, what it superseded); the memories of a \
+                    witness, filed under an observer (they are in no queue and no row, only in \
+                    left_out.reserved_graphs, projection:memory:agent), which do not travel; \
+                    archived memories (left_out.memory_archives), which stay in this graph \
+                    with the documents that list them (left_out.documents_without_ydoc); and a \
+                    queue record that has no row (left_out.memories_without_statements).",
                 "trash": "crdt/workspace.yjs is the whole workspace: it holds the titles and \
                     places of the documents in the Trash. Their contents are left out.",
                 "comments": "Each document's comments travel inside its Y.Doc, \
@@ -458,10 +496,19 @@ fn write_graph_archive(
                 "documents": left_out.history_documents,
                 "snapshots": left_out.history_snapshots,
             },
-            "memory_queue": {
-                "records": left_out.memory_records,
-                "archives": left_out.memory_archives,
+            "documents_without_ydoc": {
+                "count": left_out.documents_without_ydoc.len(),
+                "ids": left_out
+                    .documents_without_ydoc
+                    .iter()
+                    .take(DOCUMENTS_WITHOUT_YDOC_NAMED)
+                    .collect::<Vec<_>>(),
             },
+            "memory_archives": {
+                "archives": left_out.memory_archives,
+                "memories": left_out.archived_memories,
+            },
+            "memories_without_statements": left_out.memory_records.saturating_sub(memories),
             "reserved_graphs": reserved,
             "other_graph_files": left_out.other_graph_files,
         },
@@ -606,8 +653,13 @@ struct LeftOut {
     restore_points: Option<usize>,
     history_documents: usize,
     history_snapshots: usize,
+    /// Live records of the memory queue.
     memory_records: usize,
+    /// The queue's archives, and the memories in them.
     memory_archives: usize,
+    archived_memories: usize,
+    /// Live documents whose content is in their record and in no Y.Doc.
+    documents_without_ydoc: Vec<String>,
     other_graph_files: Vec<String>,
 }
 
@@ -687,15 +739,18 @@ fn count_left_out(graph_dir: &Path, graph_id: &str) -> LeftOut {
     left_out.restore_points = crate::time_travel_store::read_index(graph_dir, graph_id)
         .ok()
         .map(|index| index.entries.len());
-    // The memory queue (`geist_memory_store`: `memory/memory-queue.json`),
-    // read as plain JSON: the count of its records and of its archives.
-    if let Ok(queue) = crate::storage::read_json::<serde_json::Value>(
-        &graph_dir.join("memory").join("memory-queue.json"),
-    ) {
-        left_out.memory_records = queue["memories"]
-            .as_object()
-            .map_or(0, |records| records.len());
-        left_out.memory_archives = queue["archives"].as_array().map_or(0, Vec::len);
+    // The memory queue: its live records travel as memory rows; its
+    // archives do not.
+    if crate::geist_memory_store::memory_store_exists(graph_dir) {
+        if let Ok(queue) = crate::geist_memory_store::read_memory_store(graph_dir, graph_id) {
+            left_out.memory_records = queue.memories.len();
+            left_out.memory_archives = queue.archives.len();
+            left_out.archived_memories = queue
+                .archives
+                .iter()
+                .map(|archive| archive.memories.len())
+                .sum();
+        }
     }
     left_out.other_graph_files = entry_names(graph_dir)
         .into_iter()
@@ -742,11 +797,52 @@ fn require_ydoc_update(bytes: &[u8], what: &str) -> Result<(), GraphArchiveExpor
     })
 }
 
+/// The v1 full-state update of a Y.Doc nothing was ever written to.
+fn empty_ydoc_update() -> Vec<u8> {
+    yrs::Doc::new()
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default())
+}
+
+/// The most ids `left_out.documents_without_ydoc` names; its count is of all.
+const DOCUMENTS_WITHOUT_YDOC_NAMED: usize = 100;
+
+/// Whether a document's content is in its record and in no Y.Doc: its stored
+/// Y.Doc is missing, has no bytes or is the one nothing was ever written to;
+/// its record carries no inline Y.Doc; and its record has content. Such a
+/// document reads whole on this graph (from the record) and would be empty
+/// in an archive. A record that cannot be read answers `false`, and the
+/// export fails on it where it reads the document.
+fn content_is_in_no_ydoc(graph_dir: &Path, document_id: &str) -> bool {
+    let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, document_id);
+    // The size first: every other stored Y.Doc is longer than the empty one.
+    let stored_len = std::fs::metadata(&state_path).map_or(0, |metadata| metadata.len());
+    if stored_len > empty_ydoc_update().len() as u64 {
+        return false;
+    }
+    if stored_len > 0 && std::fs::read(&state_path).is_ok_and(|bytes| bytes != empty_ydoc_update())
+    {
+        return false;
+    }
+    let record_path = crate::graph_paths::documents_dir(graph_dir)
+        .join(document_id)
+        .join("document.json");
+    crate::storage::read_json::<DocumentRecord>(&record_path).is_ok_and(|record| {
+        record.ydoc_update_base64.is_empty()
+            && !(record.blocks.is_empty()
+                && record.body.trim().is_empty()
+                && record.tiptap_xml.trim().is_empty()
+                && record.tree.is_none())
+    })
+}
+
 /// One document's v1 full-state update: its sidecar; for a legacy record that
 /// predates sidecars, the record's inline update; for a record with neither
-/// and no content, an empty Y.Doc. A record that carries content and no
-/// Y.Doc state fails the export, as it fails a restore-point capture: an
-/// archive that silently held an empty document would be data loss at import.
+/// and no content, an empty Y.Doc. A stored Y.Doc that nothing was ever
+/// written to is no state either. A record that carries content and no
+/// Y.Doc state is not asked for here: `content_is_in_no_ydoc` left it out
+/// before. If one is met all the same the export fails: an archive would
+/// hold the document empty.
 fn document_state_bytes(
     graph_dir: &Path,
     graph_id: &str,
@@ -758,7 +854,7 @@ fn document_state_bytes(
     } else {
         Vec::new()
     };
-    if bytes.is_empty() {
+    if bytes.is_empty() || bytes == empty_ydoc_update() {
         let record_path = crate::graph_paths::documents_dir(graph_dir)
             .join(document_id)
             .join("document.json");
@@ -786,13 +882,10 @@ fn document_state_bytes(
             if !content_empty {
                 return Err(failed(format!(
                     "document {document_id} has content and no stored Y.Doc state; an archive \
-                     would hold it empty. Open the document once so its state is written, then \
-                     export again. Nothing was exported."
+                     would hold it empty. Nothing was exported."
                 )));
             }
-            bytes = yrs::Doc::new()
-                .transact()
-                .encode_state_as_update_v1(&StateVector::default());
+            bytes = empty_ydoc_update();
         }
     }
     require_ydoc_update(&bytes, &format!("document {document_id}"))?;
@@ -885,9 +978,10 @@ struct ReservedGraphs {
 
 /// The reserved graphs the manifest names even when the store holds none:
 /// the graph's own main graph, and what an agent's work fills.
-const RESERVED_ALWAYS_NAMED: [&str; 6] = [
+const RESERVED_ALWAYS_NAMED: [&str; 7] = [
     "main",
     "projection:memory",
+    "projection:memory:agent",
     "projection:salience",
     "projection:song",
     "projection:session",
@@ -896,13 +990,18 @@ const RESERVED_ALWAYS_NAMED: [&str; 6] = [
 
 /// The name `left_out.reserved_graphs` counts a reserved graph under: `main`
 /// for the graph's own IRI, else its kind and first segment
-/// (`projection:memory`, also for `…:projection:memory:agent:{id}`;
-/// `projection:document` for every document's; `ledger:fold`), and `profile`
-/// for the profile's graphs.
+/// (`projection:memory`; `projection:document` for every document's;
+/// `ledger:fold`), and `profile` for the profile's graphs. One kind is split
+/// in two: `projection:memory` is the commons memory projection, which the
+/// backfill rebuilds on a copy, and `projection:memory:agent` is every
+/// witness's own (`…:projection:memory:agent:{id}`), which nothing rebuilds.
 fn reserved_group(iri: &str, local_root: &str) -> String {
     let Some(rest) = iri.strip_prefix(local_root) else {
         return "profile".to_string();
     };
+    if rest.starts_with(":projection:memory:agent:") {
+        return "projection:memory:agent".to_string();
+    }
     let mut segments = rest.trim_start_matches(':').splitn(3, ':');
     match (segments.next(), segments.next()) {
         (Some(""), _) | (None, _) => "main".to_string(),
@@ -914,8 +1013,9 @@ fn reserved_group(iri: &str, local_root: &str) -> String {
 struct Spooled {
     statements: usize,
     bytes: u64,
-    /// `mnemo:Memory` rows among the statements carried.
-    memory_statements: usize,
+    /// The graph's memory rows among the statements carried: the subjects
+    /// the importer makes the new graph's memory queue from.
+    memories: usize,
     reserved: BTreeMap<String, ReservedGraphs>,
 }
 
@@ -966,10 +1066,45 @@ impl SourceIdentity {
     }
 }
 
-fn is_memory_row(quad: &Quad) -> bool {
-    quad.predicate.as_str() == crate::runtime_config::RDF_TYPE
-        && matches!(&quad.object, Term::NamedNode(class)
-            if class.as_str().strip_prefix(crate::runtime_config::MNEMO_NS) == Some("Memory"))
+/// The graph's memory rows, counted as the statements go by: the subjects
+/// of the default graph that are a `mnemo:Memory` and say
+/// `mnemo:graphId "<this graph's id>"`. It is the importer's own rule
+/// (`import_archive_ops::archive_statements_for_graph`), so the count is of
+/// the memories the new graph will be given.
+#[derive(Default)]
+struct MemoryRows {
+    typed: HashSet<String>,
+    of_this_graph: HashSet<String>,
+}
+
+impl MemoryRows {
+    fn see(&mut self, quad: &Quad, graph_id: &str) {
+        use crate::runtime_config::{MNEMO_NS, RDF_TYPE};
+        let (GraphName::DefaultGraph, NamedOrBlankNode::NamedNode(subject)) =
+            (&quad.graph_name, &quad.subject)
+        else {
+            return;
+        };
+        let predicate = quad.predicate.as_str();
+        if predicate == RDF_TYPE {
+            if matches!(&quad.object, Term::NamedNode(class)
+                if class.as_str().strip_prefix(MNEMO_NS) == Some("Memory"))
+            {
+                self.typed.insert(subject.as_str().to_string());
+            }
+        } else if predicate.strip_prefix(MNEMO_NS) == Some("graphId")
+            && matches!(&quad.object, Term::Literal(literal)
+                if literal.value() == graph_id
+                    && literal.language().is_none()
+                    && literal.datatype() == oxigraph::model::vocab::xsd::STRING)
+        {
+            self.of_this_graph.insert(subject.as_str().to_string());
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.typed.intersection(&self.of_this_graph).count()
+    }
 }
 
 /// Write the graph's own statements to `spool` as N-Quads in source
@@ -996,7 +1131,7 @@ fn spool_statements(
         return Ok(Spooled {
             statements: 0,
             bytes: 0,
-            memory_statements: 0,
+            memories: 0,
             reserved,
         });
     }
@@ -1007,7 +1142,8 @@ fn spool_statements(
         written: 0,
         limit: limits.max_extracted_bytes,
     });
-    let (mut count, mut memory_statements) = (0usize, 0usize);
+    let mut count = 0usize;
+    let mut memory_rows = MemoryRows::default();
     let over_limit = |error: &std::io::Error| error.to_string().contains(SPOOL_LIMIT_REACHED);
     // The graph the walk is in, and where its statements go. The store
     // yields a graph's statements together; the set keeps the count of
@@ -1032,9 +1168,7 @@ fn spool_statements(
             reserved.entry(group.clone()).or_default().statements += 1;
             continue;
         }
-        if is_memory_row(&quad) {
-            memory_statements += 1;
-        }
+        memory_rows.see(&quad, graph_id);
         let quad = identity.quad(quad).map_err(failed)?;
         serializer.serialize_quad(&quad).map_err(|error| {
             if over_limit(&error) {
@@ -1075,7 +1209,7 @@ fn spool_statements(
     Ok(Spooled {
         statements: count,
         bytes: written,
-        memory_statements,
+        memories: memory_rows.count(),
         reserved,
     })
 }

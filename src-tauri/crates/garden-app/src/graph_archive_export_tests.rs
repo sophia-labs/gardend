@@ -26,7 +26,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1320,17 +1320,180 @@ fn holds(bytes: &[u8], text: &str) -> bool {
         .any(|window| window == text.as_bytes())
 }
 
-/// 2. A graph's memories are part of the graph. `remember` stores each as
-/// statements in the graph (`mnemo:Memory`), and those travel in `graph.nq`,
-/// on purpose: the TriG export gives them to the same caller. What does not
-/// travel is everything `recall` reads them through: the memory queue (a
-/// file of the graph's folder) and the memory projection (a reserved graph).
-/// So the copy holds what was remembered, as statements, and cannot recall
-/// it; and `backfill_memory_projection`, which files the queue into the
-/// projection, finds no queue on the copy. The manifest says all of this.
+const MNEMO: &str = "https://mnemosyne.local/ns#";
+
+/// The flat memory rows of `graph`: every subject of its default graph that
+/// is a `mnemo:Memory`, with what each predicate says of it.
+fn memory_rows(
+    state: &Arc<LoopbackState>,
+    graph: &str,
+) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
+    let (authored, _) = statements(state, graph);
+    let is_memory = |subject: &str| {
+        authored.iter().any(|statement| {
+            statement[0] == "DEFAULT"
+                && statement[1] == subject
+                && statement[2] == "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+                && statement[3] == format!("<{MNEMO}Memory>")
+        })
+    };
+    let mut rows: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for statement in &authored {
+        if statement[0] == "DEFAULT" && is_memory(&statement[1]) {
+            rows.entry(statement[1].clone())
+                .or_default()
+                .entry(statement[2].clone())
+                .or_default()
+                .insert(statement[3].clone());
+        }
+    }
+    rows
+}
+
+/// Every memory row of `graph` is one memory of that graph: one content, one
+/// number, and the graph's own id.
+fn assert_memory_rows_are_whole(state: &Arc<LoopbackState>, graph: &str, expected: &[u64]) {
+    let rows = memory_rows(state, graph);
+    let subjects: Vec<String> = expected
+        .iter()
+        .map(|number| format!("<{}:memory:{number}>", crate::rdf::graph_subject(graph)))
+        .collect();
+    assert_eq!(
+        rows.keys().cloned().collect::<Vec<_>>(),
+        {
+            let mut sorted = subjects.clone();
+            sorted.sort();
+            sorted
+        },
+        "the memory rows of {graph}: {rows:#?}"
+    );
+    for (subject, row) in &rows {
+        for predicate in [
+            "content",
+            "memoryNumber",
+            "blockId",
+            "lastActiveAt",
+            "graphId",
+        ] {
+            let values = row.get(&format!("<{MNEMO}{predicate}>"));
+            assert_eq!(
+                values.map_or(0, BTreeSet::len),
+                1,
+                "{subject} has one {predicate} in {graph}: {rows:#?}"
+            );
+        }
+        assert_eq!(
+            row[&format!("<{MNEMO}graphId>")],
+            BTreeSet::from([format!("\"{graph}\"")]),
+            "{subject} is a memory of {graph}: {rows:#?}"
+        );
+    }
+}
+
+async fn remember(state: &Arc<LoopbackState>, graph: &str, content: &str) -> Value {
+    let remembered = tool(
+        state,
+        "remember",
+        json!({ "graphId": graph, "content": content, "block_ids": ["b-row-three"] }),
+    )
+    .await;
+    assert_eq!(remembered["ok"], true, "{remembered}");
+    remembered
+}
+
+/// What `recall` answers for `graph`, newest first, up to a hundred.
+async fn recalled(state: &Arc<LoopbackState>, graph: &str) -> Value {
+    let recall = tool(state, "recall", json!({ "graphId": graph, "limit": 100 })).await;
+    assert_eq!(recall["source"], "local-memory-store", "{recall}");
+    recall["memories"].clone()
+}
+
+fn contents(memories: &Value) -> BTreeSet<String> {
+    memories
+        .as_array()
+        .unwrap_or_else(|| panic!("memories: {memories}"))
+        .iter()
+        .map(|memory| memory["content"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `graph`'s statements are what they were, and where they are not, which.
+fn assert_statements_unchanged(
+    state: &Arc<LoopbackState>,
+    graph: &str,
+    before: &(BTreeSet<Statement>, BTreeSet<Statement>),
+) {
+    let now = statements(state, graph);
+    for (what, was, is) in [
+        ("authored", &before.0, &now.0),
+        ("derived", &before.1, &now.1),
+    ] {
+        let gone: Vec<&Statement> = was.difference(is).collect();
+        let new: Vec<&Statement> = is.difference(was).collect();
+        assert!(
+            gone.is_empty() && new.is_empty(),
+            "{graph}'s {what} statements changed.\ngone: {gone:#?}\nnew: {new:#?}"
+        );
+    }
+}
+
+fn memory_queue_file(state: &Arc<LoopbackState>, graph: &str) -> Option<Vec<u8>> {
+    std::fs::read(graph_dir(state, graph).join("memory/memory-queue.json")).ok()
+}
+
+/// 2A. A memory made on a copy is a memory of its own. `remember` numbers a
+/// graph's memories from its queue and names each row
+/// `<graph>:memory:{number}`; an imported row has that same name under the
+/// copy. So the copy must know the memories it was given before it makes
+/// one: otherwise its first memory takes the subject of the first imported
+/// one, and that subject says two things.
 #[test]
-fn memories_travel_as_statements_and_the_copy_cannot_recall_them() {
-    const MEMORY: &str = "The Bramley stands in row three.";
+fn a_memory_made_on_the_copy_gets_a_subject_of_its_own() {
+    const OLD: &str = "The Bramley stands in row three.";
+    const NEW: &str = "The copy has a quince by the gate.";
+    with_gardend("memory-collision", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            remember(&state, SOURCE, OLD).await;
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+
+            let made = remember(&state, COPY, NEW).await;
+            let rows = memory_rows(&state, COPY);
+            let recall = recalled(&state, COPY).await;
+            eprintln!(
+                "after remember on the copy ({made}):\nmemory rows of the copy: {rows:#?}\n\
+                 recall on the copy: {recall:#}"
+            );
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2]);
+            assert_eq!(
+                contents(&recall),
+                BTreeSet::from([OLD.to_string(), NEW.to_string()]),
+                "the copy recalls the memory it was given and the one it made: {recall:#}"
+            );
+        });
+    });
+}
+
+/// 2. A graph's memories are part of the graph, and work on a copy of it.
+///
+/// `remember` keeps a memory in three places: the memory queue (a file of
+/// the graph's folder, which `recall`, `care` and the backfill read), the
+/// flat rows made from the queue (`mnemo:Memory` statements in the default
+/// graph), and the memory projection (a reserved graph). An archive carries
+/// the rows. The import makes the copy's queue from them and gives the rows
+/// the copy's id, so on the copy `recall` answers what the source's does,
+/// `backfill_memory_projection` files them into the copy's projection, and a
+/// new memory is numbered after them. The same holds for a copy of the copy.
+/// The source is not touched by any of it.
+#[test]
+fn memories_are_recalled_on_the_copy_and_on_its_copy() {
+    const COPY_OF_COPY: &str = "copse-1224";
+    const FIRST: &str = "The Bramley stands in row three.";
+    const SECOND: &str = "The Egremont Russet keeps until March.";
+    const THIRD: &str = "The copy has a quince by the gate.";
+    const FOURTH: &str = "The copy's copy lost its medlar to the frost.";
     with_gardend("memory", |state, _scratch| {
         crate::app_runtime::async_runtime::block_on(async {
             tool(
@@ -1340,36 +1503,36 @@ fn memories_travel_as_statements_and_the_copy_cannot_recall_them() {
                     "content": "Rows and trees." }),
             )
             .await;
-            let remembered = tool(
-                &state,
-                "remember",
-                json!({ "graphId": SOURCE, "content": MEMORY, "block_ids": ["b-row-three"] }),
-            )
-            .await;
-            assert_eq!(remembered["ok"], true, "{remembered}");
-            let recalled = tool(
-                &state,
-                "recall",
-                json!({ "graphId": SOURCE, "query": "Bramley" }),
-            )
-            .await;
-            assert!(recalled.to_string().contains(MEMORY), "{recalled}");
-
+            remember(&state, SOURCE, FIRST).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            remember(&state, SOURCE, SECOND).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            // The first is cared for, so its last activity is later than its
+            // making: the two dates of a memory are both carried.
+            let cared = tool(&state, "care", json!({ "graphId": SOURCE, "numbers": [1] })).await;
+            assert_eq!(cared["cared"], json!([1]), "{cared}");
+            let source_recall = recalled(&state, SOURCE).await;
+            assert_eq!(
+                source_recall.as_array().unwrap().len(),
+                2,
+                "{source_recall}"
+            );
+            assert_ne!(
+                source_recall[0]["createdAt"], source_recall[0]["lastActive"],
+                "{source_recall:#}"
+            );
+            let source_statements = statements(&state, SOURCE);
+            let source_queue = memory_queue_file(&state, SOURCE).expect("the source's queue");
             let exported = export_archive(&state, SOURCE).await;
             assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
             let archive = members(&exported.body);
             let n_quads =
                 String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
             assert!(
-                n_quads.contains(MEMORY) && n_quads.contains("https://mnemosyne.local/ns#Memory"),
-                "the memory is a statement of the graph, and travels:\n{n_quads}"
+                n_quads.contains(FIRST) && n_quads.contains(&format!("{MNEMO}Memory")),
+                "the memories are statements of the graph, and travel:\n{n_quads}"
             );
             let manifest = manifest_of(&archive);
-            assert_eq!(manifest["carried"]["memory_statements"], 1, "{manifest:#}");
-            assert_eq!(
-                manifest["left_out"]["memory_queue"]["records"], 1,
-                "{manifest:#}"
-            );
             assert!(
                 manifest["left_out"]["reserved_graphs"]["projection:memory"]["statements"]
                     .as_u64()
@@ -1377,74 +1540,446 @@ fn memories_travel_as_statements_and_the_copy_cannot_recall_them() {
                 "the memory projection is left out, counted: {manifest:#}"
             );
 
+            // ── The copy ────────────────────────────────────────────────
             let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
             assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
 
-            // What the copy holds: the memory, as a statement.
-            let (copy_authored, copy_derived) = statements(&state, COPY);
-            let memory_rows: Vec<&Statement> = copy_authored
-                .iter()
-                .chain(&copy_derived)
-                .filter(|statement| statement[3].contains(MEMORY))
-                .collect();
-            assert_eq!(
-                memory_rows.len(),
-                1,
-                "the copy holds the memory once, as a statement: {memory_rows:#?}"
-            );
-            assert_eq!(
-                memory_rows[0][2], "<https://mnemosyne.local/ns#content>",
-                "{memory_rows:#?}"
-            );
+            // 1. `recall` on the copy answers what it answers on the source:
+            // every field of every memory (number, text, block, both dates).
+            let copy_recall = recalled(&state, COPY).await;
+            assert_eq!(copy_recall, source_recall);
+            assert_eq!(imported["memories_restored"], 2, "{imported:#}");
+            assert_eq!(manifest["carried"]["memories"], 2, "{manifest:#}");
+            let second = tool(&state, "recall", json!({ "graphId": COPY, "number": 2 })).await;
+            assert_eq!(second["memories"][0]["content"], SECOND, "{second}");
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2]);
 
-            // It is in the copy's default graph, under the copy's name, and
-            // its literals are as written: the row still says the source's
-            // id, so the engine's own rewrite of memory rows (keyed on that
-            // literal) will not find it under the copy's.
-            assert_eq!(memory_rows[0][0], "DEFAULT", "{memory_rows:#?}");
-            assert_eq!(
-                memory_rows[0][1],
-                format!("<{}:memory:1>", crate::rdf::graph_subject(COPY))
-            );
-            assert!(
-                copy_authored
+            // 2. The backfill files them into the copy's memory projection,
+            // which the archive did not carry.
+            let projection = |graph: &str| {
+                let name = format!("<{}:projection:memory>", crate::rdf::graph_subject(graph));
+                statements(&state, graph)
+                    .1
                     .iter()
-                    .any(|statement| statement[1] == memory_rows[0][1]
-                        && statement[2] == "<https://mnemosyne.local/ns#graphId>"
-                        && statement[3] == format!("\"{SOURCE}\"")),
-                "{copy_authored:#?}"
-            );
-            // What the copy cannot do: recall it. Not at once, and not after
-            // the backfill, which has no queue to file.
-            let copy_recall = tool(
-                &state,
-                "recall",
-                json!({ "graphId": COPY, "query": "Bramley" }),
-            )
-            .await;
-            assert!(!copy_recall.to_string().contains(MEMORY), "{copy_recall}");
+                    .filter(|statement| statement[0] == name)
+                    .count()
+            };
+            assert_eq!(projection(COPY), 0, "the projection is not carried");
             let backfill = tool(
                 &state,
                 "backfill_memory_projection",
                 json!({ "graphId": COPY }),
             )
             .await;
-            assert_eq!(backfill["scanned"], 0, "{backfill}");
-            let after = tool(
+            assert_eq!(
+                (&backfill["ok"], &backfill["scanned"], &backfill["ingested"]),
+                (&json!(true), &json!(2), &json!(2)),
+                "{backfill}"
+            );
+            assert!(projection(COPY) > 0, "the backfill built the projection");
+            let again = tool(
                 &state,
-                "recall",
-                json!({ "graphId": COPY, "query": "Bramley" }),
+                "backfill_memory_projection",
+                json!({ "graphId": COPY }),
             )
             .await;
-            assert!(!after.to_string().contains(MEMORY), "{after}");
-            // The source still recalls it.
-            let source = tool(
+            assert_eq!(
+                (&again["ingested"], &again["skippedExisting"]),
+                (&json!(0), &json!(2)),
+                "{again}"
+            );
+
+            // 3. A new memory on the copy is numbered after the ones it was
+            // given, has a subject of its own, and all three are recalled.
+            remember(&state, COPY, THIRD).await;
+            let copy_recall = recalled(&state, COPY).await;
+            assert_eq!(
+                contents(&copy_recall),
+                BTreeSet::from([FIRST.to_string(), SECOND.to_string(), THIRD.to_string()]),
+                "{copy_recall:#}"
+            );
+            assert_eq!(copy_recall[0]["content"], THIRD, "{copy_recall:#}");
+            assert_eq!(copy_recall[0]["number"], 3, "{copy_recall:#}");
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2, 3]);
+            // And one it was given can be cared for there: it comes first.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let cared = tool(&state, "care", json!({ "graphId": COPY, "numbers": [2] })).await;
+            assert_eq!(cared["cared"], json!([2]), "{cared}");
+            let copy_recall = recalled(&state, COPY).await;
+            assert_eq!(copy_recall[0]["content"], SECOND, "{copy_recall:#}");
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2, 3]);
+
+            // 4. The source is untouched: its statements, its queue, its
+            // recall.
+            assert_statements_unchanged(&state, SOURCE, &source_statements);
+            assert_eq!(memory_queue_file(&state, SOURCE).unwrap(), source_queue);
+            assert_eq!(recalled(&state, SOURCE).await, source_recall);
+
+            // ── The copy of the copy ────────────────────────────────────
+            let copy_queue = memory_queue_file(&state, COPY).expect("the copy's queue");
+            let exported = export_archive(&state, COPY).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            // Taken after the export. An export flushes what the graph has
+            // pending, as a duplicate does; on this graph, made by an import,
+            // that moved the graph record's date, and with it the two
+            // statements the store derives from that date. (The source's
+            // statements are compared from before its export, above.)
+            let copy_statements = statements(&state, COPY);
+            let (status, imported) =
+                import_archive(&state, &exported.body, COPY_OF_COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            assert_eq!(recalled(&state, COPY_OF_COPY).await, copy_recall);
+            assert_eq!(
+                manifest_of(&members(&exported.body))["carried"]["memories"],
+                3
+            );
+            assert_memory_rows_are_whole(&state, COPY_OF_COPY, &[1, 2, 3]);
+
+            // Here the new memory is made before the backfill is run.
+            remember(&state, COPY_OF_COPY, FOURTH).await;
+            let backfill = tool(
                 &state,
-                "recall",
-                json!({ "graphId": SOURCE, "query": "Bramley" }),
+                "backfill_memory_projection",
+                json!({ "graphId": COPY_OF_COPY }),
             )
             .await;
-            assert!(source.to_string().contains(MEMORY), "{source}");
+            eprintln!("backfill on the copy's copy, after a remember there: {backfill}");
+            assert_eq!(
+                (&backfill["ok"], &backfill["scanned"]),
+                (&json!(true), &json!(4)),
+                "{backfill}"
+            );
+            let last_recall = recalled(&state, COPY_OF_COPY).await;
+            assert_eq!(
+                contents(&last_recall),
+                BTreeSet::from([
+                    FIRST.to_string(),
+                    SECOND.to_string(),
+                    THIRD.to_string(),
+                    FOURTH.to_string()
+                ]),
+                "{last_recall:#}"
+            );
+            assert_eq!(last_recall[0]["number"], 4, "{last_recall:#}");
+            assert_memory_rows_are_whole(&state, COPY_OF_COPY, &[1, 2, 3, 4]);
+            // The copy and the source are untouched by the second round.
+            assert_statements_unchanged(&state, COPY, &copy_statements);
+            assert_eq!(memory_queue_file(&state, COPY).unwrap(), copy_queue);
+            assert_eq!(recalled(&state, COPY).await, copy_recall);
+            assert_statements_unchanged(&state, SOURCE, &source_statements);
+            assert_eq!(recalled(&state, SOURCE).await, source_recall);
+        });
+    });
+}
+
+/// 2B. What of a graph's memories does not travel, and is counted.
+///
+/// Archived memories (`archive_memories`) are not rows: they leave the
+/// queue's live records for its `archives` list, a file under
+/// `memory/archives/`, and a document that lists them. That document's
+/// content is in its record only (its stored Y.Doc is empty), so an archive
+/// has nothing to carry it in: it stays behind too, named with the documents
+/// that have no Y.Doc. The manifest counts the archives and their memories.
+/// The copy recalls the memories that were live, and numbers its next one
+/// after the highest of those.
+///
+/// The memory of a witness (filed under an observer) is in no queue and no
+/// row, only in that witness's projection graph, which is reserved: the
+/// manifest counts that graph, and the copy has nothing for the witness to
+/// recall.
+#[test]
+fn archived_and_witnessed_memories_stay_behind_and_are_counted() {
+    const WITNESS: &str = "agent-0123456789abcdef";
+    const WITNESSED: &str = "Only the keeper saw the hornets in the Bramley.";
+    const KEPT: &str = "The Bramley stands in row three.";
+    const ARCHIVED: [&str; 2] = [
+        "The Egremont Russet keeps until March.",
+        "The Worcester Pearmain is first to ripen.",
+    ];
+    with_gardend("memory-archives", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            remember(&state, SOURCE, KEPT).await;
+            for memory in ARCHIVED {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                remember(&state, SOURCE, memory).await;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            // The oldest is the most recently active, so it is the one kept.
+            tool(&state, "care", json!({ "graphId": SOURCE, "numbers": [1] })).await;
+            let archived = tool(
+                &state,
+                "archive_memories",
+                json!({ "graphId": SOURCE, "keep": 1 }),
+            )
+            .await;
+            assert_eq!(archived["archived"], 2, "{archived}");
+            let archive_document = archived["archiveDocId"].as_str().unwrap().to_string();
+            let witnessed = tool(
+                &state,
+                "remember",
+                json!({ "graphId": SOURCE, "content": WITNESSED, "block_ids": ["b-hornets"],
+                    "observer_agent_id": WITNESS }),
+            )
+            .await;
+            assert_eq!(witnessed["ok"], true, "{witnessed}");
+            let witness_recall = |graph: &'static str| {
+                let state = state.clone();
+                async move {
+                    tool(
+                        &state,
+                        "recall",
+                        json!({ "graphId": graph, "observer_agent_id": WITNESS }),
+                    )
+                    .await
+                }
+            };
+            assert!(
+                witness_recall(SOURCE).await.to_string().contains(WITNESSED),
+                "the witness recalls it on the source"
+            );
+
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            let manifest = manifest_of(&archive);
+            eprintln!(
+                "members: {:?}\nmanifest: {manifest:#}",
+                member_names(&archive)
+            );
+            let n_quads =
+                String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
+            for memory in ARCHIVED {
+                assert!(
+                    !n_quads.contains(&format!("{MNEMO}content> \"{memory}\"")),
+                    "an archived memory is not a memory row:\n{n_quads}"
+                );
+            }
+
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            let copy_recall = recalled(&state, COPY).await;
+            assert_eq!(contents(&copy_recall), BTreeSet::from([KEPT.to_string()]));
+            assert_eq!(copy_recall, recalled(&state, SOURCE).await);
+            assert_eq!(manifest["carried"]["memories"], 1, "{manifest:#}");
+            assert_eq!(
+                manifest["left_out"]["memory_archives"],
+                json!({ "archives": 1, "memories": 2 }),
+                "{manifest:#}"
+            );
+            assert_eq!(
+                manifest["left_out"]["documents_without_ydoc"],
+                json!({ "count": 1, "ids": [archive_document] }),
+                "{manifest:#}"
+            );
+            assert_eq!(manifest["carried"]["documents"], 0, "{manifest:#}");
+            assert_eq!(
+                member_names(&archive),
+                ["manifest.json", "graph.nq", "crdt/workspace.yjs"]
+            );
+            assert_eq!(manifest["left_out"]["memories_without_statements"], 0);
+            let witness_graphs =
+                &manifest["left_out"]["reserved_graphs"]["projection:memory:agent"];
+            assert_eq!(witness_graphs["graphs"], 1, "{manifest:#}");
+            assert!(
+                witness_graphs["statements"].as_u64().unwrap() > 0,
+                "{manifest:#}"
+            );
+            assert!(!n_quads.contains(WITNESSED), "{n_quads}");
+            let copy_witness = witness_recall(COPY).await;
+            assert_eq!(copy_witness["count"], 0, "{copy_witness}");
+            // The document that lists the archived memories reads on the
+            // source, from its record, and is not in the copy: not as an
+            // empty document either.
+            let listed = document_text(&state, SOURCE, &archive_document).await;
+            for memory in ARCHIVED {
+                assert!(listed.to_string().contains(memory), "{listed}");
+            }
+            assert!(
+                !graph_dir(&state, COPY)
+                    .join("documents")
+                    .join(&archive_document)
+                    .exists(),
+                "the archive document stays behind"
+            );
+
+            // The source would number its next memory 4. The copy was given
+            // one memory, number 1, and numbers its next one 2.
+            remember(&state, COPY, "The copy has a quince by the gate.").await;
+            let copy_recall = recalled(&state, COPY).await;
+            assert_eq!(copy_recall[0]["number"], 2, "{copy_recall:#}");
+            assert_memory_rows_are_whole(&state, COPY, &[1, 2]);
+        });
+    });
+}
+
+/// A document whose content is in its record and in no Y.Doc is left out of
+/// the archive and named in the manifest. An archive carries a document as
+/// its Y.Doc, so it would carry this one empty, and the copy would have an
+/// empty document where the source reads a full one. The stored Y.Doc of
+/// such a document is missing, or is the one nothing was ever written to.
+/// The memory archive writes its documents so (a record with the content, an
+/// empty stored Y.Doc), and it is that writer that makes the document here.
+/// It is left out and not refused because a refusal would leave the caller
+/// nothing to do: the document is in no workspace, so it cannot be put in
+/// the Trash (the route answers that there is no such document).
+#[test]
+fn a_document_whose_content_is_in_no_ydoc_is_left_out_and_named() {
+    const LEDGER: &str = "ledger-of-windfalls";
+    const LINE: &str = "Forty pounds of Bramleys under the east wall.";
+    with_gardend("no-ydoc", |state, _scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            tool(
+                &state,
+                "write_document",
+                json!({ "graphId": SOURCE, "documentId": "apple", "title": "Apple",
+                    "content": "Rows and trees." }),
+            )
+            .await;
+            crate::geist_memory_archive::write_memory_archive_document(
+                &graph_dir(&state, SOURCE),
+                SOURCE,
+                LEDGER,
+                "1798217611084",
+                0,
+                &[crate::geist_memory_store::LocalMemoryRecord {
+                    number: 1,
+                    block_id: "memory-1".into(),
+                    content: LINE.into(),
+                    created_at: "1798217611084".into(),
+                    last_active: "1798217611084".into(),
+                }],
+            )
+            .unwrap();
+            let read = document_text(&state, SOURCE, LEDGER).await;
+            assert!(read.to_string().contains(LINE), "{read}");
+            let trashed = request(
+                &state,
+                "DELETE",
+                &format!("/navigation/{SOURCE}/documents/{LEDGER}"),
+                Some(MASTER),
+                "application/json",
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(trashed.status, StatusCode::NOT_FOUND, "{}", trashed.text());
+
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            assert_eq!(
+                member_names(&archive),
+                [
+                    "manifest.json",
+                    "graph.nq",
+                    "crdt/workspace.yjs",
+                    "crdt/documents/apple.yjs"
+                ],
+                "the document is not carried empty"
+            );
+            let manifest = manifest_of(&archive);
+            assert_eq!(
+                manifest["left_out"]["documents_without_ydoc"],
+                json!({ "count": 1, "ids": [LEDGER] }),
+                "{manifest:#}"
+            );
+            assert_eq!(manifest["document_count"], 1, "{manifest:#}");
+            assert_eq!(manifest["carried"]["documents"], 1, "{manifest:#}");
+
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            assert!(
+                !graph_dir(&state, COPY)
+                    .join("documents")
+                    .join(LEDGER)
+                    .exists(),
+                "the copy has no empty document in its place"
+            );
+        });
+    });
+}
+
+/// `archive` with its statements replaced, packed again as the exporter
+/// packs it (ustar, gzip).
+fn with_statements(archive: &[(String, Vec<u8>)], n_quads: &str) -> Vec<u8> {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    for (path, bytes) in archive {
+        let bytes = if path == "graph.nq" {
+            n_quads.as_bytes()
+        } else {
+            bytes.as_slice()
+        };
+        let mut header = tar::Header::new_ustar();
+        header.set_path(path).unwrap();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append(&header, bytes).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// An archive whose statements the import refuses is refused before the new
+/// graph is made: nothing is left behind under the id that was asked for,
+/// and the same id can be used again at once. The two refusals that can be
+/// known from the statements alone: text that is not N-Quads, and a
+/// statement in a graph the new graph reserves.
+#[test]
+fn an_archive_whose_statements_are_refused_leaves_no_graph_behind() {
+    with_gardend("refused-import", |state, scratch| {
+        crate::app_runtime::async_runtime::block_on(async {
+            plant(&state, &scratch).await;
+            let exported = export_archive(&state, SOURCE).await;
+            assert_eq!(exported.status, StatusCode::OK, "{}", exported.text());
+            let archive = members(&exported.body);
+            let n_quads =
+                String::from_utf8(member(&archive, "graph.nq").unwrap().to_vec()).unwrap();
+            let graphs_dir = graph_dir(&state, SOURCE).parent().unwrap().to_path_buf();
+            let graph_ids = |state: &Arc<LoopbackState>| -> Vec<String> {
+                crate::graph_service::list_graphs(state.app.clone())
+                    .unwrap()
+                    .into_iter()
+                    .map(|graph| graph.graph_id)
+                    .collect()
+            };
+
+            let reserved = format!(
+                "{n_quads}<urn:example:s> <urn:example:p> \"o\" \
+                 <urn:mnemosyne:user:default:graph:{SOURCE}:projection:memory> .\n"
+            );
+            let not_statements = format!("{n_quads}this is not a statement\n");
+            for (what, statements, says) in [
+                ("a reserved graph", reserved, "reserved"),
+                ("text that is not N-Quads", not_statements, "statements"),
+            ] {
+                let started = std::time::Instant::now();
+                let (status, result) =
+                    import_archive(&state, &with_statements(&archive, &statements), COPY, None)
+                        .await;
+                eprintln!(
+                    "{what}: {status:?} after {:?}: {}",
+                    started.elapsed(),
+                    result["error"]
+                );
+                assert!(matches!(status, LocalJobStatus::Failed), "{what}: {result}");
+                assert!(
+                    result["error"].to_string().contains(says),
+                    "{what}: the refusal says why: {result}"
+                );
+                assert_eq!(graph_ids(&state), [SOURCE], "{what}: no graph was made");
+                assert!(
+                    !graphs_dir.join(COPY).exists(),
+                    "{what}: nothing is left under the id"
+                );
+            }
+
+            // The id is free: the archive as it was exported imports under it.
+            let (status, imported) = import_archive(&state, &exported.body, COPY, None).await;
+            assert!(matches!(status, LocalJobStatus::Succeeded), "{imported}");
+            assert_eq!(graph_ids(&state), [COPY, SOURCE]);
         });
     });
 }
@@ -1502,8 +2037,10 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
                 [
                     "attached_files",
                     "document_history",
+                    "documents_without_ydoc",
                     "images",
-                    "memory_queue",
+                    "memories_without_statements",
+                    "memory_archives",
                     "other_graph_files",
                     "reserved_graphs",
                     "restore_points",
@@ -1520,10 +2057,14 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
                 ["documents", "snapshots"]
             );
             assert_eq!(
-                sorted_keys(&left_out["memory_queue"]),
-                ["archives", "records"]
+                left_out["memory_archives"],
+                json!({ "archives": 0, "memories": 0 })
             );
-            assert_eq!(left_out["memory_queue"]["records"], 1);
+            assert_eq!(left_out["memories_without_statements"], 0);
+            assert_eq!(
+                left_out["documents_without_ydoc"],
+                json!({ "count": 0, "ids": [] })
+            );
 
             // Every reserved graph of the store is accounted for, by name;
             // the ones an agent's work fills are named even when empty.
@@ -1531,6 +2072,7 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
             for name in [
                 "main",
                 "projection:memory",
+                "projection:memory:agent",
                 "projection:salience",
                 "projection:song",
                 "projection:session",
@@ -1597,12 +2139,12 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
             let carried = &manifest["carried"];
             assert_eq!(
                 sorted_keys(carried),
-                ["documents", "memory_statements", "notes", "statements"],
+                ["documents", "memories", "notes", "statements"],
                 "{manifest:#}"
             );
             assert_eq!(carried["documents"], 3);
             assert_eq!(carried["statements"], manifest["rdf_triple_count"]);
-            assert_eq!(carried["memory_statements"], 1);
+            assert_eq!(carried["memories"], 1);
             assert_eq!(
                 sorted_keys(&carried["notes"]),
                 ["comments", "memory", "trash"]
@@ -1647,6 +2189,8 @@ fn the_manifest_names_what_is_left_out_and_what_travels_unseen() {
                 ("trash", "Trash"),
                 ("comments", "comments"),
                 ("memory", "recall"),
+                ("memory", "backfill_memory_projection"),
+                ("memory", "witness"),
             ] {
                 assert!(
                     carried["notes"][note]
