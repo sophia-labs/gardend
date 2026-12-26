@@ -33,9 +33,9 @@
 //! writer exactly as before (holding the source gate, so a concurrent first
 //! `source_pull` checkpoints either before the write or after it).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::app_runtime::Manager;
 use oxigraph::io::{RdfFormat, RdfParser};
@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 
 use super::{
     acquire_source_gate, active_graph_identity, capture_value_store_files, ledger_path,
-    read_ledger, source_authority_active, write_ledger, SourceLedger,
+    read_ledger, source_authority_active, write_ledger, ReceiptStatus, SourceLedger,
 };
 use crate::app_error::{AppError, AppResult};
 use crate::app_error_codes;
@@ -611,6 +611,9 @@ async fn record(
 pub(super) struct LiveAuthored {
     rdf: BTreeSet<String>,
     values: BTreeMap<String, AuthoredValueFields>,
+    /// An earlier rebuild was interrupted, so the store this was read from may
+    /// be the rewound one.
+    resumed: bool,
 }
 
 pub(super) fn capture_live(
@@ -621,13 +624,160 @@ pub(super) fn capture_live(
     Ok(LiveAuthored {
         rdf: rdf_lines(store, graph_id, RdfReach::Authored)?,
         values: capture_all_values(graph_dir, graph_id)?,
+        resumed: false,
     })
+}
+
+impl LiveAuthored {
+    /// What the live graph holds that neither the checkpoint nor the overlay
+    /// does. (The ledger's own objects are among it; replay ignores those.)
+    pub(super) fn only_live(
+        &self,
+        ledger: &SourceLedger,
+        floor: &HashSet<String>,
+    ) -> RunningRebuild {
+        let recorded = ledger.authored.as_ref();
+        RunningRebuild {
+            rdf: self
+                .rdf
+                .iter()
+                .filter(|line| {
+                    !floor.contains(*line)
+                        && !recorded.is_some_and(|overlay| overlay.added.contains(*line))
+                })
+                .cloned()
+                .collect(),
+            values: self
+                .values
+                .iter()
+                .filter(|(observer, fields)| {
+                    recorded.and_then(|overlay| overlay.values.get(*observer)) != Some(*fields)
+                })
+                .map(|(observer, fields)| (observer.clone(), fields.clone()))
+                .collect(),
+        }
+    }
+
+    /// Take up an interrupted rebuild: what it noted counts as live, unless a
+    /// recorded write has removed it since.
+    pub(super) fn resume(&mut self, note: &RunningRebuild, ledger: &SourceLedger) {
+        self.resumed = true;
+        let recorded = ledger.authored.as_ref();
+        self.rdf.extend(
+            note.rdf
+                .iter()
+                .filter(|line| !recorded.is_some_and(|overlay| overlay.removed.contains(*line)))
+                .cloned(),
+        );
+        for (observer, fields) in &note.values {
+            if !recorded.is_some_and(|overlay| overlay.values.contains_key(observer)) {
+                self.values.insert(observer.clone(), fields.clone());
+            }
+        }
+    }
+}
+
+/// On disk while a rebuild runs (`source-sync/rebuild-running.json`), so that a
+/// process death in the middle of one is seen, and loses nothing that only the
+/// live store held.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct RunningRebuild {
+    rdf: BTreeSet<String>,
+    values: BTreeMap<String, AuthoredValueFields>,
+}
+
+impl RunningRebuild {
+    fn path(graph_dir: &Path) -> PathBuf {
+        graph_dir
+            .join(super::SOURCE_SYNC_DIR)
+            .join("rebuild-running.json")
+    }
+
+    pub(super) fn is_noted(graph_dir: &Path) -> bool {
+        Self::path(graph_dir).is_file()
+    }
+
+    pub(super) fn read(graph_dir: &Path) -> AppResult<Option<Self>> {
+        if !Self::is_noted(graph_dir) {
+            return Ok(None);
+        }
+        crate::storage::read_json(&Self::path(graph_dir)).map(Some)
+    }
+
+    pub(super) fn write(&self, graph_dir: &Path) -> AppResult<()> {
+        crate::storage::write_json(&Self::path(graph_dir), self)
+    }
+
+    /// Best effort: a note left behind costs one more rebuild.
+    pub(super) fn forget(graph_dir: &Path) {
+        if let Err(error) = crate::storage::remove_file_if_exists(&Self::path(graph_dir)) {
+            log::warn!("{}: rebuild note not removed: {error}", graph_dir.display());
+        }
+    }
+}
+
+/// Apply the recorded RDF delta. Applying it twice is applying it once.
+pub(super) fn apply_recorded(
+    store: &oxigraph::store::Store,
+    ledger: &SourceLedger,
+) -> AppResult<()> {
+    match &ledger.authored {
+        Some(overlay) => apply_rdf(store, &overlay.removed, &overlay.added),
+        None => Ok(()),
+    }
+}
+
+/// Whether the live store had lost the recorded writes to a rebuild that
+/// rewound it and did not finish (engines before the rollback left it so),
+/// rather than differing from them by the hand of a writer nobody recorded:
+/// an accepted operation says its replay failed; or an object the ledger has
+/// projected before is not there at all; or the whole overlay is undone.
+fn was_rewound(
+    ledger: &SourceLedger,
+    overlay: &AuthoredOverlay,
+    live: &LiveAuthored,
+    replayed: &BTreeSet<String>,
+    projected_subjects: &BTreeSet<String>,
+) -> bool {
+    let failed_before = ledger.operations.values().any(|record| {
+        !record.operation.requires_individual_effect()
+            && record.status == ReceiptStatus::Accepted
+            && record.effect_error.is_some()
+    });
+    if live.resumed || failed_before {
+        return true;
+    }
+    let subjects = |lines: &BTreeSet<String>| -> HashSet<String> {
+        lines
+            .iter()
+            .map(|line| line_subject(line).to_string())
+            .collect()
+    };
+    let (live_subjects, replayed_subjects) = (subjects(&live.rdf), subjects(replayed));
+    if projected_subjects
+        .iter()
+        .any(|subject| replayed_subjects.contains(subject) && !live_subjects.contains(subject))
+    {
+        return true;
+    }
+    let recorded = overlay.added.len() + overlay.removed.len() + overlay.values.len();
+    recorded > 0
+        && overlay.added.iter().all(|line| !live.rdf.contains(line))
+        && overlay.removed.iter().all(|line| live.rdf.contains(line))
+        && overlay
+            .values
+            .iter()
+            .all(|(observer, fields)| live.values.get(observer) != Some(fields))
 }
 
 /// The last step of a rebuild, after the ledger has been replayed: apply the
 /// recorded overlay, then adopt what the live store had that the replay does
 /// not reproduce. Lines whose subject the ledger materializes
 /// (`owned_subjects`) are never adopted: there the ledger is the authority.
+/// Nor is anything that contradicts the overlay when the live store was a
+/// rewound one ([`was_rewound`]): its silence is not a deletion, and adopting it
+/// would erase the only record of those writes.
 /// Deterministic: a second rebuild finds nothing to adopt and changes nothing.
 pub(super) fn replay_and_adopt(
     store: &oxigraph::store::Store,
@@ -636,6 +786,7 @@ pub(super) fn replay_and_adopt(
     ledger: &mut SourceLedger,
     live: &LiveAuthored,
     owned_subjects: &BTreeSet<String>,
+    projected_subjects: &BTreeSet<String>,
 ) -> AppResult<Value> {
     let mut overlay = ledger.authored.clone().unwrap_or_default();
     apply_rdf(store, &overlay.removed, &overlay.added)?;
@@ -648,15 +799,18 @@ pub(super) fn replay_and_adopt(
 
     let replayed = rdf_lines(store, graph_id, RdfReach::Authored)?;
     let not_owned = |line: &&String| !owned_subjects.contains(line_subject(line));
+    let rewound = was_rewound(ledger, &overlay, live, &replayed, projected_subjects);
     let adopt_removed = replayed
         .difference(&live.rdf)
         .filter(not_owned)
+        .filter(|line| !(rewound && overlay.added.contains(*line)))
         .cloned()
         .collect::<BTreeSet<_>>();
     let adopt_added = live
         .rdf
         .difference(&replayed)
         .filter(not_owned)
+        .filter(|line| !(rewound && overlay.removed.contains(*line)))
         .cloned()
         .collect::<BTreeSet<_>>();
     apply_rdf(store, &adopt_removed, &adopt_added)?;
@@ -664,6 +818,9 @@ pub(super) fn replay_and_adopt(
 
     let mut adopt_values = BTreeMap::new();
     for (observer, live_fields) in &live.values {
+        if rewound && overlay.values.contains_key(observer) {
+            continue;
+        }
         if &capture_values(graph_dir, graph_id, observer)? != live_fields {
             adopt_values.insert(observer.clone(), live_fields.clone());
         }
@@ -678,6 +835,7 @@ pub(super) fn replay_and_adopt(
         "adoptedRemoved": adopt_removed.len(),
         "adoptedAdded": adopt_added.len(),
         "adoptedValueStores": adopted_value_stores,
+        "liveWasRewound": rewound,
     });
     if adopted {
         overlay.values.extend(adopt_values);

@@ -77,6 +77,24 @@ async fn flush_document_under_lifecycle(
     Ok(())
 }
 
+/// Run the ordinary projection flush of every resident document room that is
+/// ahead of its record. The caller holds the graph's hot-write lease, so no new
+/// frame lands meanwhile; a tail that is already running holds the room's flush
+/// lock and is waited for. A room that cannot be flushed keeps its queued flush
+/// and is only logged.
+pub async fn complete_live_document_projections(app: &AppHandle, graph_id: &str) {
+    let registry = app.state::<RoomRegistry>();
+    for (document_id, room) in document_rooms(&registry, &format!("doc:{graph_id}:"), None).await {
+        if let Err(error) = flush_document_under_lifecycle(app, graph_id, &document_id, &room).await
+        {
+            log::warn!(
+                "{graph_id}/{document_id}: projection not brought up to the room: {}",
+                String::from(error)
+            );
+        }
+    }
+}
+
 /// What one read fence did, counted per call. Cheap plain integers: they are
 /// always kept (the test hook reads them) and only copied onto the `read.fence`
 /// span when telemetry is on.

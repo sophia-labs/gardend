@@ -1366,3 +1366,6 @@ fn missing_value_and_retraction_targets_never_enter_source_authority() {
         }
     });
 }
+
+#[path = "source_rebuild_rollback_tests.rs"]
+mod source_rebuild_rollback_tests;

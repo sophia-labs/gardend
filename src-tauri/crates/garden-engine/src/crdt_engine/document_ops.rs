@@ -1481,7 +1481,13 @@ pub async fn rebuild_room_document_projection(
             record_value["documentKind"] = json!(kind);
         }
     }
-    if !projection_semantics_match(&record_value, &materialized.candidate)? {
+    // Some documents are written as a record with no Y.Doc (a Song, a list of
+    // archived memories): their Y.Doc is the empty one, and the record is the
+    // only place their text is. There is nothing in the Y.Doc for the record to
+    // disagree with, so the record is what the faces are rebuilt from.
+    if !content_is_only_in_the_record(&record, &materialized.candidate)?
+        && !projection_semantics_match(&record_value, &materialized.candidate)?
+    {
         return Err(format!(
             "document projection rebuild source mismatch: {graph_id}/{document_id}"
         ));
@@ -1501,6 +1507,35 @@ pub async fn rebuild_room_document_projection(
         super::projection_stamp::write_stamp(&graph_dir, document_id, witness);
     }
     Ok(true)
+}
+
+/// Whether a document's content is in its record and in no Y.Doc: the room's
+/// Y.Doc holds nothing (no blocks and no deletions, so nobody ever wrote or
+/// erased anything in it), neither does the one the record carries, and the
+/// record has content. The archive export asks the same of the files
+/// (`graph_archive_export::content_is_in_no_ydoc`).
+fn content_is_only_in_the_record(
+    record: &DocumentRecord,
+    candidate: &Value,
+) -> Result<bool, String> {
+    let holds_nothing = |encoded: &str| -> Result<bool, String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("decode document Y.Doc state: {error}"))?;
+        if bytes.is_empty() {
+            return Ok(true);
+        }
+        Update::decode_v1(&bytes)
+            .map(|update| update.is_empty())
+            .map_err(|error| format!("decode document Y.Doc update: {error}"))
+    };
+    let live = candidate
+        .get("ydocUpdateBase64")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(crate::graph_archive_export::record_has_content(record)
+        && holds_nothing(live)?
+        && holds_nothing(&record.ydoc_update_base64)?)
 }
 
 async fn persist_room_document_with_expected_revision(
