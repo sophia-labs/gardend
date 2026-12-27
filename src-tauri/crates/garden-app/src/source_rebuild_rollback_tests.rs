@@ -463,6 +463,33 @@ fn a_page_being_typed_in_does_not_fail_a_ledger_write() {
     });
 }
 
+/// A page made and renamed, and never written in.
+#[test]
+fn a_renamed_empty_page_does_not_fail_a_ledger_write() {
+    with_profile("rb-renamed", |profile| async move {
+        let state = state_for(&profile);
+        used_graph_without_a_song(&state).await;
+        for (tool, arguments) in [
+            (
+                "create_document",
+                json!({"graphId": GRAPH, "documentId": "doc-empty", "title": "Untitled"}),
+            ),
+            (
+                "rename",
+                json!({"graphId": GRAPH, "entity_type": "document", "entity_id": "doc-empty",
+                       "new_name": "To be written"}),
+            ),
+            ("flush_crdt", json!({"graphId": GRAPH})),
+        ] {
+            mcp(&state, tool, arguments).await.unwrap();
+        }
+        let before = content(&state);
+        let written = bookmark(&state, "bm-after").await;
+        assert_used_graph_is_whole(&state, &before).await;
+        assert_eq!(written["ok"], true, "{written}");
+    });
+}
+
 /// Retracting an object that only the direct writes hold.
 #[test]
 fn retracting_a_direct_write_does_not_fail_every_later_ledger_write() {
