@@ -297,7 +297,9 @@ fn a_rebuild_that_cannot_finish_changes_nothing() {
             }
         }
         // Once the cause is gone the accepted operations are projected.
-        let before = content(&state);
+        // (The push that failed carried a valuation, so the scores move.)
+        let mut before = content(&state);
+        before.retain(|line| !line.contains(":projection:salience>"));
         mend();
         let answer = run(&state, &incarnation, Writer::Push).await;
         assert_eq!(answer["ok"], true, "{answer}");
@@ -386,7 +388,7 @@ fn a_dropped_rebuild_changes_nothing() {
     });
 }
 
-/// EXPERIMENT: a page being typed in when a ledger write arrives.
+/// A page ahead of its record when a ledger write arrives.
 #[test]
 fn a_page_being_typed_in_does_not_fail_a_ledger_write() {
     with_profile("rb-typing", |profile| async move {
@@ -420,15 +422,21 @@ fn a_page_being_typed_in_does_not_fail_a_ledger_write() {
             text.push(&mut txn, "typed just now");
             txn.encode_state_as_update_v1(&seen)
         };
-        let before = content(&state);
+        // The page itself changes: that is the typing.
+        let page = ":projection:document:doc-u>";
+        let mut before = content(&state);
+        before.retain(|line| !line.contains(page));
         room.apply_client_update(&update).await.unwrap();
         let written = bookmark(&state, "bm-typing").await;
         assert_used_graph_is_whole(&state, &before).await;
         assert_eq!(written["ok"], true, "{written}");
+        assert!(content(&state)
+            .iter()
+            .any(|line| line.contains("typed just now")));
     });
 }
 
-/// EXPERIMENT: retracting an object a direct writer made after activation.
+/// Retracting an object that only the direct writes hold.
 #[test]
 fn retracting_a_direct_write_does_not_fail_every_later_ledger_write() {
     with_profile("rb-retract", |profile| async move {

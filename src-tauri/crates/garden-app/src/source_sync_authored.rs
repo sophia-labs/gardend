@@ -66,8 +66,7 @@ pub enum AuthoredScope {
     UserGraphs,
     /// Every graph a rebuild does not re-derive: the user graphs plus the
     /// engine projections that only direct writers fill (`:projection:chamber`,
-    /// `:projection:violations`, the song and archive documents, the emporium
-    /// sinks, ...). See [`authored_graph`].
+    /// `:projection:violations`, `:projection:song`, the emporium sinks, ...). See [`authored_graph`].
     Authored,
     /// The configuration, its history and the user valuations of one value
     /// store (`""` is the shared commons).
@@ -96,10 +95,6 @@ const DERIVED_PROJECTION_FAMILIES: &[&str] = &[
     "obs",
 ];
 
-/// Document projections written out of band (song and memory-archive
-/// documents have no Y.Doc to rebuild them from).
-const PRESERVED_DOCUMENT_PREFIX: &str = "document:geist-";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RdfReach {
     UserGraphs,
@@ -127,9 +122,6 @@ fn authored_graph(graph_id: &str, graph: &NamedOrBlankNode) -> bool {
         // The graph root itself and profile graphs.
         return false;
     };
-    if suffix.starts_with(PRESERVED_DOCUMENT_PREFIX) {
-        return true;
-    }
     let family = suffix.split(':').next().unwrap_or(suffix);
     !DERIVED_PROJECTION_FAMILIES.contains(&family)
 }
@@ -957,8 +949,6 @@ mod tests {
             format!("{root}:projection:song:agent:x"),
             format!("{root}:projection:correo"),
             format!("{root}:projection:domain-manifest"),
-            format!("{root}:projection:document:geist-memory-archive-1"),
-            format!("{root}:projection:document:geist-song"),
         ] {
             assert!(
                 authored_graph("g", &graph(&kept)),
@@ -969,6 +959,9 @@ mod tests {
             root.to_string(),
             format!("{root}:projection:workspace"),
             format!("{root}:projection:document:doc-1"),
+            // Kept only in their records, and rebuilt from them.
+            format!("{root}:projection:document:geist-memory-archive-1"),
+            format!("{root}:projection:document:geist-song"),
             format!("{root}:projection:graph"),
             format!("{root}:projection:memory"),
             format!("{root}:projection:memory:agent:x"),

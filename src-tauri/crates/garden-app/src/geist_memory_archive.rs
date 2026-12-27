@@ -4,9 +4,7 @@ use crate::{
     geist_memory_store::{memory_text, LocalMemoryRecord},
     paths::{document_ydoc_state_path, ensure_document_dirs},
     rdf::document_subject,
-    rdf_service::{
-        document_tree_triples, materialize_document_record_with_triples, open_graph_store,
-    },
+    rdf_service::{document_tree_triples, open_graph_store},
     runtime_config::{DOCUMENT_SCHEMA_VERSION, LOCAL_GRAPH_ORIGIN, LOCAL_PROVIDER_ID},
 };
 use std::path::Path;
@@ -104,13 +102,11 @@ pub fn write_memory_archive_document(
         rdf_triple_count: 0,
         document_kind: None,
     };
-    let tree_triples = document_tree_triples(&document);
-    document.rdf_triple_count = tree_triples.len();
+    document.rdf_triple_count = document_tree_triples(&document).len();
     write_document_record(graph_dir, &document)?;
     let store = open_graph_store(graph_dir)?;
-    // MO-flip DEFERRED: this caller sets `tree: None` and computes `tree_triples` out of
-    // band, so `reconcile_document_record` would derive an EMPTY tree and not reproduce
-    // this footprint. Stays on the old wholesale path until a `reconcile_*_with_triples`
-    // variant (or `.tree` population) exists.
-    materialize_document_record_with_triples(&store, &document, &tree_triples)
+    // The same reconcile a source rebuild and the seed walk run over this record,
+    // so that all three leave the same statements.
+    crate::document_meaningful_object::reconcile_document_record(&store, &document)?;
+    Ok(())
 }
