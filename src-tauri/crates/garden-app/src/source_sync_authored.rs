@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 
 use super::{
     acquire_source_gate, active_graph_identity, capture_value_store_files, ledger_path,
-    read_ledger, source_authority_active, write_ledger, ReceiptStatus, SourceLedger,
+    read_ledger, source_authority_active, write_ledger, SourceLedger,
 };
 use crate::app_error::{AppError, AppResult};
 use crate::app_error_codes;
