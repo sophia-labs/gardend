@@ -166,6 +166,28 @@ pub fn write_stamp(graph_dir: &Path, document_id: &str, witness: &SidecarWitness
     );
 }
 
+/// Forget every stamp written since `since_ms`: the RDF they vouch for was
+/// taken back. A page left without one is repaired by its next read.
+pub fn forget_stamps_since(graph_dir: &Path, since_ms: u64) {
+    let Ok(documents) = std::fs::read_dir(crate::paths::documents_dir(graph_dir)) else {
+        return;
+    };
+    for document in documents.flatten() {
+        let Some(document_id) = document.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let path = stamp_path(graph_dir, &document_id);
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let older = serde_json::from_slice::<ProjectionStamp>(&bytes)
+            .is_ok_and(|stamp| stamp.stamped_at_ms < since_ms);
+        if !older {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Test hook: forget a document's stamp, as a graph that predates stamps has none.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_stamp_for_test(graph_dir: &Path, document_id: &str) {

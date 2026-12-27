@@ -137,6 +137,14 @@ struct SourceLedger {
     /// after the ledger by every rebuild. Absent until the first direct write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authored: Option<authored::AuthoredOverlay>,
+    /// The live store has held everything this ledger records: a rebuild by an
+    /// engine that finishes or undoes every rebuild has finished on it, or the
+    /// floor was just taken from it with nothing recorded. Until then an older
+    /// engine may have left the store rewound, and what it does not show is no
+    /// proof of a deletion (`authored::replay_and_adopt`). Older engines drop
+    /// the field when they write the ledger.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replay_finished: bool,
 }
 
 impl SourceLedger {
@@ -150,6 +158,7 @@ impl SourceLedger {
             workflow_fold_triples: Vec::new(),
             checkpoint: None,
             authored: None,
+            replay_finished: false,
         }
     }
 }
@@ -702,6 +711,7 @@ fn refloor_empty_ledger(
     }
     let fresh = capture_checkpoint_inner(graph_dir, store, ledger.revision, pull_limited)?;
     ledger.authored = None;
+    ledger.replay_finished = true;
     Ok(ledger.checkpoint.replace(fresh))
 }
 
@@ -745,6 +755,7 @@ fn ensure_checkpoint(
     }
     let checkpoint = capture_checkpoint(graph_dir, store, ledger.revision)?;
     ledger.checkpoint = Some(checkpoint.clone());
+    ledger.replay_finished |= ledger.authored.is_none();
     Ok(checkpoint)
 }
 
@@ -2769,11 +2780,14 @@ fn valuation_events(
     events
 }
 
+/// Mark the retracted objects, or only those of the events in `only`. Answers
+/// the events (with their subjects) whose object the store does not hold.
 async fn materialize_retractions(
     app: &AppHandle,
     graph_id: &str,
     ledger: &SourceLedger,
-) -> AppResult<Value> {
+    only: Option<&BTreeMap<String, String>>,
+) -> AppResult<BTreeMap<String, String>> {
     let mut events = ledger
         .operations
         .values()
@@ -2800,8 +2814,9 @@ async fn materialize_retractions(
             ))
         })
         .collect::<Vec<_>>();
+    events.retain(|event| only.is_none_or(|only| only.contains_key(event.0)));
     events.sort_by(|left, right| left.0.cmp(right.0));
-    let mut without_target = Vec::new();
+    let mut without_target = BTreeMap::new();
     for (event_id, subject, rationale, kind, observer, at_ms) in &events {
         let retracted = crate::emporium::write::emporium_retract_with_identity(
             app,
@@ -2816,15 +2831,15 @@ async fn materialize_retractions(
         .await;
         match retracted {
             Ok(_) => {}
-            // The object is gone since (or has not arrived yet): there is
+            // The object is gone since, or has not arrived yet: there is
             // nothing to mark. Failing here would fail every later ledger write.
             Err(crate::emporium::objects::ObjectError::NotFound(_)) => {
-                without_target.push(event_id.as_str());
+                without_target.insert(event_id.to_string(), subject.to_string());
             }
             Err(error) => return Err(AppError::internal(error.message())),
         }
     }
-    Ok(json!({ "events": events.len(), "withoutTarget": without_target }))
+    Ok(without_target)
 }
 
 /// Rebuild every projection from its sources: rewind the store to the
@@ -2851,8 +2866,13 @@ async fn rebuild_source_projections(
     // while the seed walk is still kept out.
     let seed_replay =
         crate::rdf_seed_service::begin_seed_replay(&graph_dir).map_err(AppError::rdf)?;
-    let rollback =
-        rollback::RebuildRollback::begin(&graph_dir, &store, &note, interrupted.is_some())?;
+    let rollback = rollback::RebuildRollback::begin(
+        &graph_dir,
+        &store,
+        &note,
+        interrupted.is_some(),
+        crate::crdt_engine::flush_ops::live_document_rooms(app, graph_id).await,
+    )?;
     drop(store);
     let mut replayed = ledger.clone();
     let outcome = match replay_sources(
@@ -2875,6 +2895,7 @@ async fn rebuild_source_projections(
         Ok(report) => {
             rollback.finish();
             *ledger = replayed;
+            ledger.replay_finished = true;
             Ok(report)
         }
         Err(error) => match rollback.restore() {
@@ -2884,6 +2905,19 @@ async fn rebuild_source_projections(
                  (the next pull, push or rebuild finishes it)"
             ))),
         },
+    }
+}
+
+/// Test hook: the graph whose next replays fail right after adoption.
+#[cfg(test)]
+pub(crate) static FAIL_AFTER_ADOPTION: std::sync::Mutex<Option<PathBuf>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn fail_after_adoption_if_asked(graph_dir: &Path) -> AppResult<()> {
+    match FAIL_AFTER_ADOPTION.lock().unwrap().as_deref() {
+        Some(asked) if asked == graph_dir => Err(AppError::internal("asked to fail")),
+        _ => Ok(()),
     }
 }
 
@@ -2941,23 +2975,6 @@ async fn replay_sources(
         .iter()
         .filter_map(|fold| fold.conflict.clone())
         .collect::<Vec<_>>();
-    // The subjects of objects an earlier rebuild already projected: a live store
-    // that shows none of one was rewound (`authored::replay_and_adopt`).
-    let projected_keys = ledger
-        .operations
-        .values()
-        .filter(|record| record.status == ReceiptStatus::Applied)
-        .filter_map(|record| match &record.operation {
-            SourceOperation::CurrentState {
-                vocab,
-                class,
-                object_id,
-                ..
-            } => Some(object_key(vocab, class, object_id)),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    let mut projected_subjects = BTreeSet::<String>::new();
     for fold in &folds {
         let (operations, desired) = materialize_record(
             &store,
@@ -2968,9 +2985,6 @@ async fn replay_sources(
             &fold.face.record,
         )?;
         current_operations += operations;
-        if projected_keys.contains(&fold.face.object_key) {
-            projected_subjects.extend(desired.iter().map(|triple| triple.subject.clone()));
-        }
         expected.extend(desired);
     }
 
@@ -2993,9 +3007,6 @@ async fn replay_sources(
         let (operations, desired) =
             materialize_record(&store, graph_id, vocab, class, event_id, record)?;
         event_operations_applied += operations;
-        if operation.status == ReceiptStatus::Applied {
-            projected_subjects.extend(desired.iter().map(|triple| triple.subject.clone()));
-        }
         expected.extend(desired);
     }
     let conflict_operations = materialize_conflicts(&store, graph_id, &conflicts)?;
@@ -3013,12 +3024,6 @@ async fn replay_sources(
             .iter()
             .map(|triple| triple.subject.clone()),
     );
-    owned_subjects.extend(ledger.operations.values().filter_map(
-        |record| match &record.operation {
-            SourceOperation::Retraction { subject, .. } => Some(subject.clone()),
-            _ => None,
-        },
-    ));
     let memory = materialize_memory_sources(&store, graph_id, ledger)?;
     let valuation = crate::salience_mcp_valuation::rebuild_value_store_from_source_events(
         app,
@@ -3030,7 +3035,23 @@ async fn replay_sources(
     // A retraction may name an object a direct writer made, so the recorded
     // direct writes are there first. They are applied again below, last.
     authored::apply_recorded(&store, ledger)?;
-    let retractions = materialize_retractions(app, graph_id, ledger).await?;
+    let without_target = materialize_retractions(app, graph_id, ledger, None).await?;
+    let retracted = ledger
+        .operations
+        .values()
+        .filter_map(|record| match &record.operation {
+            SourceOperation::Retraction { subject, .. } => Some(subject.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let retraction_events = retracted.len();
+    // An object only the live store holds is not in the replay yet. Were it the
+    // ledger's, it would not be adopted, and retracting it would erase it.
+    owned_subjects.extend(
+        retracted
+            .into_iter()
+            .filter(|subject| !without_target.values().any(|missing| missing == subject)),
+    );
     // Direct writes made under source authority (and any live difference the
     // ledger did not see) replay last, over everything the ledger produced.
     let authored_report = authored::replay_and_adopt(
@@ -3040,8 +3061,14 @@ async fn replay_sources(
         ledger,
         live_authored,
         &owned_subjects,
-        &projected_subjects,
     )?;
+    let without_target = if without_target.is_empty() {
+        without_target
+    } else {
+        materialize_retractions(app, graph_id, ledger, Some(&without_target)).await?
+    };
+    #[cfg(test)]
+    fail_after_adoption_if_asked(graph_dir)?;
     // The graph record is a durable current-state authority outside Oxigraph.
     // Checkpoint restore intentionally rewinds the projection store, so finish
     // every replay by deriving this face from the current record. Do this last:
@@ -3063,7 +3090,10 @@ async fn replay_sources(
         "ydoc": ydoc,
         "memory": memory,
         "valuation": valuation,
-        "retractions": retractions,
+        "retractions": {
+            "events": retraction_events,
+            "withoutTarget": without_target.keys().collect::<Vec<_>>(),
+        },
         "authored": authored_report,
         "graphRecordRdfOperations": graph_record_diff.op_count(),
         "expectedGenericTripleHash": value_digest(&serde_json::to_value(expected)
@@ -5485,6 +5515,7 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
             ledger.revision,
             true,
         )?);
+        ledger.replay_finished |= ledger.authored.is_none();
     }
     drop(checkpoint_store);
     let imported_memory_events = import_external_memory_events(&app, &input.graph_id, &mut ledger)?;

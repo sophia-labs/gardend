@@ -694,7 +694,14 @@ impl RunningRebuild {
         if !Self::is_noted(graph_dir) {
             return Ok(None);
         }
-        crate::storage::read_json(&Self::path(graph_dir)).map(Some)
+        // An unreadable note still says that a rebuild was interrupted. What it
+        // kept is gone, and refusing it would refuse every later rebuild.
+        Ok(Some(
+            crate::storage::read_json(&Self::path(graph_dir)).unwrap_or_else(|error| {
+                log::error!("{}: rebuild note unreadable: {error}", graph_dir.display());
+                Self::default()
+            }),
+        ))
     }
 
     pub(super) fn write(&self, graph_dir: &Path) -> AppResult<()> {
@@ -759,56 +766,18 @@ pub(super) fn apply_recorded(
     }
 }
 
-/// Whether the live store had lost the recorded writes to a rebuild that
-/// rewound it and did not finish (engines before the rollback left it so),
-/// rather than differing from them by the hand of a writer nobody recorded:
-/// an accepted operation says its replay failed; or an object the ledger has
-/// projected before is not there at all; or the whole overlay is undone.
-fn was_rewound(
-    ledger: &SourceLedger,
-    overlay: &AuthoredOverlay,
-    live: &LiveAuthored,
-    replayed: &BTreeSet<String>,
-    projected_subjects: &BTreeSet<String>,
-) -> bool {
-    let failed_before = ledger.operations.values().any(|record| {
-        !record.operation.requires_individual_effect()
-            && record.status == ReceiptStatus::Accepted
-            && record.effect_error.is_some()
-    });
-    if live.resumed || failed_before {
-        return true;
-    }
-    let subjects = |lines: &BTreeSet<String>| -> HashSet<String> {
-        lines
-            .iter()
-            .map(|line| line_subject(line).to_string())
-            .collect()
-    };
-    let (live_subjects, replayed_subjects) = (subjects(&live.rdf), subjects(replayed));
-    if projected_subjects
-        .iter()
-        .any(|subject| replayed_subjects.contains(subject) && !live_subjects.contains(subject))
-    {
-        return true;
-    }
-    let recorded = overlay.added.len() + overlay.removed.len() + overlay.values.len();
-    recorded > 0
-        && overlay.added.iter().all(|line| !live.rdf.contains(line))
-        && overlay.removed.iter().all(|line| live.rdf.contains(line))
-        && overlay
-            .values
-            .iter()
-            .all(|(observer, fields)| live.values.get(observer) != Some(fields))
-}
-
 /// The last step of a rebuild, after the ledger has been replayed: apply the
 /// recorded overlay, then adopt what the live store had that the replay does
 /// not reproduce. Lines whose subject the ledger materializes
 /// (`owned_subjects`) are never adopted: there the ledger is the authority.
-/// Nor is anything that contradicts the overlay when the live store was a
-/// rewound one ([`was_rewound`]): its silence is not a deletion, and adopting it
-/// would erase the only record of those writes.
+/// Nor is anything that contradicts the overlay while the live store may be a
+/// rewound one: an interrupted rebuild left its note, or no rebuild has finished
+/// on this graph since engines undo the ones that fail
+/// (`SourceLedger::replay_finished`). There the record wins. A statement that is
+/// recorded and not shown may have been deleted by a writer nobody recorded, or
+/// lost in a rewind, and the two look the same; bringing a deleted one back is
+/// seen (`broughtBack`) and can be deleted again, while adopting a loss erases
+/// the only copy. It happens once: the rebuild that finishes sets the mark.
 /// Deterministic: a second rebuild finds nothing to adopt and changes nothing.
 pub(super) fn replay_and_adopt(
     store: &oxigraph::store::Store,
@@ -817,7 +786,6 @@ pub(super) fn replay_and_adopt(
     ledger: &mut SourceLedger,
     live: &LiveAuthored,
     owned_subjects: &BTreeSet<String>,
-    projected_subjects: &BTreeSet<String>,
 ) -> AppResult<Value> {
     let mut overlay = ledger.authored.clone().unwrap_or_default();
     apply_rdf(store, &overlay.removed, &overlay.added)?;
@@ -830,18 +798,30 @@ pub(super) fn replay_and_adopt(
 
     let replayed = rdf_lines(store, graph_id, RdfReach::Authored)?;
     let not_owned = |line: &&String| !owned_subjects.contains(line_subject(line));
-    let rewound = was_rewound(ledger, &overlay, live, &replayed, projected_subjects);
+    let maybe_rewound = live.resumed || !ledger.replay_finished;
+    let brought_back = replayed
+        .difference(&live.rdf)
+        .filter(not_owned)
+        .filter(|line| maybe_rewound && overlay.added.contains(*line))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !brought_back.is_empty() {
+        log::warn!(
+            "{graph_id}: {} recorded statements that the store did not show are back",
+            brought_back.len()
+        );
+    }
     let adopt_removed = replayed
         .difference(&live.rdf)
         .filter(not_owned)
-        .filter(|line| !(rewound && overlay.added.contains(*line)))
+        .filter(|line| !(maybe_rewound && overlay.added.contains(*line)))
         .cloned()
         .collect::<BTreeSet<_>>();
     let adopt_added = live
         .rdf
         .difference(&replayed)
         .filter(not_owned)
-        .filter(|line| !(rewound && overlay.removed.contains(*line)))
+        .filter(|line| !(maybe_rewound && overlay.removed.contains(*line)))
         .cloned()
         .collect::<BTreeSet<_>>();
     apply_rdf(store, &adopt_removed, &adopt_added)?;
@@ -849,7 +829,7 @@ pub(super) fn replay_and_adopt(
 
     let mut adopt_values = BTreeMap::new();
     for (observer, live_fields) in &live.values {
-        if rewound && overlay.values.contains_key(observer) {
+        if maybe_rewound && overlay.values.contains_key(observer) {
             continue;
         }
         if &capture_values(graph_dir, graph_id, observer)? != live_fields {
@@ -866,7 +846,10 @@ pub(super) fn replay_and_adopt(
         "adoptedRemoved": adopt_removed.len(),
         "adoptedAdded": adopt_added.len(),
         "adoptedValueStores": adopted_value_stores,
-        "liveWasRewound": rewound,
+        "liveMayBeRewound": maybe_rewound,
+        "broughtBack": brought_back.len(),
+        // The first of them, for whoever has to look.
+        "broughtBackLines": brought_back.iter().take(50).collect::<Vec<_>>(),
     });
     if adopted {
         overlay.values.extend(adopt_values);

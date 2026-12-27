@@ -512,3 +512,6 @@ fn retracting_a_direct_write_does_not_fail_every_later_ledger_write() {
 
 #[path = "source_rebuild_interrupted_tests.rs"]
 mod source_rebuild_interrupted_tests;
+
+#[path = "source_rebuild_review_tests.rs"]
+mod source_rebuild_review_tests;

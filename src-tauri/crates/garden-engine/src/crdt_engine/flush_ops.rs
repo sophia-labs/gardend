@@ -78,10 +78,11 @@ async fn flush_document_under_lifecycle(
 }
 
 /// Run the ordinary projection flush of every resident document room that is
-/// ahead of its record. The caller holds the graph's hot-write lease, so no new
-/// frame lands meanwhile; a tail that is already running holds the room's flush
-/// lock and is waited for. A room that cannot be flushed keeps its queued flush
-/// and is only logged.
+/// ahead of its record. A tail that is already running holds the room's flush
+/// lock and is waited for. Client frames do not wait for the caller's hot-write
+/// lease (`acquire_client_frame`), so a page can be ahead again right after
+/// this: the sweep looks again (`rebuild_document_as_it_stands`). A room that
+/// cannot be flushed keeps its queued flush and is only logged.
 pub async fn complete_live_document_projections(app: &AppHandle, graph_id: &str) {
     let registry = app.state::<RoomRegistry>();
     for (document_id, room) in document_rooms(&registry, &format!("doc:{graph_id}:"), None).await {
@@ -92,6 +93,63 @@ pub async fn complete_live_document_projections(app: &AppHandle, graph_id: &str)
                 String::from(error)
             );
         }
+    }
+}
+
+/// The graph's resident document rooms.
+pub async fn live_document_rooms(app: &AppHandle, graph_id: &str) -> Vec<Arc<Room>> {
+    let registry = app.state::<RoomRegistry>();
+    document_rooms(&registry, &format!("doc:{graph_id}:"), None)
+        .await
+        .into_iter()
+        .map(|(_, room)| room)
+        .collect()
+}
+
+/// Rebuild one document's faces. A frame may land at any moment, and a page
+/// that is ahead of its record does not match it: then the page is flushed as
+/// usual and compared again. A record that differs from a page that did NOT
+/// move is still refused.
+async fn rebuild_document_as_it_stands(
+    app: &AppHandle,
+    graph_id: &str,
+    document_id: &str,
+    room: &Room,
+    resident: bool,
+    operation_id: &str,
+) -> Result<bool, String> {
+    const ATTEMPTS: usize = 8;
+    let registry = app.state::<RoomRegistry>();
+    let graph_dir = crate::graph_paths::existing_graph_dir(app, graph_id)?;
+    // A room opened for this sweep starts dirty by design.
+    let mut moved = resident && room.needs_projection_flush();
+    let mut attempt = 1;
+    loop {
+        if moved {
+            flush_document_under_lifecycle(app, graph_id, document_id, room)
+                .await
+                .map_err(String::from)?;
+        }
+        room.force_projection_rebuild();
+        let forced = room.committed_projection_epoch();
+        let title = live_workspace_title(&registry, graph_id, document_id)
+            .await
+            .or_else(|| stored_document_title(&graph_dir, document_id))
+            .unwrap_or_else(|| "Untitled".to_string());
+        let rebuilt = super::document_ops::rebuild_room_document_projection(
+            app,
+            graph_id,
+            document_id,
+            &title,
+            room,
+            operation_id,
+        )
+        .await;
+        moved = room.committed_projection_epoch() > forced;
+        if rebuilt.is_ok() || !moved || attempt == ATTEMPTS {
+            return rebuilt;
+        }
+        attempt += 1;
     }
 }
 
@@ -1314,20 +1372,8 @@ pub async fn rebuild_all_ydoc_projections(
             registry.evict_room(&format!("{prefix}{document_id}"));
             continue;
         }
-        room.force_projection_rebuild();
-        let title = live_workspace_title(&registry, graph_id, &document_id)
-            .await
-            .or_else(|| stored_document_title(graph_dir, &document_id))
-            .unwrap_or_else(|| "Untitled".to_string());
-        if super::document_ops::rebuild_room_document_projection(
-            app,
-            graph_id,
-            &document_id,
-            &title,
-            &room,
-            operation_id,
-        )
-        .await?
+        if rebuild_document_as_it_stands(app, graph_id, &document_id, &room, true, operation_id)
+            .await?
         {
             documents_rebuilt.push(document_id);
         }
@@ -1344,20 +1390,9 @@ pub async fn rebuild_all_ydoc_projections(
         }
         let room_key = format!("{prefix}{document_id}");
         let room = registry.get_or_create(&room_key, state_path).await?;
-        room.force_projection_rebuild();
-        let title = live_workspace_title(&registry, graph_id, &document_id)
-            .await
-            .or_else(|| stored_document_title(graph_dir, &document_id))
-            .unwrap_or_else(|| "Untitled".to_string());
-        let rebuild_result = super::document_ops::rebuild_room_document_projection(
-            app,
-            graph_id,
-            &document_id,
-            &title,
-            &room,
-            operation_id,
-        )
-        .await;
+        let rebuild_result =
+            rebuild_document_as_it_stands(app, graph_id, &document_id, &room, false, operation_id)
+                .await;
         drop(room);
         registry.evict_room(&room_key);
         if rebuild_result? {

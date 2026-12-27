@@ -117,7 +117,12 @@ pub(crate) fn inspect(graph_dir: &Path) -> AppResult<Value> {
 /// Leave the graph as a rebuild that stopped right after its rewind leaves it:
 /// with the note (the process died), or without (an engine that had none).
 pub(crate) fn stop_a_rebuild_after_its_rewind(graph_dir: &Path, noted: bool) {
-    let ledger = read_json::<SourceLedger>(&ledger_path(graph_dir)).unwrap();
+    let mut ledger = read_json::<SourceLedger>(&ledger_path(graph_dir)).unwrap();
+    if !noted {
+        // Nor did it know the mark.
+        ledger.replay_finished = false;
+        write_ledger(graph_dir, &ledger).unwrap();
+    }
     let store = open_graph_store(graph_dir).unwrap();
     if noted {
         authored::capture_live(&store, graph_dir, &ledger.graph_id)
