@@ -709,6 +709,45 @@ impl RunningRebuild {
     }
 }
 
+/// How much of the overlay a store does not show: statements missing, deletions
+/// undone, value stores that differ.
+#[cfg(all(test, feature = "headless"))]
+pub(super) fn recorded_not_shown(
+    store: &oxigraph::store::Store,
+    graph_dir: &Path,
+    ledger: &SourceLedger,
+) -> AppResult<(usize, usize, usize)> {
+    let Some(overlay) = &ledger.authored else {
+        return Ok((0, 0, 0));
+    };
+    let live = rdf_lines(store, &ledger.graph_id, RdfReach::Authored)?;
+    // Ledgers of older engines also recorded graphs that are derived now.
+    let count = |lines: &BTreeSet<String>, shown: bool| -> AppResult<usize> {
+        let mut authored = 0;
+        for quad in parse_lines(lines)? {
+            let kept = match &quad.graph_name {
+                GraphName::DefaultGraph => true,
+                GraphName::NamedNode(node) => {
+                    authored_graph(&ledger.graph_id, &NamedOrBlankNode::from(node.clone()))
+                }
+                GraphName::BlankNode(_) => true,
+            };
+            authored += usize::from(kept && live.contains(&format!("{quad} .")) == shown);
+        }
+        Ok(authored)
+    };
+    let values = capture_all_values(graph_dir, &ledger.graph_id)?;
+    Ok((
+        count(&overlay.added, false)?,
+        count(&overlay.removed, true)?,
+        overlay
+            .values
+            .iter()
+            .filter(|(observer, fields)| values.get(*observer) != Some(*fields))
+            .count(),
+    ))
+}
+
 /// Apply the recorded RDF delta. Applying it twice is applying it once.
 pub(super) fn apply_recorded(
     store: &oxigraph::store::Store,

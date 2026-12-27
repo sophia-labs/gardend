@@ -61,6 +61,9 @@ use crate::storage::{read_json, write_json};
 #[path = "source_sync_authored.rs"]
 mod authored;
 pub use authored::{record_authored_write, AuthoredScope};
+#[cfg(all(test, feature = "headless"))]
+#[path = "source_sync_loss_check.rs"]
+pub(crate) mod loss_check;
 #[path = "source_sync_rollback.rs"]
 mod rollback;
 
