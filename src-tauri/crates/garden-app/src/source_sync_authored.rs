@@ -777,7 +777,9 @@ pub(super) fn apply_recorded(
 /// recorded and not shown may have been deleted by a writer nobody recorded, or
 /// lost in a rewind, and the two look the same; bringing a deleted one back is
 /// seen (`broughtBack`) and can be deleted again, while adopting a loss erases
-/// the only copy. It happens once: the rebuild that finishes sets the mark.
+/// the only copy. The rule holds for one finished rebuild, which sets the mark;
+/// what it brought back stays until someone deletes it. So after an unrecorded
+/// replacement of a recorded value both the old and the new one are shown.
 /// Deterministic: a second rebuild finds nothing to adopt and changes nothing.
 pub(super) fn replay_and_adopt(
     store: &oxigraph::store::Store,

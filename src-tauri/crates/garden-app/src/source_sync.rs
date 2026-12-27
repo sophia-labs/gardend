@@ -700,13 +700,16 @@ fn capture_checkpoint_inner(
 /// graph that was never activated, and the first ledger write takes them into
 /// its floor. The caller writes the ledger, then removes the superseded files
 /// (`remove_superseded_checkpoint`). Returns the superseded checkpoint.
+///
+/// Not while an interrupted rebuild left its note: the store and the value files
+/// may be half rewound, and the floor is what the replay finishes from.
 fn refloor_empty_ledger(
     graph_dir: &Path,
     store: &oxigraph::store::Store,
     ledger: &mut SourceLedger,
     pull_limited: bool,
 ) -> AppResult<Option<SourceCheckpoint>> {
-    if ledger.checkpoint.is_none() {
+    if ledger.checkpoint.is_none() || authored::RunningRebuild::is_noted(graph_dir) {
         return Ok(None);
     }
     let fresh = capture_checkpoint_inner(graph_dir, store, ledger.revision, pull_limited)?;
@@ -2874,6 +2877,8 @@ async fn rebuild_source_projections(
         crate::crdt_engine::flush_ops::live_document_rooms(app, graph_id).await,
     )?;
     drop(store);
+    #[cfg(test)]
+    keep_what_a_death_would_leave(&graph_dir);
     let mut replayed = ledger.clone();
     let outcome = match replay_sources(
         app,
@@ -2905,6 +2910,24 @@ async fn rebuild_source_projections(
                  (the next pull, push or rebuild finishes it)"
             ))),
         },
+    }
+}
+
+/// Test hook: if `source-sync/probe` exists, keep the files a process death in
+/// the first (`*.pass1`) or a later (`*.pass2`) replay from here would leave.
+#[cfg(test)]
+fn keep_what_a_death_would_leave(graph_dir: &Path) {
+    let dir = graph_dir.join(SOURCE_SYNC_DIR);
+    if !dir.join("probe").is_file() {
+        return;
+    }
+    let pass = if dir.join("note.pass1").is_file() {
+        "pass2"
+    } else {
+        "pass1"
+    };
+    for (file, kept) in [("rebuild-running.json", "note"), ("ledger.json", "ledger")] {
+        std::fs::copy(dir.join(file), dir.join(format!("{kept}.{pass}"))).unwrap();
     }
 }
 
@@ -6026,6 +6049,10 @@ pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppR
     let first_store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
     let projection_after_first = rdf_dataset_identity(&first_store)?;
     drop(first_store);
+    // What the first pass adopted is so far in this ledger only, and the second
+    // pass's note leaves out what the ledger holds: were the process to die in
+    // it, it would be in no file.
+    write_ledger(&graph_dir, &ledger)?;
     let second_report = rebuild_source_projections(&app, &input.graph_id, &mut ledger).await?;
     let second_store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
     let projection_after_second = rdf_dataset_identity(&second_store)?;

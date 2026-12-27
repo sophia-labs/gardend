@@ -515,8 +515,9 @@ fn a_rebuild_that_fails_after_adoption_leaves_the_ledger() {
 
 /// A healthy graph on the day of the upgrade: no mark yet, and writers nobody
 /// recorded have been at it. What they added or deleted stands, except the
-/// deletion of a recorded statement, which looks like a loss: it comes back
-/// once, and is said. Deleted again, it stays deleted.
+/// deletion of a recorded statement, which looks like a loss: that rebuild
+/// brings it back, and says so. It stays until deleted again, and then it stays
+/// deleted.
 #[test]
 fn a_healthy_graph_without_the_mark() {
     with_profile("rv-unmarked", |profile| async move {
@@ -566,5 +567,216 @@ fn a_healthy_graph_without_the_mark() {
             "{second}"
         );
         assert!(!ask(&state, &hand).await, "deleted twice, and back again");
+    });
+}
+
+/// As an engine that did not know the mark leaves the ledger.
+fn unmark(state: &Arc<LoopbackState>) {
+    let mut ledger = ledger_json(state);
+    ledger.as_object_mut().unwrap().remove("replayFinished");
+    std::fs::write(
+        graph_dir_of(state).join("source-sync/ledger.json"),
+        serde_json::to_vec(&ledger).unwrap(),
+    )
+    .unwrap();
+}
+
+fn set_user_importance(state: &Arc<LoopbackState>, to: f64) {
+    let path = graph_dir_of(state).join("values/block-values.json");
+    let mut values = commons_values(state);
+    values["blocks"]["doc-u:block-u"]["userImportance"] = json!(to);
+    std::fs::write(path, serde_json::to_vec(&values).unwrap()).unwrap();
+}
+
+async fn put_user_importance(state: &Arc<LoopbackState>, to: u8) {
+    let (status, body) = send_json(
+        state,
+        "PUT",
+        &format!("/salience/{GRAPH}/blocks/user-value"),
+        json!({"documentId": "doc-u", "blockId": "block-u", "importance": to}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+const FLOOR_LINE: &str = "GRAPH <urn:rb:g> { <urn:rb:x> <urn:rb:p> \"floor line\" }";
+
+/// A statement whose deletion was recorded, added again by a writer nobody
+/// recorded: the live store wins with the mark, the record without it.
+#[test]
+fn an_unrecorded_re_add_of_a_recorded_deletion() {
+    with_profile("rv-readd", |profile| async move {
+        let state = state_for(&profile);
+        unrouted(&state, &format!("INSERT DATA {{ {FLOOR_LINE} }}"));
+        used_graph_without_a_song(&state).await;
+        let shown = format!("ASK {{ {FLOOR_LINE} }}");
+        sparql_update(&state, &format!("DELETE DATA {{ {FLOOR_LINE} }}")).await;
+        unrouted(&state, &format!("INSERT DATA {{ {FLOOR_LINE} }}"));
+        assert_eq!(bookmark(&state, "a").await["ok"], true);
+        assert!(ask(&state, &shown).await, "with the mark the re-add stands");
+        sparql_update(&state, &format!("DELETE DATA {{ {FLOOR_LINE} }}")).await;
+        unmark(&state);
+        unrouted(&state, &format!("INSERT DATA {{ {FLOOR_LINE} }}"));
+        assert_eq!(bookmark(&state, "b").await["ok"], true);
+        assert!(
+            !ask(&state, &shown).await,
+            "without the mark the recorded deletion wins"
+        );
+        unrouted(&state, &format!("INSERT DATA {{ {FLOOR_LINE} }}"));
+        assert_eq!(bookmark(&state, "c").await["ok"], true);
+        assert!(ask(&state, &shown).await, "once only");
+    });
+}
+
+/// A recorded value setting, changed by a writer nobody recorded.
+#[test]
+fn recorded_values_win_without_the_mark() {
+    with_profile("rv-values", |profile| async move {
+        let state = state_for(&profile);
+        used_graph_without_a_song(&state).await;
+        put_user_importance(&state, 5).await;
+        let now = |state: &Arc<LoopbackState>| {
+            commons_values(state)["blocks"]["doc-u:block-u"]["userImportance"].as_f64()
+        };
+        assert_eq!(now(&state), Some(5.0));
+        unmark(&state);
+        set_user_importance(&state, 2.0);
+        assert_eq!(bookmark(&state, "a").await["ok"], true);
+        assert_eq!(
+            now(&state),
+            Some(5.0),
+            "without the mark the recorded setting wins"
+        );
+        set_user_importance(&state, 2.0);
+        assert_eq!(bookmark(&state, "b").await["ok"], true);
+        assert_eq!(
+            now(&state),
+            Some(2.0),
+            "with the mark the live one is adopted"
+        );
+    });
+}
+
+/// The process dies in the second of `source_rebuild`'s two passes.
+#[test]
+fn a_death_in_the_second_pass_keeps_what_the_first_adopted() {
+    with_profile("rv-pass2", |profile| async move {
+        let state = state_for(&profile);
+        let incarnation = used_graph_without_a_song(&state).await;
+        unrouted(
+            &state,
+            "INSERT DATA { GRAPH <urn:rb:unrouted> { <urn:rb:u> <urn:rb:p> \"unrecorded\" } }",
+        );
+        let dir = graph_dir_of(&state).join("source-sync");
+        std::fs::write(dir.join("probe"), b"").unwrap();
+        run(&state, &incarnation, Writer::Rebuild).await;
+        std::fs::remove_file(dir.join("probe")).unwrap();
+        std::fs::copy(dir.join("ledger.pass2"), dir.join("ledger.json")).unwrap();
+        stop_a_rebuild_after_its_rewind(&graph_dir_of(&state), true);
+        std::fs::copy(dir.join("note.pass2"), dir.join("rebuild-running.json")).unwrap();
+        assert_eq!(bookmark(&state, "after").await["ok"], true);
+        assert!(
+            ask(&state, "ASK { GRAPH ?g { <urn:rb:u> ?p ?o } }").await,
+            "lost with the process"
+        );
+    });
+}
+
+/// A ledger without an operation, and a death between clearing and writing the
+/// value files.
+#[test]
+fn the_floor_is_not_retaken_from_a_half_rewound_graph() {
+    with_profile("rv-floor", |profile| async move {
+        let state = state_for(&profile);
+        put_user_importance(&state, 5).await;
+        let path = graph_dir_of(&state).join("values/block-values.json");
+        let mut values = commons_values(&state);
+        let block = &mut values["blocks"]["doc-u:block-u"];
+        block["rawImportanceSum"] = json!(3.0);
+        block["importanceCount"] = json!(1);
+        std::fs::write(&path, serde_json::to_vec(&values).unwrap()).unwrap();
+        let incarnation = activate(&state).await;
+        let first = run(&state, &incarnation, Writer::Rebuild).await;
+        let raw = |state: &Arc<LoopbackState>| {
+            graph_dir_of(state)
+                .join("values/block-values.json")
+                .is_file()
+                .then(|| {
+                    commons_values(state)["blocks"]["doc-u:block-u"]["rawImportanceSum"].as_f64()
+                })
+                .flatten()
+        };
+        assert_eq!(raw(&state), Some(3.0), "premise {first}");
+        assert_eq!(
+            ledger_json(&state)["operations"]
+                .as_object()
+                .map_or(0, |o| o.len()),
+            0,
+            "premise"
+        );
+        stop_a_rebuild_after_its_rewind(&graph_dir_of(&state), true);
+        std::fs::remove_dir_all(graph_dir_of(&state).join("values")).unwrap();
+        run(&state, &incarnation, Writer::Rebuild).await;
+        assert_eq!(
+            raw(&state),
+            Some(3.0),
+            "the values are gone from the floor, too"
+        );
+    });
+}
+
+/// An unrecorded replacement of a recorded value, without the mark: both are
+/// shown, and stay, until someone deletes the old one.
+#[test]
+fn a_replaced_value_and_its_replacement_both_stay_without_the_mark() {
+    with_profile("rv-both", |profile| async move {
+        let state = state_for(&profile);
+        used_graph_without_a_song(&state).await;
+        let is = |v: &str| format!("GRAPH <urn:rb:g> {{ <urn:rb:run> <urn:rb:status> \"{v}\" }}");
+        sparql_update(&state, &format!("INSERT DATA {{ {} }}", is("running"))).await;
+        unmark(&state);
+        unrouted(
+            &state,
+            &format!(
+                "DELETE DATA {{ {} }}; INSERT DATA {{ {} }}",
+                is("running"),
+                is("succeeded")
+            ),
+        );
+        for id in ["a", "b"] {
+            assert_eq!(bookmark(&state, id).await["ok"], true);
+            assert!(
+                ask(&state, &format!("ASK {{ {} }}", is("running"))).await,
+                "{id}: running"
+            );
+            assert!(
+                ask(&state, &format!("ASK {{ {} }}", is("succeeded"))).await,
+                "{id}: succeeded"
+            );
+        }
+    });
+}
+
+/// Left rewound by an older engine; the first rebuild here fails.
+#[test]
+fn a_failed_first_rebuild_does_not_set_the_mark() {
+    with_profile("rv-first", |profile| async move {
+        let state = state_for(&profile);
+        used_graph_without_a_song(&state).await;
+        let dir = graph_dir_of(&state);
+        stop_a_rebuild_after_its_rewind(&dir, false);
+        let mend = break_a_page(&dir);
+        assert_eq!(bookmark(&state, "a").await["ok"], false);
+        assert!(
+            ledger_json(&state)["replayFinished"].is_null(),
+            "marked by a failure"
+        );
+        mend();
+        assert_eq!(bookmark(&state, "b").await["ok"], true);
+        assert!(
+            ask(&state, &format!("ASK {{ GRAPH ?g {{ {STATEMENT} }} }}")).await,
+            "the record was erased"
+        );
+        assert_eq!(ledger_json(&state)["replayFinished"], true);
     });
 }
