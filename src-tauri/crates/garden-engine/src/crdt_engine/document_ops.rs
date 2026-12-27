@@ -1463,12 +1463,12 @@ pub async fn rebuild_room_document_projection(
     let record = read_document_record(&graph_dir, &manifest)?;
     let mut record_value = serde_json::to_value(&record)
         .map_err(|error| format!("serialize document rebuild record: {error}"))?;
-    // create_document provisions a revision-0 record with no TipTap cache
-    // and the canonical empty Y.Doc. Projecting that same authority produces
-    // an empty doc node. Compare those two initial representations without
-    // rewriting the record, taking a revision, or excusing a changed room.
-    if record.revision == 0
-        && record.tiptap_json.is_none()
+    // create_document provisions a record with no TipTap cache and the
+    // canonical empty Y.Doc. Projecting that same authority produces an empty
+    // doc node. Compare those two initial representations without rewriting the
+    // record, taking a revision, or excusing a changed room. Renaming such a
+    // page advances its revision and nothing else, so the revision is not asked.
+    if record.tiptap_json.is_none()
         && record.body.is_empty()
         && record.ydoc_update_base64 == crate::document_sidecar_store::empty_ydoc_update_base64()
         && record.document_kind.is_none()
