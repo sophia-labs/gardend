@@ -21,8 +21,8 @@ jobs:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     env:
-      # The bundle's side files are not here; the binary does not need them.
-      TAURI_CONFIG: '{"bundle":{"externalBin":[],"resources":{}}}'
+      # The bundle's side files are not here; the binary does not need them. null: an empty value would merge, not clear.
+      TAURI_CONFIG: '{"bundle":{"externalBin":null,"resources":null}}'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
