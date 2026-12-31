@@ -158,6 +158,71 @@ impl SparqlAdmission {
     }
 }
 
+/// The fixed workspace overview queries run under the same admission and
+/// cancellation rules as external SPARQL. Only user data contributes to the
+/// overview. In particular, named ledger, seed and projection graphs are
+/// excluded even when the caller is the owner.
+pub async fn run_workspace_query(
+    app: AppHandle,
+    input: SparqlInput,
+) -> AppResult<SparqlQueryResult> {
+    let hidden = visitor_hidden_graphs(&app, &input.graph_id).await?;
+    run_admitted_graph_read(
+        app,
+        input.graph_id.clone(),
+        ExternalSparqlOptions::default(),
+        move |store, max_rows, cancellation| {
+            crate::rdf_query_service::execute_sparql_query_inner_hiding(
+                store,
+                &input.query,
+                Some(max_rows.max(1)),
+                None,
+                Some(cancellation),
+                hidden.as_deref().unwrap_or_default(),
+                Some(&input.graph_id),
+            )
+            .map_err(AppError::rdf)
+        },
+    )
+    .await
+}
+
+/// Workspace counts use a single pass over the visible graph ranges under
+/// the same visitor mask, read lease, deadline and cancellation as SPARQL.
+pub async fn count_workspace_resources(
+    app: AppHandle,
+    graph_id: String,
+) -> AppResult<(usize, usize)> {
+    let hidden = visitor_hidden_graphs(&app, &graph_id).await?;
+    run_admitted_graph_read(
+        app,
+        graph_id.clone(),
+        ExternalSparqlOptions::default(),
+        move |store, _, cancellation| {
+            crate::rdf_query_service::workspace_resource_counts(
+                store,
+                &graph_id,
+                hidden.as_deref().unwrap_or_default(),
+                &cancellation,
+            )
+            .map_err(AppError::rdf)
+        },
+    )
+    .await
+}
+
+// Keep Some(empty) distinct from None. The former is still a public visitor.
+async fn visitor_hidden_graphs(app: &AppHandle, graph_id: &str) -> AppResult<Option<Vec<String>>> {
+    if crate::public_request::current_public_request().is_some() {
+        crate::visitor_fence::hidden_graphs_for_public(app, graph_id)
+            .await
+            .map(Some)
+            .map_err(AppError::storage)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Runs an external query without pinning the async runtime.
 ///
 /// Deadline expiry cancels Oxigraph and then waits for the blocking worker to
@@ -170,18 +235,14 @@ pub async fn run_external_sparql_query(
     requested: ExternalSparqlOptions,
 ) -> AppResult<SparqlQueryResult> {
     // A public request does not see what is in the Trash (W6, sealed exam C1).
-    let visitor = crate::public_request::current_public_request().is_some();
-    let hidden_graphs = if visitor {
-        crate::visitor_fence::hidden_graphs_for_public(&app, &input.graph_id)
-            .await
-            .map_err(AppError::storage)?
-    } else {
-        Vec::new()
-    };
+    let hidden_graphs = visitor_hidden_graphs(&app, &input.graph_id).await?;
     // Paging (`sparql_cursor`): a cursor is verified before admission; the
     // page size is the cursor's, never above this caller's ceiling.
-    let fingerprint =
-        crate::sparql_cursor::query_fingerprint(&input.graph_id, &input.query, &hidden_graphs);
+    let fingerprint = crate::sparql_cursor::query_fingerprint(
+        &input.graph_id,
+        &input.query,
+        hidden_graphs.as_deref().unwrap_or_default(),
+    );
     let page = requested
         .cursor
         .as_deref()
@@ -207,7 +268,7 @@ pub async fn run_external_sparql_query(
                 max_rows,
                 page.as_ref(),
                 cancellation,
-                visitor.then_some(worker_hidden.as_slice()),
+                worker_hidden.as_deref(),
             )?;
             Ok((result, revision, max_rows))
         },

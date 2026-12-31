@@ -370,7 +370,7 @@ impl Request<'_> {
         truncated: bool,
     ) -> Answer {
         solutions_result(
-            self.store,
+            Some(self.store),
             self.query,
             Some(self.limit),
             Some(self.offset),

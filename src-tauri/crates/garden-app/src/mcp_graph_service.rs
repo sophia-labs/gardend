@@ -88,7 +88,7 @@ pub(super) async fn mcp_local_manage_graph(
             Ok(hosted_graph_entry_from_record(graph, true))
         }
         "stats" => {
-            let mut summary = hosted_workspace_summary(app, &graph_id)?;
+            let mut summary = hosted_workspace_summary(app, &graph_id).await?;
             let triple_count = summary
                 .get("edge_count")
                 .cloned()

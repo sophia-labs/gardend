@@ -1185,7 +1185,7 @@ impl Transaction {
         }
     }
 
-    pub fn commit(self) -> Result<(), StorageError> {
+    pub fn commit(self) -> Result<usize, StorageError> {
         let batch = self.batch;
         let count =
             usize::try_from(unsafe { rocksdb_writebatch_count(batch) }).unwrap_or(usize::MAX);
@@ -1200,7 +1200,8 @@ impl Transaction {
                 ffi_result!(rocksdb_write(self.db.db, self.db.write_options, batch))?;
                 Ok(())
             },
-        )
+        )?;
+        Ok(count)
     }
 }
 
@@ -1263,7 +1264,7 @@ impl ReadableTransaction<'_> {
         }
     }
 
-    pub fn commit(self) -> Result<(), StorageError> {
+    pub fn commit(self) -> Result<usize, StorageError> {
         let batch = self.batch;
         let count =
             usize::try_from(unsafe { rocksdb_writebatch_wi_count(batch) }).unwrap_or(usize::MAX);
@@ -1282,7 +1283,8 @@ impl ReadableTransaction<'_> {
                 ))?;
                 Ok(())
             },
-        )
+        )?;
+        Ok(count)
     }
 }
 

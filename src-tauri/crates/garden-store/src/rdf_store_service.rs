@@ -11,21 +11,6 @@ use std::{
 
 static GRAPH_STORES: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Store>>>> = OnceLock::new();
 
-/// Quad counts of the cached graph stores, keyed by the store's address.
-/// `Store::len` is a full scan (14 s on a 26-million-quad graph, before every
-/// SPARQL query, uncancellable), so a cached store's count is kept until the
-/// store is written (`cell_durability::mark_rdf_store_written` forgets it) or
-/// leaves the cache. A store outside the cache is always counted afresh (its
-/// address may be reused once it is dropped).
-static QUAD_COUNTS: OnceLock<Mutex<BTreeMap<usize, usize>>> = OnceLock::new();
-
-fn quad_counts() -> std::sync::MutexGuard<'static, BTreeMap<usize, usize>> {
-    QUAD_COUNTS
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 fn store_key(store: &Store) -> usize {
     store as *const Store as usize
 }
@@ -43,25 +28,10 @@ fn is_cached_graph_store(store: &Store) -> bool {
     })
 }
 
-/// How many quads `store` holds: remembered for a cached graph store until
-/// its next write, counted for any other.
+/// The persistent store owns its exact count and checks its own revision.
+/// This also covers writes with no Garden mark, including journal replay.
 pub fn graph_store_quad_count(store: &Store) -> Result<usize, String> {
-    let cached = is_cached_graph_store(store);
-    if cached {
-        if let Some(count) = quad_counts().get(&store_key(store)) {
-            return Ok(*count);
-        }
-    }
-    let epoch = crate::cell_durability::current_write_epoch();
-    let count = store
-        .len()
-        .map_err(|error| format!("count quads: {error}"))?;
-    // A write that landed while counting may or may not be in the count:
-    // keep it only when nothing was written meanwhile.
-    if cached && crate::cell_durability::current_write_epoch() == epoch {
-        quad_counts().insert(store_key(store), count);
-    }
-    Ok(count)
+    store.len().map_err(|error| format!("count quads: {error}"))
 }
 
 /// The remembered quad count of a cached graph store, if there is one. Never
@@ -73,18 +43,11 @@ pub fn graph_store_cached_quad_count(store: &Store) -> Option<usize> {
     if !is_cached_graph_store(store) {
         return None;
     }
-    quad_counts().get(&store_key(store)).copied()
+    store.cached_len()
 }
 
-/// The store was written (or left the cache): its remembered count is gone,
-/// and so is its revision ([`graph_store_revision`]).
-pub fn forget_quad_count(store: &Store) {
-    if let Some(counts) = QUAD_COUNTS.get() {
-        counts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&store_key(store));
-    }
+/// The store was written or left the cache, invalidating its cursor revision.
+pub fn forget_store_revision(store: &Store) {
     forget_store_generation(store_key(store));
 }
 
@@ -219,7 +182,7 @@ pub fn open_graph_store(graph_dir: &Path) -> Result<Arc<Store>, String> {
         // this process still has its old path-keyed handle cached. Never hand
         // that detached RocksDB generation to a later same-id create.
         if let Some(store) = stores.remove(&store_path) {
-            forget_quad_count(&store);
+            forget_store_revision(&store);
         }
     }
 
@@ -247,7 +210,7 @@ pub fn evict_graph_store(graph_dir: &Path) -> Result<(), String> {
         .map_err(|_| "Oxigraph store cache lock poisoned".to_string())?
         .remove(&graph_dir.join("store.oxigraph"));
     if let Some(store) = evicted {
-        forget_quad_count(&store);
+        forget_store_revision(&store);
     }
     Ok(())
 }
@@ -285,10 +248,9 @@ mod cell_durability_quad_count_tests {
     use super::*;
     use oxigraph::model::{GraphNameRef, NamedNodeRef, QuadRef};
 
-    /// A cached graph store's count is remembered until a marked write, and
-    /// is right again after it; a store outside the cache is always counted.
+    /// Unmarked writes also advance the persistent store's revision.
     #[test]
-    fn a_cached_store_count_is_kept_until_its_next_write() {
+    fn a_cached_store_count_tracks_writes_independently_of_garden_marks() {
         let graph_dir = std::env::temp_dir().join(format!("quad-count-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&graph_dir).unwrap();
         let store = open_graph_store(&graph_dir).unwrap();
@@ -296,26 +258,17 @@ mod cell_durability_quad_count_tests {
         let g = GraphNameRef::NamedNode(NamedNodeRef::new("urn:g").unwrap());
         assert_eq!(graph_store_quad_count(&store).unwrap(), 0);
         store.insert(QuadRef::new(s, s, s, g)).unwrap();
+        assert_eq!(graph_store_cached_quad_count(&store), Some(1));
         crate::cell_durability::mark_rdf_store_written(&store);
         assert_eq!(
             graph_store_quad_count(&store).unwrap(),
             1,
             "the write was marked"
         );
-        // A write by any other test bumps the process-wide epoch, and a count
-        // that overlapped it is (rightly) not remembered: count again until one
-        // ran clear (the cells check failed on this race once, 2026-10-15).
-        let mut remembered = quad_counts().get(&store_key(&store)).copied();
-        for _ in 0..200 {
-            if remembered.is_some() {
-                break;
-            }
-            assert_eq!(graph_store_quad_count(&store).unwrap(), 1);
-            remembered = quad_counts().get(&store_key(&store)).copied();
-        }
-        assert_eq!(remembered, Some(1), "remembered");
+        assert_eq!(graph_store_cached_quad_count(&store), Some(1));
         let o = NamedNodeRef::new("urn:o").unwrap();
         store.insert(QuadRef::new(s, s, o, g)).unwrap();
+        assert_eq!(graph_store_quad_count(&store).unwrap(), 2);
         crate::cell_durability::mark_rdf_store_written(&store);
         assert_eq!(graph_store_quad_count(&store).unwrap(), 2);
 
@@ -323,7 +276,7 @@ mod cell_durability_quad_count_tests {
         loose.insert(QuadRef::new(s, s, s, g)).unwrap();
         assert_eq!(graph_store_quad_count(&loose).unwrap(), 1);
         assert!(
-            quad_counts().get(&store_key(&loose)).is_none(),
+            graph_store_cached_quad_count(&loose).is_none(),
             "never remembered"
         );
 

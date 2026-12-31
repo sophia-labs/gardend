@@ -526,7 +526,8 @@ impl Store {
 
     /// Returns the number of quads in the store.
     ///
-    /// <div class="warning">This function executes a full scan.</div>
+    /// May require a full scan. A persistent store reuses the exact count
+    /// while its committed revision is unchanged.
     ///
     /// Usage example:
     /// ```
@@ -541,7 +542,62 @@ impl Store {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn len(&self) -> Result<usize, StorageError> {
-        self.storage.snapshot().len()
+        self.storage.len()
+    }
+
+    /// Returns the exact count if it is available for this open store's
+    /// current revision, without scanning. In-memory stores return `None`.
+    pub fn cached_len(&self) -> Option<usize> {
+        self.storage.cached_len()
+    }
+
+    /// Counts distinct resources and quads in the default graph and
+    /// selected named graphs, all from a single read snapshot. A resource
+    /// is a subject or an IRI or blank node in object position. The same
+    /// triple in two different graphs contributes two quads.
+    pub fn resource_counts(
+        &self,
+        mut include_named: impl FnMut(NamedOrBlankNodeRef<'_>) -> bool,
+        cancellation: &crate::sparql::CancellationToken,
+    ) -> Result<(usize, usize), StorageError> {
+        let reader = self.storage.snapshot();
+        let mut nodes = std::collections::HashSet::new();
+        let mut edges = 0;
+        let check = || {
+            if cancellation.is_cancelled() {
+                Err(StorageError::Other("Cancelled".into()))
+            } else {
+                Ok(())
+            }
+        };
+        let mut scan = |graph: &EncodedTerm| -> Result<(), StorageError> {
+            check()?;
+            for row in reader.quads_for_pattern(None, None, None, Some(graph)) {
+                check()?;
+                let row = row?;
+                nodes.insert(row.subject);
+                if matches!(
+                    row.object,
+                    EncodedTerm::NamedNode { .. }
+                        | EncodedTerm::NumericalBlankNode { .. }
+                        | EncodedTerm::SmallBlankNode(_)
+                        | EncodedTerm::BigBlankNode { .. }
+                ) {
+                    nodes.insert(row.object);
+                }
+                edges += 1;
+            }
+            Ok(())
+        };
+        scan(&EncodedTerm::DefaultGraph)?;
+        for graph in reader.named_graphs() {
+            check()?;
+            let graph = graph?;
+            if include_named(reader.decode_named_or_blank_node(&graph)?.as_ref()) {
+                scan(&graph)?;
+            }
+        }
+        Ok((nodes.len(), edges))
     }
 
     /// Returns if the store is empty.
@@ -845,7 +901,7 @@ impl Store {
             return Err(SerializerError::DatasetFormatExpected(serializer.format()));
         }
         let mut serializer = serializer.for_writer(writer);
-        for quad in self {
+        for quad in self.iter().decoded_for_dump() {
             serializer.serialize_quad(&quad?)?;
         }
         Ok(serializer.finish()?)
@@ -876,7 +932,10 @@ impl Store {
         writer: W,
     ) -> Result<W, SerializerError> {
         let mut serializer = serializer.into().for_writer(writer);
-        for quad in self.quads_for_pattern(None, None, None, Some(from_graph_name.into())) {
+        for quad in self
+            .quads_for_pattern(None, None, None, Some(from_graph_name.into()))
+            .decoded_for_dump()
+        {
             serializer.serialize_triple(quad?.as_ref())?;
         }
         Ok(serializer.finish()?)
@@ -1842,11 +1901,28 @@ impl NamedGraphSnapshot {
         after: Option<&NamedGraphPosition>,
     ) -> Option<impl Iterator<Item = Result<(Quad, NamedGraphPosition), StorageError>> + use<'a>>
     {
-        let iter = self.encoded_range(pattern, after)?;
+        let iter = self.positions_after(pattern, after)?;
         Some(iter.map(move |row| {
             let row = row?;
-            Ok((self.decode_quad(&row)?, NamedGraphPosition(row)))
+            Ok((self.decode_position(&row)?, row))
         }))
+    }
+
+    /// The same ordered, checked range as `quads_after` without dictionary
+    /// lookups. A plain OFFSET can discard these positions until a row is
+    /// needed. Joins and filters must still evaluate their full inputs.
+    pub fn positions_after<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+        after: Option<&NamedGraphPosition>,
+    ) -> Option<impl Iterator<Item = Result<NamedGraphPosition, StorageError>> + use<'a>> {
+        let iter = self.encoded_range(pattern, after)?;
+        Some(iter.map(|row| row.map(NamedGraphPosition)))
+    }
+
+    /// Decode a position returned by this snapshot's `positions_after`.
+    pub fn decode_position(&self, position: &NamedGraphPosition) -> Result<Quad, StorageError> {
+        self.decode_quad(&position.0)
     }
 
     /// One name per matching quad, including repeated names. This has
@@ -1891,6 +1967,19 @@ impl NamedGraphSnapshot {
 pub struct QuadIter<'a> {
     iter: DecodingQuadIterator<'a>,
     reader: StorageReader<'a>,
+}
+
+impl QuadIter<'static> {
+    // Exports decode repeated graph names, predicates and identifiers from
+    // one snapshot. Keep the dictionary local to this sequential operation
+    // so the public iterator retains its Send and Sync properties.
+    fn decoded_for_dump(self) -> impl Iterator<Item = Result<Quad, StorageError>> {
+        let snapshot = NamedGraphSnapshot {
+            reader: self.reader,
+            dictionary: ReadDictionary::default(),
+        };
+        self.iter.map(move |quad| snapshot.decode_quad(&quad?))
+    }
 }
 
 impl Iterator for QuadIter<'_> {

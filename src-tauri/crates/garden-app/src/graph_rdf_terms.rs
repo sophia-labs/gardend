@@ -1,13 +1,3 @@
-use crate::rdf_service::SparqlQueryResult;
-
-pub(super) fn sparql_count(result: SparqlQueryResult, key: &str) -> usize {
-    result
-        .rows
-        .first()
-        .and_then(|row| rdf_count_literal(row.get(key)))
-        .unwrap_or(0)
-}
-
 pub(super) fn rdf_count_literal(raw: Option<&String>) -> Option<usize> {
     let value = raw?.trim();
     let lexical = if let Some(stripped) = value.strip_prefix('"') {

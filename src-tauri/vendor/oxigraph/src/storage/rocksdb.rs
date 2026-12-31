@@ -22,12 +22,12 @@ use rustc_hash::{FxBuildHasher, FxHashSet};
 #[cfg(feature = "rdf-12")]
 use siphasher::sip128::{Hasher128, SipHasher24};
 use spareval::CancellationToken;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::remove_file;
 use std::hash::BuildHasherDefault;
 #[cfg(feature = "rdf-12")]
 use std::hash::Hash;
-use std::mem::take;
+use std::mem::{size_of, take};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -67,6 +67,7 @@ impl From<RocksDbStorageOptions> for DbOptions {
 #[derive(Clone)]
 pub struct RocksDbStorage {
     db: Db,
+    count: Arc<Mutex<Option<QuadCount>>>,
     default_cf: ColumnFamily,
     id2str_cf: ColumnFamily,
     spog_cf: ColumnFamily,
@@ -174,6 +175,7 @@ impl RocksDbStorage {
 
     fn setup(db: Db) -> Result<Self, StorageError> {
         let this = Self {
+            count: Arc::default(),
             default_cf: db.column_family(DEFAULT_CF)?,
             id2str_cf: db.column_family(ID2STR_CF)?,
             spog_cf: db.column_family(SPOG_CF)?,
@@ -353,6 +355,36 @@ impl RocksDbStorage {
         self.db.latest_sequence()
     }
 
+    fn count_at(&self, revision: (u64, u64)) -> Option<usize> {
+        let count = (*self.count.lock().ok()?)?;
+        (count.revision == revision).then_some(count.len)
+    }
+
+    pub fn cached_len(&self) -> Option<usize> {
+        self.count_at(self.latest_sequence())
+    }
+
+    pub fn len(&self) -> Result<usize, StorageError> {
+        let revision = self.latest_sequence();
+        if let Some(len) = self.count_at(revision) {
+            return Ok(len);
+        }
+        let len = self.snapshot().len()?;
+        self.remember_if_current(QuadCount { revision, len });
+        Ok(len)
+    }
+
+    // Neither an index scan nor a database write runs under the count lock.
+    // A concurrent write can always supersede this result. Every reader also
+    // checks the revision, including the separate external file ingest epoch.
+    fn remember_if_current(&self, count: QuadCount) {
+        if count.revision == self.latest_sequence() {
+            if let Ok(mut current) = self.count.lock() {
+                *current = Some(count);
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> RocksDbStorageReader<'static> {
         RocksDbStorageReader {
             reader: self.db.snapshot(),
@@ -363,6 +395,8 @@ impl RocksDbStorage {
     pub fn start_transaction(&self) -> Result<RocksDbStorageTransaction<'_>, StorageError> {
         Ok(RocksDbStorageTransaction {
             buffer: Vec::new(),
+            changes: CountChanges::new(self),
+            pending: PendingTerms::default(),
             transaction: self.db.start_transaction()?,
             storage: self,
         })
@@ -373,6 +407,7 @@ impl RocksDbStorage {
     ) -> Result<RocksDbStorageReadableTransaction<'_>, StorageError> {
         Ok(RocksDbStorageReadableTransaction {
             buffer: Vec::new(),
+            changes: CountChanges::new(self),
             transaction: self.db.start_readable_transaction()?,
             storage: self,
         })
@@ -1003,9 +1038,158 @@ impl StrLookup for RocksDbStorageReader<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct QuadCount {
+    revision: (u64, u64),
+    len: usize,
+}
+
+// Ordinary note edits touch a handful of keys. Keep the last operation for
+// each canonical DSPO or GSPO key, so duplicate inserts and absent deletes
+// do not change the count. Range deletes and large batches fall back to
+// counting on demand. No persistent metadata or extra writes are needed.
+struct CountChanges(Option<QuadChanges>);
+
+struct QuadChanges {
+    default: BTreeMap<Vec<u8>, bool>,
+    named: BTreeMap<Vec<u8>, bool>,
+    keys_left: usize,
+    bytes_left: usize,
+}
+
+impl CountChanges {
+    fn new(storage: &RocksDbStorage) -> Self {
+        Self(storage.cached_len().map(|len| QuadChanges {
+            default: BTreeMap::new(),
+            named: BTreeMap::new(),
+            // A point probe costs more than advancing one index entry.
+            // Keep the budget proportional to the scan it can replace,
+            // and bound both probes and key bytes on very large stores.
+            keys_left: (len / 64).clamp(64, 2048),
+            bytes_left: 192 * 1024,
+        }))
+    }
+
+    fn record(&mut self, default_graph: bool, key: &[u8], present: bool) {
+        let Some(changes) = &mut self.0 else {
+            return;
+        };
+        let keys = if default_graph {
+            &mut changes.default
+        } else {
+            &mut changes.named
+        };
+        if let Some(previous) = keys.get_mut(key) {
+            *previous = present;
+        } else if changes.keys_left == 0 || key.len() > changes.bytes_left {
+            self.0 = None;
+        } else {
+            keys.insert(key.to_vec(), present);
+            changes.keys_left -= 1;
+            changes.bytes_left -= key.len();
+        }
+    }
+
+    fn projected(self, storage: &RocksDbStorage) -> Option<QuadCount> {
+        let changes = self.0?;
+        let revision = storage.latest_sequence();
+        let mut len = storage.count_at(revision)?;
+        for (cf, keys) in [
+            (&storage.dspo_cf, changes.default),
+            (&storage.gspo_cf, changes.named),
+        ] {
+            for (key, present) in keys {
+                // Use committed keys, never the transaction's old snapshot or
+                // its own staged changes. A failed probe only skips the cache.
+                let existed = storage.db.contains_key(cf, &key).ok()?;
+                if existed != present {
+                    len = if present {
+                        len.checked_add(1)?
+                    } else {
+                        len.checked_sub(1)?
+                    };
+                }
+            }
+        }
+        Some(QuadCount { revision, len })
+    }
+
+    fn commit(
+        self,
+        storage: &RocksDbStorage,
+        write: impl FnOnce() -> Result<usize, StorageError>,
+    ) -> Result<(), StorageError> {
+        let projected = self.projected(storage);
+        let operations = write()?;
+        // The pinned, ordered RocksDB DB uses one sequence per physical
+        // WriteBatch operation (also for WriteBatchWithIndex). A competing
+        // commit advances it farther. An SST ingest moves a separate epoch.
+        // If either differs, discard this candidate and leave the next len()
+        // to count a fresh snapshot. Revisit if DB write options change.
+        if let (Some(mut count), Ok(operations)) = (projected, u32::try_from(operations)) {
+            if let Some(sequence) = count.revision.0.checked_add(u64::from(operations)) {
+                count.revision.0 = sequence;
+                storage.remember_if_current(count);
+            }
+        }
+        Ok(())
+    }
+}
+
+// A streaming import repeats graph and dictionary puts throughout one
+// write-only batch. Remember a bounded sample of those pending puts only.
+// No state crosses a commit or influences a readable transaction.
+#[derive(Default)]
+struct PendingTerms {
+    warmup: u8,
+    strings: Vec<Option<(StrHash, String)>>,
+    graph: Vec<u8>,
+}
+
+impl PendingTerms {
+    fn repeated(&mut self, key: &StrHash, value: &str) -> bool {
+        if self.warmup < 32 {
+            self.warmup += 1;
+            return false;
+        }
+        if self.strings.is_empty() {
+            self.strings.resize_with(256, || None);
+        }
+        let slot = &mut self.strings[usize::from(key.to_be_bytes()[0])];
+        // Even an untracked value must evict an earlier put at this key.
+        if value.len() > 256 {
+            *slot = None;
+        } else if let Some((known, previous)) = slot {
+            if known == key && previous == value {
+                return true;
+            }
+            *known = *key;
+            previous.clear();
+            previous.push_str(value);
+        } else {
+            *slot = Some((*key, value.to_owned()));
+        }
+        false
+    }
+
+    fn repeated_graph(&mut self, key: &[u8]) -> bool {
+        if self.strings.is_empty() {
+            return false;
+        }
+        if self.graph == key {
+            return true;
+        }
+        self.graph.clear();
+        self.graph.extend_from_slice(key);
+        false
+    }
+}
+
 #[must_use]
 pub struct RocksDbStorageTransaction<'a> {
     buffer: Vec<u8>,
+    changes: CountChanges,
+    pending: PendingTerms,
     transaction: Transaction,
     storage: &'a RocksDbStorage,
 }
@@ -1016,6 +1200,7 @@ impl RocksDbStorageTransaction<'_> {
         self.buffer.clear();
         if quad.graph_name.is_default_graph() {
             write_spo_quad(&mut self.buffer, &encoded);
+            self.changes.record(true, &self.buffer, true);
             self.transaction
                 .insert_empty(&self.storage.dspo_cf, &self.buffer);
 
@@ -1049,6 +1234,7 @@ impl RocksDbStorageTransaction<'_> {
 
             self.buffer.clear();
             write_gspo_quad(&mut self.buffer, &encoded);
+            self.changes.record(false, &self.buffer, true);
             self.transaction
                 .insert_empty(&self.storage.gspo_cf, &self.buffer);
 
@@ -1068,8 +1254,10 @@ impl RocksDbStorageTransaction<'_> {
 
             self.buffer.clear();
             write_term(&mut self.buffer, &encoded.graph_name);
-            self.transaction
-                .insert_empty(&self.storage.graphs_cf, &self.buffer);
+            if !self.pending.repeated_graph(&self.buffer) {
+                self.transaction
+                    .insert_empty(&self.storage.graphs_cf, &self.buffer);
+            }
             self.insert_graph_name(quad.graph_name, &encoded.graph_name);
         }
     }
@@ -1097,6 +1285,9 @@ impl RocksDbStorageTransaction<'_> {
     }
 
     fn insert_str(&mut self, key: &StrHash, value: &str) {
+        if self.pending.repeated(key, value) {
+            return;
+        }
         self.transaction.insert(
             &self.storage.id2str_cf,
             &key.to_be_bytes(),
@@ -1112,6 +1303,7 @@ impl RocksDbStorageTransaction<'_> {
         self.buffer.clear();
         if quad.graph_name.is_default_graph() {
             write_spo_quad(&mut self.buffer, quad);
+            self.changes.record(true, &self.buffer, false);
             self.transaction.remove(&self.storage.dspo_cf, &self.buffer);
 
             self.buffer.clear();
@@ -1135,6 +1327,7 @@ impl RocksDbStorageTransaction<'_> {
 
             self.buffer.clear();
             write_gspo_quad(&mut self.buffer, quad);
+            self.changes.record(false, &self.buffer, false);
             self.transaction.remove(&self.storage.gspo_cf, &self.buffer);
 
             self.buffer.clear();
@@ -1148,6 +1341,7 @@ impl RocksDbStorageTransaction<'_> {
     }
 
     pub fn clear_default_graph(&mut self) {
+        self.changes.0 = None;
         self.transaction
             .remove_range(&self.storage.dspo_cf, &[], &[u8::MAX]);
         self.transaction
@@ -1157,6 +1351,7 @@ impl RocksDbStorageTransaction<'_> {
     }
 
     pub fn clear_all_named_graphs(&mut self) {
+        self.changes.0 = None;
         self.transaction
             .remove_range(&self.storage.gspo_cf, &[], &[u8::MAX]);
         self.transaction
@@ -1179,6 +1374,7 @@ impl RocksDbStorageTransaction<'_> {
 
     pub fn remove_all_named_graphs(&mut self) {
         self.clear_all_named_graphs();
+        self.pending.graph.clear();
         self.transaction
             .remove_range(&self.storage.graphs_cf, &[], &[u8::MAX]);
     }
@@ -1190,13 +1386,15 @@ impl RocksDbStorageTransaction<'_> {
     }
 
     pub fn commit(self) -> Result<(), StorageError> {
-        self.transaction.commit()
+        self.changes
+            .commit(self.storage, || self.transaction.commit())
     }
 }
 
 #[must_use]
 pub struct RocksDbStorageReadableTransaction<'a> {
     buffer: Vec<u8>,
+    changes: CountChanges,
     transaction: ReadableTransaction<'a>,
     storage: &'a RocksDbStorage,
 }
@@ -1214,6 +1412,7 @@ impl RocksDbStorageReadableTransaction<'_> {
         self.buffer.clear();
         if quad.graph_name.is_default_graph() {
             write_spo_quad(&mut self.buffer, &encoded);
+            self.changes.record(true, &self.buffer, true);
             self.transaction
                 .insert_empty(&self.storage.dspo_cf, &self.buffer);
 
@@ -1247,6 +1446,7 @@ impl RocksDbStorageReadableTransaction<'_> {
 
             self.buffer.clear();
             write_gspo_quad(&mut self.buffer, &encoded);
+            self.changes.record(false, &self.buffer, true);
             self.transaction
                 .insert_empty(&self.storage.gspo_cf, &self.buffer);
 
@@ -1310,6 +1510,7 @@ impl RocksDbStorageReadableTransaction<'_> {
         self.buffer.clear();
         if quad.graph_name.is_default_graph() {
             write_spo_quad(&mut self.buffer, quad);
+            self.changes.record(true, &self.buffer, false);
             self.transaction.remove(&self.storage.dspo_cf, &self.buffer);
 
             self.buffer.clear();
@@ -1333,6 +1534,7 @@ impl RocksDbStorageReadableTransaction<'_> {
 
             self.buffer.clear();
             write_gspo_quad(&mut self.buffer, quad);
+            self.changes.record(false, &self.buffer, false);
             self.transaction.remove(&self.storage.gspo_cf, &self.buffer);
 
             self.buffer.clear();
@@ -1427,7 +1629,8 @@ impl RocksDbStorageReadableTransaction<'_> {
     }
 
     pub fn commit(self) -> Result<(), StorageError> {
-        self.transaction.commit()
+        self.changes
+            .commit(self.storage, || self.transaction.commit())
     }
 }
 
@@ -1495,7 +1698,7 @@ impl RocksDbStorageBulkLoader<'_> {
         let cancellation_token = self.cancellation_token.clone();
         self.threads.push_back(thread::spawn(move || {
             let mut sst_files = Vec::new();
-            match FileBulkLoader::new(&storage, batch.len(), cancellation_token).load(
+            match FileBulkLoader::new(&storage, &batch, cancellation_token).load(
                 batch,
                 &counter,
                 &mut sst_files,
@@ -1563,17 +1766,24 @@ struct FileBulkLoader<'a> {
 impl<'a> FileBulkLoader<'a> {
     fn new(
         storage: &'a RocksDbStorage,
-        batch_size: usize,
+        batch: &[Quad],
         cancellation_token: CancellationToken,
     ) -> Self {
+        // Do not reserve two full hash tables for a batch of all named
+        // graphs (or all default graph triples).
+        let batch_size = batch.len();
+        let defaults = batch
+            .iter()
+            .filter(|q| q.graph_name.is_default_graph())
+            .count();
         Self {
             storage,
             id2str: HashMap::with_capacity_and_hasher(
                 3 * batch_size,
                 BuildHasherDefault::default(),
             ),
-            quads: FxHashSet::with_capacity_and_hasher(batch_size, FxBuildHasher),
-            triples: FxHashSet::with_capacity_and_hasher(batch_size, FxBuildHasher),
+            quads: FxHashSet::with_capacity_and_hasher(batch_size - defaults, FxBuildHasher),
+            triples: FxHashSet::with_capacity_and_hasher(defaults, FxBuildHasher),
             graphs: FxHashSet::default(),
             cancellation_token,
         }
@@ -1652,27 +1862,15 @@ impl<'a> FileBulkLoader<'a> {
             self.fail_if_cancelled()?;
             sst_files.push((
                 self.storage.dspo_cf.clone(),
-                self.build_sst_for_keys(
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.subject, &quad.predicate, &quad.object)
-                    }),
-                )?,
+                self.build_sst_for_keys(self.triples.iter(), write_spo_quad)?,
             ));
             sst_files.push((
                 self.storage.dpos_cf.clone(),
-                self.build_sst_for_keys(
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.predicate, &quad.object, &quad.subject)
-                    }),
-                )?,
+                self.build_sst_for_keys(self.triples.iter(), write_pos_quad)?,
             ));
             sst_files.push((
                 self.storage.dosp_cf.clone(),
-                self.build_sst_for_keys(
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.object, &quad.subject, &quad.predicate)
-                    }),
-                )?,
+                self.build_sst_for_keys(self.triples.iter(), write_osp_quad)?,
             ));
             self.triples.clear();
         }
@@ -1681,76 +1879,34 @@ impl<'a> FileBulkLoader<'a> {
             self.fail_if_cancelled()?;
             sst_files.push((
                 self.storage.graphs_cf.clone(),
-                self.build_sst_for_keys(self.graphs.iter().map(encode_term))?,
+                self.build_sst_for_keys(self.graphs.iter(), write_term)?,
             ));
             self.graphs.clear();
 
             sst_files.push((
                 self.storage.gspo_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.object,
-                    )
-                }))?,
+                self.build_sst_for_keys(self.quads.iter(), write_gspo_quad)?,
             ));
             sst_files.push((
                 self.storage.gpos_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.subject,
-                    )
-                }))?,
+                self.build_sst_for_keys(self.quads.iter(), write_gpos_quad)?,
             ));
             sst_files.push((
                 self.storage.gosp_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.object,
-                        &quad.subject,
-                        &quad.predicate,
-                    )
-                }))?,
+                self.build_sst_for_keys(self.quads.iter(), write_gosp_quad)?,
             ));
             self.fail_if_cancelled()?;
             sst_files.push((
                 self.storage.spog_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.graph_name,
-                    )
-                }))?,
+                self.build_sst_for_keys(self.quads.iter(), write_spog_quad)?,
             ));
             sst_files.push((
                 self.storage.posg_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.subject,
-                        &quad.graph_name,
-                    )
-                }))?,
+                self.build_sst_for_keys(self.quads.iter(), write_posg_quad)?,
             ));
             sst_files.push((
                 self.storage.ospg_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.object,
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.graph_name,
-                    )
-                }))?,
+                self.build_sst_for_keys(self.quads.iter(), write_ospg_quad)?,
             ));
             self.quads.clear();
         }
@@ -1763,15 +1919,25 @@ impl<'a> FileBulkLoader<'a> {
         })
     }
 
-    fn build_sst_for_keys(
+    fn build_sst_for_keys<'b, T: 'b>(
         &self,
-        values: impl Iterator<Item = Vec<u8>>,
+        values: impl ExactSizeIterator<Item = &'b T>,
+        encode: impl Fn(&mut Vec<u8>, &T),
     ) -> Result<PathBuf, StorageError> {
-        let mut values = values.collect::<Vec<_>>();
-        values.sort_unstable();
-        let mut sst = self.storage.db.new_sst_file()?;
+        // Reuse the transaction encoders. Keep this index's bytes together
+        // and sort offsets, avoiding one allocation per quad per index.
+        // Four IRI terms are a sizing hint only. Nested terms may be longer.
+        let mut bytes = Vec::with_capacity(values.len() * 4 * (1 + size_of::<StrHash>()));
+        let mut ranges = Vec::with_capacity(values.len());
         for value in values {
-            sst.insert_empty(&value)?;
+            let start = bytes.len();
+            encode(&mut bytes, value);
+            ranges.push(start..bytes.len());
+        }
+        ranges.sort_unstable_by(|a, b| bytes[a.clone()].cmp(&bytes[b.clone()]));
+        let mut sst = self.storage.db.new_sst_file()?;
+        for range in ranges {
+            sst.insert_empty(&bytes[range])?;
         }
         sst.finish()
     }

@@ -19,9 +19,9 @@ use crate::{
         rdf_load_input_from_mcp_args, sparql_input_from_mcp_args,
     },
     rdf_query_service::{
-        classify_rdf_dataset_graph_targets, dump_rdf_from_store, execute_prepared_update,
-        execute_sparql_query_capped, execute_sparql_query_capped_with_control,
-        load_rdf_dataset_into_store, load_rdf_into_store, RdfDatasetTargetRefusal,
+        dump_rdf_from_store, execute_prepared_update, execute_sparql_query_capped,
+        execute_sparql_query_capped_with_control, load_rdf_into_store, prepare_rdf_dataset_import,
+        RdfDatasetTargetRefusal,
     },
     sparql_admission::run_external_sparql_query,
 };
@@ -306,7 +306,7 @@ pub(super) fn load_rdf_dataset_service(
     // refusal already use; a `ParseFailure` (bad format/base IRI/syntax) maps
     // to `AppError::rdf` (HTTP 500), consistent with `load_rdf_into_store`'s
     // own parse-failure mapping.
-    classify_rdf_dataset_graph_targets(
+    let checked = prepare_rdf_dataset_import(
         &input.graph_id,
         &input.data,
         &input.format,
@@ -318,14 +318,7 @@ pub(super) fn load_rdf_dataset_service(
     })?;
     ensure_graph_store_seeded(&graph_dir).map_err(AppError::rdf)?;
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
-    let result = load_rdf_dataset_into_store(
-        &store,
-        &input.graph_id,
-        &input.data,
-        &input.format,
-        input.base_iri.as_deref(),
-    )
-    .map_err(AppError::rdf)?;
+    let result = checked.load_into(&store).map_err(AppError::rdf)?;
     touch_graph_updated_at(&graph_dir).map_err(AppError::storage)?;
     Ok(result)
 }

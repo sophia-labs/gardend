@@ -582,7 +582,7 @@ impl PreparedSparqlQuery {
     /// Bind the prepared query to the [`Store`] it should be evaluated on.
     pub fn on_store(self, store: &Store) -> BoundPreparedSparqlQuery<'static> {
         let reader = store.storage().snapshot();
-        let queryable_dataset = DatasetView::new(reader);
+        let queryable_dataset = DatasetView::for_query(reader, &self.query, &self.dataset);
         self.on_queryable_dataset(queryable_dataset)
     }
 
@@ -598,7 +598,8 @@ impl PreparedSparqlQuery {
         let Some(names) = self.dataset.default_graph_graphs().filter(|v| v.len() > 1) else {
             return self.on_store(store);
         };
-        let mut view = DatasetView::new(store.storage().snapshot());
+        let mut view =
+            DatasetView::for_query(store.storage().snapshot(), &self.query, &self.dataset);
         view.merge = Some(default_merge::Merge::new(names, cancellation));
         // The bridge serves one virtual default graph. It must see neither
         // a second pass of the FROM list nor a change to the named dataset.

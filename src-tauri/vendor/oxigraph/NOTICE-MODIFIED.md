@@ -59,3 +59,34 @@ spellings and subtypes use typed dictionary keys. The fast effective
 boolean value test still interprets the value of a stored typed term.
 See src/storage/numeric_encoder.rs and src/sparql/dataset.rs. Existing
 persistent databases keep their encoding.
+
+In `src/store.rs`, `src/storage/mod.rs`, `src/storage/rocksdb.rs` and
+`src/storage/rocksdb_wrapper.rs`, live RocksDB stores reuse exact counts
+by sequence and external ingest epoch. Small transactions can carry a
+known count forward by checking canonical keys and the exact physical
+batch size. Snapshot reads, index encodings and disk formats are unchanged.
+
+In `src/storage/rocksdb.rs`, SST construction reuses the ordinary quad
+encoders, collects the keys for one index in a byte buffer and sorts
+their ranges. The loader reserves space according to the actual split
+of default and named graphs. In `src/store.rs`, exports use the same
+bounded snapshot-local read dictionary as named graph scans.
+
+In `src/store.rs`, named graph scans can separate range positions from
+dictionary decoding for plain offsets. In `src/storage/numeric_encoder.rs`,
+`src/sparql/mod.rs` and `src/sparql/dataset.rs`, large ordered SELECT
+queries use a larger snapshot-local read dictionary for repeated sort keys.
+No SPARQL comparison or ordering rule changes.
+
+In `src/storage/rocksdb.rs`, write-only transactions avoid repeating
+identical dictionary and graph-name puts within one large batch. The
+bounded table is local to the transaction and compares full keys and
+values. The existing tap receives the actual resulting batch.
+
+In `src/store.rs`, `resource_counts` counts distinct resources and visible
+quads from one snapshot. Only graph names need dictionary decoding. The
+caller supplies the named graph selection and cancellation token.
+
+In `src/sparql/dataset.rs`, `src/sparql/mod.rs` and
+`src/sparql/default_merge.rs`, large explicit named datasets defer the
+opening of each index range until iteration reaches that graph.
