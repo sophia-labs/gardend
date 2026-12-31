@@ -398,6 +398,21 @@ pub fn sync_parent_dir(parent: &Path) -> Result<(), PersistenceError> {
 }
 
 pub fn sync_parent_dir_with(parent: &Path, durability: Durability) -> Result<(), PersistenceError> {
+    // Windows does not allow opening a directory as a regular file. As in
+    // app-v0.1.0, preserve the file flush and validate the parent directory.
+    if cfg!(windows) {
+        return match fs::metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(PersistenceError::io(
+                std::io::Error::new(std::io::ErrorKind::NotADirectory, "not a directory"),
+                format!("sync parent {}", display_path(parent)),
+            )),
+            Err(error) => Err(PersistenceError::io(
+                error,
+                format!("sync parent {}", display_path(parent)),
+            )),
+        };
+    }
     fs::OpenOptions::new()
         .read(true)
         .open(parent)
