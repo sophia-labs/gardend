@@ -1677,7 +1677,10 @@ mod tests {
                 assert_eq!(item["attrs"]["listType"], "task");
                 assert_eq!(item["attrs"]["checked"], checked);
             }
-            assert_eq!(items[0]["content"][0]["content"][0]["text"], "Compare covers");
+            assert_eq!(
+                items[0]["content"][0]["content"][0]["text"],
+                "Compare covers"
+            );
             assert_eq!(items[1]["content"][0]["content"][0]["text"], "Count");
             assert_eq!(items[2]["attrs"]["listType"], "bullet");
             assert!(items[2]["attrs"].get("checked").is_none());

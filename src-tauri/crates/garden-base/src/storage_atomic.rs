@@ -475,7 +475,10 @@ mod tests {
         let copied = super::copy_file_atomic_inner(&source, &target, &temporary)
             .expect("copy and sync the upload");
         assert_eq!(copied, bytes.len() as u64);
-        assert_eq!(thread_sync_count_kind("atomic.copy", SyncKind::Full), before + 1);
+        assert_eq!(
+            thread_sync_count_kind("atomic.copy", SyncKind::Full),
+            before + 1
+        );
         assert_eq!(std::fs::read(&target).expect("published copy"), bytes);
         assert_eq!(std::fs::read(&source).expect("source unchanged"), bytes);
         assert!(!temporary.exists());
@@ -501,7 +504,10 @@ mod tests {
         let owed_before = owed_generation();
         ordered_write(&dir, "state.bin", Durability::Ordered);
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Barrier), 1);
-        assert_eq!(thread_sync_count_kind("dir", SyncKind::Barrier), DIRECTORY_SYNCS);
+        assert_eq!(
+            thread_sync_count_kind("dir", SyncKind::Barrier),
+            DIRECTORY_SYNCS
+        );
         assert_eq!(
             thread_full_sync_total(),
             full_before,
@@ -562,9 +568,15 @@ mod tests {
         let path = dir.join("key.bin");
         write_bytes_atomic(&path, &atomic_temp_path(&path), b"secret", None).expect("write");
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Full), 1);
-        assert_eq!(thread_sync_count_kind("dir", SyncKind::Full), DIRECTORY_SYNCS);
+        assert_eq!(
+            thread_sync_count_kind("dir", SyncKind::Full),
+            DIRECTORY_SYNCS
+        );
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Barrier), 0);
-        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open");
         traced_sync(&file, "key").expect("sync");
         assert_eq!(thread_sync_count_kind("key", SyncKind::Full), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -579,7 +591,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         ordered_write(&dir, "state.bin", Durability::Ordered);
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Full), 1);
-        assert_eq!(thread_sync_count_kind("dir", SyncKind::Full), DIRECTORY_SYNCS);
+        assert_eq!(
+            thread_sync_count_kind("dir", SyncKind::Full),
+            DIRECTORY_SYNCS
+        );
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Barrier), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
