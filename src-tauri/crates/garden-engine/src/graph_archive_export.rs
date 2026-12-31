@@ -931,8 +931,11 @@ fn content_is_in_no_ydoc(
 ) -> Result<bool, GraphArchiveExportError> {
     let state_path = crate::ydoc_paths::document_ydoc_state_path(graph_dir, document_id);
     // The size first, so that no Y.Doc with content is read twice. (A size
-    // that cannot be read is told of by the read that follows.)
-    if std::fs::metadata(&state_path).is_ok_and(|stored| stored.len() > EMPTY_YDOC_MAX_BYTES) {
+    // that cannot be read is told of by the read that follows, and so is
+    // what is no file: a directory's size is 4096 on ext4, 64 on APFS.)
+    if std::fs::metadata(&state_path)
+        .is_ok_and(|stored| stored.is_file() && stored.len() > EMPTY_YDOC_MAX_BYTES)
+    {
         return Ok(false);
     }
     if let Some(bytes) = stored_ydoc(graph_dir, document_id)? {
