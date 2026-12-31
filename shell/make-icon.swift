@@ -1,3 +1,4 @@
+// swift shell/make-icon.swift --mark <1024-pixel square> <output icon.icns>   (the plant: one drawing at every size)
 // swift shell/make-icon.swift --family <Shrubbery/design/engraving/impressions> <empty output>
 // Optical masters are photographs from the Goo bench. Each is already a finished square.
 // Keep the 16-pixel impression legible by cutting the feathers and hatching at the source.
@@ -66,6 +67,32 @@ func ico(_ items: [(Int, Data)]) -> Data {
     return directory + images
 }
 
+func pack(_ set: URL, _ bundle: URL) throws {
+    let tool = Process()
+    tool.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    tool.arguments = ["-c", "icns", "-o", bundle.path, set.path]
+    try tool.run()
+    tool.waitUntilExit()
+    precondition(tool.terminationStatus == 0)
+}
+
+/// The Mac icon alone, from one square plate.
+func mark(_ plate: URL, _ bundle: URL) throws {
+    let image = try readPlate(plate)
+    precondition(image.width == 1024, "the plate is 1024 pixels square")
+    let set = fs.temporaryDirectory.appendingPathComponent("Sophia-\(UUID().uuidString).iconset")
+    try fs.createDirectory(at: set, withIntermediateDirectories: true)
+    defer { try? fs.removeItem(at: set) }
+    for scale in [1, 2] {
+        for size in [16, 32, 128, 256, 512] {
+            let suffix = scale == 1 ? "" : "@2x"
+            try mounted(image, size: size * scale, mount: .dock)
+                .write(to: set.appendingPathComponent("icon_\(size)x\(size)\(suffix).png"))
+        }
+    }
+    try pack(set, bundle)
+}
+
 func family(_ dir: URL, _ output: URL) throws {
     let masters = try [("pocket", 256), ("owl", 384), ("folio", 448), ("keystone", 1024)].map { name, px in
         let image = try readPlate(dir.appendingPathComponent(name + ".png"))
@@ -93,12 +120,7 @@ func family(_ dir: URL, _ output: URL) throws {
         }
     }
     let bundle = output.appendingPathComponent("icon.icns")
-    let tool = Process()
-    tool.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-    tool.arguments = ["-c", "icns", "-o", bundle.path, set.path]
-    try tool.run()
-    tool.waitUntilExit()
-    precondition(tool.terminationStatus == 0)
+    try pack(set, bundle)
     for d in [shell, desktop] {
         try fs.copyItem(at: bundle, to: d.appendingPathComponent("icon.icns"))
         for (size, name) in [(32, "32x32"), (128, "128x128"), (256, "128x128@2x"), (512, "icon")] {
@@ -124,6 +146,8 @@ func tryEmpty(_ dir: URL) -> Bool {
 
 if args.count == 4 && args[1] == "--family" {
     try family(URL(fileURLWithPath: args[2]), URL(fileURLWithPath: args[3]))
+} else if args.count == 4 && args[1] == "--mark" {
+    try mark(URL(fileURLWithPath: args[2]), URL(fileURLWithPath: args[3]))
 } else if args.count == 3 {
     // Original two-argument interface for a single 1024-pixel Mac master.
     let src = try readPlate(URL(fileURLWithPath: args[1]))
