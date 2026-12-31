@@ -10,6 +10,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod connected;
+
 pub(super) use crate::graph_catalog_projection::{
     hosted_graph_entries_service, hosted_graph_entry_from_record,
 };
@@ -90,6 +92,7 @@ pub(super) async fn hosted_workspace_viz(
     graph_id: &str,
     limit_nodes: Option<usize>,
     edge_limit: usize,
+    sample_connected: bool,
 ) -> AppResult<serde_json::Value> {
     read_graph_record(&app, graph_id)?;
     let result = run_workspace_query(
@@ -128,11 +131,16 @@ LIMIT {edge_limit}
         candidates.push((source, target, predicate));
     }
 
-    // Preserve the existing IRI order, then derive the degrees, importance
-    // and distinct predicate count from the edges the caller actually sees.
+    // Keep lexical trimming as the default. Sampling is limited to these
+    // admitted rows. Both paths derive stats from the retained edges below.
     if let Some(limit) = limit_nodes.filter(|limit| *limit > 0) {
-        while node_degrees.len() > limit {
-            node_degrees.pop_last();
+        if sample_connected && node_degrees.len() > limit {
+            let selected = connected::select_nodes(&candidates, limit);
+            node_degrees.retain(|iri, _| selected.contains(iri.as_str()));
+        } else {
+            while node_degrees.len() > limit {
+                node_degrees.pop_last();
+            }
         }
     }
     let mut predicate_iris = BTreeSet::new();
