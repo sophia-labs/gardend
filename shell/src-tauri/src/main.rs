@@ -298,12 +298,16 @@ fn main() {
             };
             let (nav_app, pop_app) = (handle.clone(), handle.clone());
             let command_key = new_command_key();
+            let popup_key = command_key.clone();
             WebviewWindowBuilder::new(app, "main", start)
                 .title(title(place))
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(420.0, 360.0)
                 .devtools(true)
-                .initialization_script(format!("window.__SOPHIA_SHELL__ = Object.freeze({{ key: '{command_key}' }});"))
+                .initialization_script(format!(
+                    "if (window === window.top) window.__SOPHIA_SHELL__ = Object.freeze({{ key: '{command_key}', windows: {} }});",
+                    cfg!(windows)
+                ))
                 // Files dropped on the window go to the page (an import, the Files canvas), not to Tauri.
                 .disable_drag_drop_handler()
                 // Another site never replaces the place: it opens in the default browser.
@@ -322,6 +326,14 @@ fn main() {
                 })
                 // window.open and target=_blank: the place's own pages load here, other sites in the browser.
                 .on_new_window(move |url, _features| {
+                    // WebView2 sends frame navigations to a separate handler.
+                    // Inspect uses a new-window request that never opens a tab.
+                    if url.scheme() == COMMAND_SCHEME {
+                        if command_from(&url, &popup_key).as_deref() == Some("inspect") {
+                            run_command(&pop_app, "inspect".into());
+                        }
+                        return NewWindowResponse::Deny;
+                    }
                     if stays_inside(&url) {
                         if let Some(window) = main_window(&pop_app) {
                             let _ = window.navigate(url);
