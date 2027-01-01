@@ -28,9 +28,11 @@ scripts/buildbox unit launchd|systemd   print a unit file that keeps `serve` run
   `BUILDBOX_JOBS=n` changes it. This overrides the `jobs` cap in `~/.cargo/config.toml` for buildbox only: every other
   cargo run on the machine keeps that cap.
 - **A stable source directory** `<key>/src`. Your working tree (tracked files and untracked files that are not ignored) is
-  copied there with `rsync --checksum`: a file whose content did not change keeps its old modification time, so cargo
-  does not see it as touched, and the path never changes, so cargo's fingerprints stay valid. Files you deleted are removed.
-  This is why a second `build` after editing one file recompiles one crate, not the tree.
+  copied there with `rsync -lp --checksum`. Changed bytes get the time of the copy. Identical bytes keep the time
+  already in the box. An archive or older worktree can otherwise backdate a changed dependency past the last
+  build. The manifest is replaced at every sync and linked to a marker. Once after a legacy sync, refresh the
+  private copy's timestamps to invalidate possible stale artifacts. The gate tests both time directions, a switch
+  back from a legacy sync, deletion and execute permission. The checkout's own timestamps stay untouched.
 - **A lock** serializes runs (a second request waits for the first). A lock left by a dead process is cleared.
 - **Logs** of every run are in `<key>/logs/`; a failure prints the last forty lines and the log's path.
 

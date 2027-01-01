@@ -363,10 +363,12 @@ pub fn read_graph_document_summaries(
         let stamp = manifest_stamp(metadata);
         if let (Some(stamp), Some((known, summary))) = (stamp, previous.get(&document_id)) {
             if *known == stamp {
-                // The manifest is unchanged; the fences outside it are not.
+                // The walk already checked the directory ID. Older layouts
+                // can carry a different embedded ID, which the cold reader
+                // always checks too. A tombstone can postdate a cache hit.
                 crate::document_tombstone_store::require_document_not_tombstoned(
                     graph_dir,
-                    &document_id,
+                    &summary.document_id,
                 )?;
                 summaries.push(summary.clone());
                 next.insert(document_id, (stamp, summary.clone()));
@@ -756,6 +758,27 @@ mod tests {
             .unwrap()
             .set_modified(old)
             .unwrap();
+    }
+
+    #[test]
+    fn a_cached_inventory_rechecks_the_embedded_tombstone() {
+        let graph_dir = tempfile::tempdir().unwrap();
+        let root = graph_dir.path();
+        let folder = documents_dir(root).join("second-slot");
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = folder.join("document.json");
+        write_json(&manifest, &test_document(root, "doc-a")).unwrap();
+        settle(&manifest);
+        assert_eq!(read_graph_document_summaries(root).unwrap().len(), 1);
+        crate::document_tombstone_store::write_document_tombstone_for_operation(
+            root,
+            "doc-a",
+            Some("test"),
+        )
+        .unwrap();
+        assert!(read_graph_document_summaries(root)
+            .unwrap_err()
+            .contains("tombstoned"));
     }
 
     fn doc_with(graph_dir: &Path, id: &str, title: &str, updated_at: &str) -> DocumentRecord {

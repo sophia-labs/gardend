@@ -97,6 +97,7 @@ aws-smithy-http-client = { workspace = true, optional = true }
 tokio.workspace = true
 tower-http.workspace = true
 turso.workspace = true
+tempfile.workspace = true
 uuid.workspace = true
 yrs.workspace = true
 rquickjs.workspace = true

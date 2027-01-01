@@ -1,3 +1,7 @@
+mod graph_set;
+mod load_options;
+pub use load_options::{RdfLoadOptions, RdfLoadReceipt};
+
 use crate::app_runtime::AppHandle;
 #[cfg(any(test, feature = "test-support"))]
 use crate::document_service::{
@@ -9,21 +13,19 @@ use crate::{
     app_error::{AppError, AppResult},
     graph_service::touch_graph_updated_at,
     paths::existing_graph_dir,
-    rdf_authority::{
-        user_rdf_graph_iri, user_rdf_target_graph_iri, validate_sparql_update_authority,
-    },
+    rdf_authority::{user_rdf_graph_iri, user_rdf_target_graph_iri},
     rdf_mcp_inputs::{
         external_sparql_options_from_mcp_args, rdf_dump_input_from_mcp_args,
         rdf_load_input_from_mcp_args, sparql_input_from_mcp_args,
     },
     rdf_query_service::{
-        classify_rdf_dataset_graph_targets, dump_rdf_from_store, execute_sparql_query_capped,
-        execute_sparql_query_capped_with_control, execute_sparql_update,
-        load_rdf_dataset_into_store, load_rdf_into_store, RdfDatasetTargetRefusal,
+        dump_rdf_from_store, execute_prepared_update, execute_sparql_query_capped,
+        execute_sparql_query_capped_with_control, load_rdf_into_store, prepare_rdf_dataset_import,
+        RdfDatasetTargetRefusal,
     },
     sparql_admission::run_external_sparql_query,
 };
-use oxigraph::sparql::CancellationToken;
+use oxigraph::{sparql::CancellationToken, store::Store};
 use serde::Deserialize;
 
 pub use crate::rdf_document_tree::document_tree_triples;
@@ -88,11 +90,34 @@ pub async fn mcp_local_sparql_query(
         .map_err(|error| AppError::serialization(format!("serialize sparql result: {error}")))
 }
 
+/// The `rdf_load` tool: the load, under the graph lifecycle lease
+/// (`sparql_admission::run_external_rdf_load`).
+pub async fn mcp_local_rdf_load_leased(
+    app: AppHandle,
+    arguments: &serde_json::Value,
+) -> AppResult<serde_json::Value> {
+    let options = RdfLoadOptions::deserialize(arguments)
+        .map_err(|e| AppError::validation(format!("invalid RDF load options: {e}")))?;
+    let result = crate::sparql_admission::run_external_rdf_load(
+        app,
+        options,
+        rdf_load_input_from_mcp_args(arguments),
+    )
+    .await?;
+    serde_json::to_value(result)
+        .map_err(|error| AppError::serialization(format!("serialize rdf load result: {error}")))
+}
+
+/// The load itself, taking no lease: for a caller that already holds the
+/// graph's lease. The `rdf_load` tool goes through
+/// [`mcp_local_rdf_load_leased`].
 pub fn mcp_local_rdf_load(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
-    let result = load_rdf_service(app, rdf_load_input_from_mcp_args(arguments))?;
+    let options = RdfLoadOptions::deserialize(arguments)
+        .map_err(|e| AppError::validation(format!("invalid RDF load options: {e}")))?;
+    let result = options.load(app, rdf_load_input_from_mcp_args(arguments))?;
     serde_json::to_value(result)
         .map_err(|error| AppError::serialization(format!("serialize rdf load result: {error}")))
 }
@@ -101,7 +126,11 @@ pub fn mcp_local_rdf_dump(
     app: AppHandle,
     arguments: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
-    let result = dump_rdf_service(app, rdf_dump_input_from_mcp_args(arguments))?;
+    let input = rdf_dump_input_from_mcp_args(arguments);
+    if arguments.get("alsoGraphIris").is_some() || arguments.get("ifGraphSetTag").is_some() {
+        return graph_set::dump(app, &input, arguments);
+    }
+    let result = dump_rdf_service(app, input)?;
     serde_json::to_value(result)
         .map_err(|error| AppError::serialization(format!("serialize rdf dump result: {error}")))
 }
@@ -124,82 +153,85 @@ pub fn run_sparql_query_service(
     execute_sparql_query_capped(&store, &input.query).map_err(AppError::rdf)
 }
 
-/// Controlled external-boundary variant. The caller owns admission, deadline,
-/// blocking-executor placement, and the graph lifecycle lease.
-///
-/// Returns the store revision read before evaluation (for minting `next`).
-/// A `page` from a cursor is refused as stale when the revision moved.
-pub(super) fn run_sparql_query_service_controlled(
+/// The hot-write path can walk the seed. The caller owns admission, the
+/// deadline, the blocking worker and the graph lifecycle lease.
+pub(super) fn run_sparql_query_service_controlled<T>(
     app: AppHandle,
-    input: SparqlInput,
-    max_rows: usize,
-    page: Option<crate::sparql_cursor::PageStart>,
+    graph_id: &str,
     cancellation: CancellationToken,
-    hidden_graphs: &[String],
-) -> AppResult<(SparqlQueryResult, Option<String>)> {
-    let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
+    read: impl FnOnce(&Store, CancellationToken) -> AppResult<T>,
+) -> AppResult<T> {
+    let graph_dir = existing_graph_dir(&app, graph_id).map_err(AppError::storage)?;
     ensure_graph_store_seeded_with_cancellation(&graph_dir, &cancellation)
         .map_err(AppError::rdf)?;
-    evaluate_seeded_query(
-        input,
-        max_rows,
-        page,
-        cancellation,
-        hidden_graphs,
-        graph_dir,
-    )
+    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
+    read(&store, cancellation)
 }
 
-/// The query under the SHARED lifecycle lease: it never walks the seed.
-/// `Ok(None)`: the seed markers are stale (a document was saved since), so the
-/// walk, which writes the store, is needed; the caller retakes the hot-write
-/// lease and runs [`run_sparql_query_service_controlled`].
-pub(super) fn run_sparql_query_service_shared(
+/// A shared lease never walks the seed. Return None before calling the
+/// reader if the caller must retry with the hot-write lease.
+pub(super) fn run_sparql_query_service_shared<T>(
     app: AppHandle,
-    input: SparqlInput,
-    max_rows: usize,
-    page: Option<crate::sparql_cursor::PageStart>,
+    graph_id: &str,
     cancellation: CancellationToken,
-    hidden_graphs: &[String],
-) -> AppResult<Option<(SparqlQueryResult, Option<String>)>> {
-    let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
+    read: impl FnOnce(&Store, CancellationToken) -> AppResult<T>,
+) -> AppResult<Option<T>> {
+    let graph_dir = existing_graph_dir(&app, graph_id).map_err(AppError::storage)?;
     if !ensure_graph_store_seeded_without_walk(&graph_dir, &cancellation).map_err(AppError::rdf)? {
         return Ok(None);
     }
-    evaluate_seeded_query(
-        input,
-        max_rows,
-        page,
-        cancellation,
-        hidden_graphs,
-        graph_dir,
-    )
-    .map(Some)
+    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
+    read(&store, cancellation).map(Some)
 }
 
-fn evaluate_seeded_query(
-    input: SparqlInput,
+/// The native API uses a stable page order, a visibility-specific revision
+/// and signed cursors. Its worker checks the revision again on continuation.
+pub(super) fn evaluate_seeded_query(
+    store: &Store,
+    input: &SparqlInput,
     max_rows: usize,
-    page: Option<crate::sparql_cursor::PageStart>,
+    page: Option<&crate::sparql_cursor::PageStart>,
     cancellation: CancellationToken,
-    hidden_graphs: &[String],
-    graph_dir: std::path::PathBuf,
+    visitor_mask: Option<&[String]>,
 ) -> AppResult<(SparqlQueryResult, Option<String>)> {
-    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
-    let revision = crate::rdf_store_service::graph_store_revision(&store);
-    if let Some(page) = page.as_ref() {
+    // The fingerprint binds the exact hidden list. Equal visibility
+    // uses the same continuation order and revision under either role.
+    let masked = visitor_mask.is_some_and(|names| !names.is_empty());
+    let revision = crate::rdf_pages::revision(store, masked);
+    if let Some(page) = page {
         crate::sparql_cursor::require_revision(page, revision.as_deref())?;
     }
-    let offset = page.as_ref().map_or(0, |page| page.offset);
-    let result = execute_sparql_query_capped_with_control(
-        &store,
-        &input.query,
-        max_rows,
-        offset,
-        cancellation,
-        hidden_graphs,
-    )
+    let offset = page.map_or(0, |page| page.offset);
+    let fallback = || {
+        execute_sparql_query_capped_with_control(
+            store,
+            &input.query,
+            max_rows,
+            offset,
+            cancellation.clone(),
+            visitor_mask.unwrap_or_default(),
+        )
+    };
+    let result = match &revision {
+        Some(revision) => crate::rdf_pages::Request {
+            store,
+            revision,
+            graph_id: &input.graph_id,
+            query: &input.query,
+            offset,
+            limit: max_rows.max(1),
+            cancel: &cancellation,
+        }
+        .run(visitor_mask, fallback),
+        None => fallback(),
+    }
     .map_err(AppError::rdf)?;
+    // The shared lease permits unrelated writes. If a commit raced the
+    // second snapshot, a cursor cannot safely use that page.
+    if let Some(page) = page {
+        let current = crate::rdf_pages::revision(store, masked);
+        crate::sparql_cursor::require_revision(page, current.as_deref())?;
+    }
     Ok((result, revision))
 }
 
@@ -216,70 +248,15 @@ pub fn run_sparql_update_service(
     input: SparqlUpdateInput,
 ) -> AppResult<MutationResult> {
     let graph_dir = existing_graph_dir(&app, &input.graph_id).map_err(AppError::storage)?;
+    let update = crate::rdf_update_targets::prepare(&input.graph_id, &input.update)?;
     ensure_graph_store_seeded(&graph_dir).map_err(AppError::rdf)?;
-    // Default a graph-LESS `INSERT/DELETE DATA` into the graph's user:rdf named
-    // graph instead of the store DEFAULT graph, so every "equivalent" write path
-    // lands in the one graph every reader queries (`user_rdf_graph_iri`).
-    let update = default_data_into_user_rdf_graph(&input.graph_id, &input.update);
-    validate_sparql_update_authority(&input.graph_id, &update).map_err(AppError::validation)?;
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
-    let result = execute_sparql_update(&store, &update).map_err(AppError::rdf)?;
+    let result = execute_prepared_update(&store, update).map_err(AppError::rdf)?;
     touch_graph_updated_at(&graph_dir).map_err(AppError::storage)?;
     Ok(result)
 }
 
-/// Re-route a graph-LESS `INSERT DATA`/`DELETE DATA` update into the graph's
-/// `user:rdf` named graph (`user_rdf_graph_iri`). Without this, bare `INSERT
-/// DATA { ... }` lands in the store DEFAULT graph while every emporium reader
-/// queries `GRAPH <{root}:user:rdf>`, so "equivalent" paths write provably
-/// different physical graphs.
-///
-/// BOUNDARY: the update is rewritten ONLY when, AFTER any leading `PREFIX`/`BASE`
-/// declarations, it is a single `INSERT DATA`/`DELETE DATA` block (trailing `}`,
-/// mirroring `emporium::applier::graph_wrap`) that does NOT already name a graph.
-/// A leading prefix prelude is preserved verbatim ahead of the rewritten verb —
-/// workflow provenance emits `PREFIX … INSERT DATA { … }`, and the earlier
-/// `^INSERT DATA` anchor missed it (dropping provenance into the DEFAULT graph).
-/// Updates that already specify an explicit `GRAPH <…>`/`WITH <…>` clause, and
-/// every `DELETE/INSERT … WHERE` / `LOAD` / multi-op form, pass through VERBATIM.
-/// Targeting is detected by the `GRAPH`/`WITH` *keyword* (followed by an IRI/var),
-/// so the substrings `graph`/`with` inside a literal or IRI no longer falsely
-/// suppress the rewrite.
-pub fn default_data_into_user_rdf_graph(graph_id: &str, update: &str) -> String {
-    let trimmed = update.trim();
-    // Split off any leading PREFIX/BASE declarations so a prefix-led
-    // `PREFIX … INSERT DATA { … }` is still detected; the prelude is preserved.
-    let prelude_re =
-        regex::Regex::new(r"(?is)^((?:\s*(?:PREFIX\s+[^\s:]*:\s*<[^>]*>|BASE\s+<[^>]*>))*\s*)")
-            .expect("prefix prelude regex is valid");
-    let prelude_end = prelude_re.find(trimmed).map_or(0, |m| m.end());
-    let prelude = &trimmed[..prelude_end];
-    let rest = trimmed[prelude_end..].trim();
-
-    // An explicit `GRAPH <…>`/`WITH <…>` clause means the update already targets a
-    // graph — leave it alone. Keyword-anchored (not a bare substring) so `graph`/
-    // `with` inside literals/IRIs don't trip it.
-    let targeted_re = regex::Regex::new(r"(?is)\b(?:GRAPH\s*[<?]|WITH\s+<)")
-        .expect("graph-target regex is valid");
-    if targeted_re.is_match(rest) {
-        return update.to_string();
-    }
-
-    let verb_re = regex::Regex::new(r"(?is)^(INSERT\s+DATA|DELETE\s+DATA)\s*\{")
-        .expect("DATA verb regex is valid");
-    let Some(captures) = verb_re.captures(rest) else {
-        return update.to_string();
-    };
-    if !rest.ends_with('}') {
-        return update.to_string();
-    }
-    let verb_word = captures.get(1).expect("verb capture present").as_str();
-    let open = captures.get(0).expect("match present").end();
-    let close = rest.rfind('}').expect("trailing brace present");
-    let body = &rest[open..close];
-    let user_rdf = user_rdf_graph_iri(graph_id);
-    format!("{prelude}{verb_word} {{ GRAPH <{user_rdf}> {{\n{body}\n}} }}")
-}
+pub use crate::rdf_update_targets::default_data_into_user_rdf_graph;
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn load_rdf(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, String> {
@@ -329,7 +306,7 @@ pub(super) fn load_rdf_dataset_service(
     // refusal already use; a `ParseFailure` (bad format/base IRI/syntax) maps
     // to `AppError::rdf` (HTTP 500), consistent with `load_rdf_into_store`'s
     // own parse-failure mapping.
-    classify_rdf_dataset_graph_targets(
+    let checked = prepare_rdf_dataset_import(
         &input.graph_id,
         &input.data,
         &input.format,
@@ -341,14 +318,7 @@ pub(super) fn load_rdf_dataset_service(
     })?;
     ensure_graph_store_seeded(&graph_dir).map_err(AppError::rdf)?;
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
-    let result = load_rdf_dataset_into_store(
-        &store,
-        &input.graph_id,
-        &input.data,
-        &input.format,
-        input.base_iri.as_deref(),
-    )
-    .map_err(AppError::rdf)?;
+    let result = checked.load_into(&store).map_err(AppError::rdf)?;
     touch_graph_updated_at(&graph_dir).map_err(AppError::storage)?;
     Ok(result)
 }
@@ -375,6 +345,7 @@ pub fn dump_rdf_service(app: AppHandle, input: RdfDumpInput) -> AppResult<RdfDum
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rdf_authority::validate_sparql_update_authority;
     use crate::runtime_config::{DOCUMENT_SCHEMA_VERSION, LOCAL_GRAPH_ORIGIN, LOCAL_PROVIDER_ID};
 
     #[test]
@@ -501,6 +472,25 @@ mod tests {
                 0,
                 "no RDF request has run against this store yet"
             );
+
+            for (field, target) in [
+                ("rejectNormalizedLiterals", serde_json::Value::Null),
+                ("preserveGraphs", serde_json::json!("urn:other")),
+            ] {
+                let result = mcp_local_rdf_load(
+                    app.clone(),
+                    &serde_json::json!({
+                        "graphId": graph_id, "format": "nq",
+                        "preserveGraphs": true, "rejectNormalizedLiterals": true,
+                        "targetGraphIri": target,
+                        "data": r#"<urn:a> <urn:p> "001"^^<http://www.w3.org/2001/XMLSchema#integer> <urn:g> ."#,
+                    }),
+                );
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), crate::app_error::AppErrorKind::Validation);
+                assert!(error.message_ref().contains(field));
+                assert_eq!(crate::rdf_seed_service::reseed_count(&store_path), 0);
+            }
 
             let reserved_input = RdfLoadInput {
                 graph_id: graph_id.to_string(),

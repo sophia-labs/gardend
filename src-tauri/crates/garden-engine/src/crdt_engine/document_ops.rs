@@ -1410,6 +1410,9 @@ pub async fn flush_room_document_if_dirty(
     if !room.needs_projection_flush() {
         return Ok(None);
     }
+    if settle_record_only_document(app, graph_id, document_id, title, room, operation_id).await? {
+        return Ok(None);
+    }
     persist_room_document_locked(
         app,
         graph_id,
@@ -1422,6 +1425,83 @@ pub async fn flush_room_document_if_dirty(
     )
     .await
     .map(Some)
+}
+
+/// A dirty room over a document kept only in its record
+/// ([`content_is_only_in_the_record`]) has nothing to save: persisting its
+/// empty Y.Doc would erase the text. Bring the faces up from the record and
+/// mark the room projected. `false`: an ordinary document, nothing was done.
+/// The caller holds the room's projection lock.
+async fn settle_record_only_document(
+    app: &AppHandle,
+    graph_id: &str,
+    document_id: &str,
+    title: &str,
+    room: &super::rooms::Room,
+    operation_id: &str,
+) -> Result<bool, PersistenceError> {
+    // Almost every room holds something, and is told apart without encoding it.
+    if !room
+        .with_doc(|doc| doc.transact().state_vector().is_empty())
+        .await
+    {
+        return Ok(false);
+    }
+    let graph_dir = existing_graph_dir(app, graph_id).map_err(PersistenceError::permanent)?;
+    let manifest = document_dir(&graph_dir, document_id)
+        .map_err(PersistenceError::permanent)?
+        .join("document.json");
+    if !manifest.is_file() {
+        return Ok(false);
+    }
+    let record = read_document_record_classified(&graph_dir, &manifest)?;
+    let materialized =
+        materialize_room_document(graph_id, document_id, title, room, operation_id, None, None)
+            .await
+            .map_err(PersistenceError::permanent)?;
+    if !content_is_only_in_the_record(&record, &materialized.candidate)
+        .map_err(PersistenceError::permanent)?
+    {
+        return Ok(false);
+    }
+    project_verified_record(
+        &graph_dir,
+        graph_id,
+        document_id,
+        &record,
+        room,
+        &materialized,
+    )
+    .map_err(PersistenceError::transient)?;
+    Ok(true)
+}
+
+/// Write a document's faces from its record, which the caller has checked
+/// against the room, and mark the room projected.
+fn project_verified_record(
+    graph_dir: &std::path::Path,
+    graph_id: &str,
+    document_id: &str,
+    record: &DocumentRecord,
+    room: &super::rooms::Room,
+    materialized: &MaterializedRoomDocument,
+) -> Result<(), String> {
+    let store = crate::rdf_service::open_graph_store(graph_dir)?;
+    crate::document_meaningful_object::reconcile_document_record(&store, record)?;
+    // Flow boards project into the graph's `:projection:flow` lane instead of
+    // a TipTap tree; the replay reconciles it from the same verified record
+    // (no-op for every other kind). Unit G3.
+    crate::flow_board_reconcile::reconcile_flow_board_record(&store, graph_dir, record)?;
+    crate::pdf_source::reconcile(&store, record)?;
+    // Whiteboards: the `:projection:whiteboard` lane, from the same verified record (no-op for every other kind).
+    crate::whiteboard::lane::reconcile_record(&store, graph_dir, record)?;
+    room.mark_projection_persisted(materialized.projection_epoch);
+    // The record was just verified to describe this sidecar's Y.Doc.
+    if let Some(witness) = materialized.sidecar.as_ref() {
+        super::projection_stamp::write_stamp(graph_dir, document_id, witness);
+    }
+    log::debug!("{graph_id}/{document_id}: faces rebuilt from the record");
+    Ok(())
 }
 
 /// Rebuild only the RDF face for one persisted document Y.Doc.
@@ -1463,12 +1543,12 @@ pub async fn rebuild_room_document_projection(
     let record = read_document_record(&graph_dir, &manifest)?;
     let mut record_value = serde_json::to_value(&record)
         .map_err(|error| format!("serialize document rebuild record: {error}"))?;
-    // create_document provisions a revision-0 record with no TipTap cache
-    // and the canonical empty Y.Doc. Projecting that same authority produces
-    // an empty doc node. Compare those two initial representations without
-    // rewriting the record, taking a revision, or excusing a changed room.
-    if record.revision == 0
-        && record.tiptap_json.is_none()
+    // create_document provisions a record with no TipTap cache and the
+    // canonical empty Y.Doc. Projecting that same authority produces an empty
+    // doc node. Compare those two initial representations without rewriting the
+    // record, taking a revision, or excusing a changed room. Renaming such a
+    // page advances its revision and nothing else, so the revision is not asked.
+    if record.tiptap_json.is_none()
         && record.body.is_empty()
         && record.ydoc_update_base64 == crate::document_sidecar_store::empty_ydoc_update_base64()
         && record.document_kind.is_none()
@@ -1481,26 +1561,62 @@ pub async fn rebuild_room_document_projection(
             record_value["documentKind"] = json!(kind);
         }
     }
-    if !projection_semantics_match(&record_value, &materialized.candidate)? {
+    // Some documents are written as a record with no Y.Doc (a Song, a list of
+    // archived memories): their Y.Doc is the empty one, and the record is the
+    // only place their text is. There is nothing in the Y.Doc for the record to
+    // disagree with, so the record is what the faces are rebuilt from.
+    if content_is_only_in_the_record(&record, &materialized.candidate)? {
+        // Only the log asks for the name: a page a person wrote does not look
+        // like this unless its Y.Doc file was lost.
+        if !document_id.starts_with("geist-") {
+            log::warn!(
+                "{graph_id}/{document_id}: the Y.Doc is empty and the record is not; \
+                 the page is shown from its record"
+            );
+        }
+    } else if !projection_semantics_match(&record_value, &materialized.candidate)? {
         return Err(format!(
             "document projection rebuild source mismatch: {graph_id}/{document_id}"
         ));
     }
-    let store = crate::rdf_service::open_graph_store(&graph_dir)?;
-    crate::document_meaningful_object::reconcile_document_record(&store, &record)?;
-    // Flow boards project into the graph's `:projection:flow` lane instead of
-    // a TipTap tree; the replay reconciles it from the same verified record
-    // (no-op for every other kind). Unit G3.
-    crate::flow_board_reconcile::reconcile_flow_board_record(&store, &graph_dir, &record)?;
-    crate::pdf_source::reconcile(&store, &record)?;
-    // Whiteboards: the `:projection:whiteboard` lane, from the same verified record (no-op for every other kind).
-    crate::whiteboard::lane::reconcile_record(&store, &graph_dir, &record)?;
-    room.mark_projection_persisted(materialized.projection_epoch);
-    // The record was just verified to describe this sidecar's Y.Doc.
-    if let Some(witness) = materialized.sidecar.as_ref() {
-        super::projection_stamp::write_stamp(&graph_dir, document_id, witness);
-    }
+    project_verified_record(
+        &graph_dir,
+        graph_id,
+        document_id,
+        &record,
+        room,
+        &materialized,
+    )?;
     Ok(true)
+}
+
+/// Whether a document's content is in its record and in no Y.Doc: the room's
+/// Y.Doc holds nothing (no blocks and no deletions, so nobody ever wrote or
+/// erased anything in it), neither does the one the record carries, and the
+/// record has content. The archive export asks the same of the files
+/// (`graph_archive_export::content_is_in_no_ydoc`).
+fn content_is_only_in_the_record(
+    record: &DocumentRecord,
+    candidate: &Value,
+) -> Result<bool, String> {
+    let holds_nothing = |encoded: &str| -> Result<bool, String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("decode document Y.Doc state: {error}"))?;
+        if bytes.is_empty() {
+            return Ok(true);
+        }
+        Update::decode_v1(&bytes)
+            .map(|update| update.is_empty())
+            .map_err(|error| format!("decode document Y.Doc update: {error}"))
+    };
+    let live = candidate
+        .get("ydocUpdateBase64")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(crate::graph_archive_export::record_has_content(record)
+        && holds_nothing(live)?
+        && holds_nothing(&record.ydoc_update_base64)?)
 }
 
 async fn persist_room_document_with_expected_revision(
@@ -2325,7 +2441,10 @@ pub async fn sync_room_document_title(
             .is_empty()
     };
 
-    if room.needs_projection_flush() || ydoc_has_content {
+    let settled = room.needs_projection_flush()
+        && settle_record_only_document(app, graph_id, document_id, title, room, operation_id)
+            .await?;
+    if !settled && (room.needs_projection_flush() || ydoc_has_content) {
         persist_room_document_locked(
             app,
             graph_id,

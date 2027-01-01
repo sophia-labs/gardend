@@ -78,7 +78,7 @@
     },
     "POST /graphs/{graph_id}/export": {
       "classification": "implemented",
-      "note": "Hosted graph export alias records a local job and exposes a TriG RDF dump through the graph job result facade; artifact bundle export remains unsupported."
+      "note": "Hosted graph export alias. format trig (the default) records a local job and exposes a TriG RDF dump through the graph job result facade. format archive returns the mnemosyne-graph-export .tar.gz that POST /graphs/import reads (workspace, live documents, the graph's statements with its memories as mnemo:Memory rows, from which the import makes the new graph's memory queue) as the response body; its manifest names what was left out (archived memories, a witness's memories, the memory projection and any document whose content is in no Y.Doc among it; the response counts those documents in x-sophia-archive-documents-left-out), one runs per graph at a time (409), and a graph the import could not read whole is refused (422). The archive is for POST /graphs/import, not for graph.restoreArchive; after the import, backfill_memory_projection is run once, before the first remember in the new graph. Neither format carries attached files; artifact bundle export remains unsupported."
     },
     "POST /graphs/{graph_id}/imports/rdf": {
       "classification": "implemented",
@@ -106,7 +106,7 @@
     },
     "POST /graphs/import": {
       "classification": "implemented",
-      "note": "Hosted graph archive import alias accepts mnemosyne-graph-export .tar.gz uploads, validates graph IDs and gzip magic at the route boundary, replays workspace/document Y.Doc updates through the desktop CRDT materialization path, rewrites archive RDF/storage references to the target local graph, and exposes the result through the local graph job facade."
+      "note": "Hosted graph archive import alias accepts mnemosyne-graph-export .tar.gz uploads, validates graph IDs and gzip magic at the route boundary, replays workspace/document Y.Doc updates through the desktop CRDT materialization path, rewrites the source graph's identity IRIs in the archive's statements to the target local graph term by term (literals and every other IRI stay as written) and the workspace's storage keys, makes the new graph's memory queue from the archive's memory rows as soon as the graph exists (memories_restored counts the archive's memories in the queue; memories_note says they came from a file), refuses before it makes the graph an archive whose statements, document ids or Y.Docs it cannot load, bounds its warnings (memory rows that gave no memory, memories not restored, documents the archive was made without), and exposes the result through the local graph job facade. Known limit: a care or archive_memories in the new graph while the statements load can leave a memory row its queue does not agree with until the next queue write there; recall is not affected, an export of the new graph in between can be."
     },
     "GET /documents/{graph_id}": {
       "classification": "implemented",
@@ -347,6 +347,18 @@
     "POST /api/rdf/dump": {
       "classification": "implemented",
       "note": "Local-only low-level RDF adapter; hosted export aliases still need wrappers."
+    },
+    "GET /api/rdf/{graph_id}/data": {
+      "classification": "implemented",
+      "note": "Private local Graph Store HTTP read of one default or named graph."
+    },
+    "GET /api/rdf/{graph_id}/sparql": {
+      "classification": "implemented",
+      "note": "Private local SPARQL Protocol query over a single Garden."
+    },
+    "POST /api/rdf/{graph_id}/sparql": {
+      "classification": "implemented",
+      "note": "Private local SPARQL Protocol query in a form or direct body."
     },
     "POST /api/sparql/query": {
       "classification": "implemented",
@@ -594,6 +606,25 @@
     "write_document": "implemented"
   },
   "localMcpExtensions": {
+    "agent_self_image": "implemented",
+    "agent_status": "implemented",
+    "create_artifact_text": "implemented",
+    "custom_css": "implemented",
+    "datasheet_facts": "implemented",
+    "datasheet_import": "implemented",
+    "find": "implemented",
+    "read_custom_css": "implemented",
+    "read_scan_text": "implemented",
+    "scan_text_layer": "implemented",
+    "status": "implemented",
+    "swarm_load": "implemented",
+    "swarm_query": "implemented",
+    "swarm_query_named": "implemented",
+    "swarm_save_query": "implemented",
+    "swarm_semantic_search": "implemented",
+    "swarm_traverse": "implemented",
+    "write_artifact_text": "implemented",
+    "write_custom_css": "implemented",
     "prepare_semantic_model": "implemented",
     "refresh_semantic_index": "implemented",
     "backfill_memory_projection": "implemented",

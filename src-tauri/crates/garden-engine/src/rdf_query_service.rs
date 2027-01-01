@@ -45,7 +45,7 @@ pub struct SparqlQueryResult {
     pub(super) offset: Option<usize>,
     /// The row/triple ceiling cut this answer short.
     #[serde(skip)]
-    pub(super) truncated: bool,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,6 +149,7 @@ pub(super) fn execute_sparql_query_capped_with_control(
         Some(offset),
         Some(cancellation),
         hidden_graphs,
+        None,
     )
 }
 
@@ -160,7 +161,33 @@ fn execute_sparql_query_inner(
     max_rows: Option<usize>,
     cancellation: Option<CancellationToken>,
 ) -> Result<SparqlQueryResult, String> {
-    execute_sparql_query_inner_hiding(store, query, max_rows, None, cancellation, &[])
+    execute_sparql_query_inner_hiding(store, query, max_rows, None, cancellation, &[], None)
+}
+
+// A public profile can have thousands of document graphs. Both workspace
+// aggregations and SPARQL must exclude the same names, even if unsorted.
+fn graph_exclusion<'a>(
+    hidden: &'a [String],
+    workspace: Option<&'a str>,
+) -> impl Fn(&str) -> bool + 'a {
+    let hidden: std::collections::HashSet<_> = hidden.iter().map(String::as_str).collect();
+    move |iri| {
+        hidden.contains(iri)
+            || workspace.is_some_and(|graph_id| is_reserved_rdf_graph_iri(graph_id, iri))
+    }
+}
+
+pub(super) fn workspace_resource_counts(
+    store: &Store,
+    graph_id: &str,
+    hidden: &[String],
+    cancellation: &CancellationToken,
+) -> Result<(usize, usize), String> {
+    let hides = graph_exclusion(hidden, Some(graph_id));
+    store.resource_counts(
+        |graph| !matches!(graph, oxigraph::model::NamedOrBlankNodeRef::NamedNode(n) if hides(n.as_str())),
+        cancellation,
+    ).map_err(|error| format!("count workspace resources: {error}"))
 }
 
 /// The query's dataset without `hidden` named graphs (W6: a public request
@@ -171,24 +198,31 @@ fn hide_named_graphs(
     store: &Store,
     dataset: &mut oxigraph::sparql::QueryDataset,
     hidden: &[String],
+    workspace: Option<&str>,
+    cancellation: Option<&CancellationToken>,
 ) -> Result<(), String> {
     use oxigraph::model::{GraphName, NamedOrBlankNode};
-    let hides = |iri: &str| hidden.iter().any(|hidden| hidden == iri);
-    let available: Vec<NamedOrBlankNode> = match dataset.available_named_graphs() {
-        Some(graphs) => graphs.to_vec(),
-        None => store
-            .named_graphs()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("list named graphs: {error}"))?,
+    let hides = graph_exclusion(hidden, workspace);
+    let mut available = Vec::new();
+    let mut keep = |graph: NamedOrBlankNode| -> Result<(), String> {
+        if cancellation.is_some_and(CancellationToken::is_cancelled) {
+            return Err("list named graphs: query cancelled".into());
+        }
+        if !matches!(&graph, NamedOrBlankNode::NamedNode(node) if hides(node.as_str())) {
+            available.push(graph);
+        }
+        Ok(())
     };
-    dataset.set_available_named_graphs(
-        available
-            .into_iter()
-            .filter(
-                |graph| !matches!(graph, NamedOrBlankNode::NamedNode(node) if hides(node.as_str())),
-            )
-            .collect(),
-    );
+    if let Some(graphs) = dataset.available_named_graphs() {
+        for graph in graphs {
+            keep(graph.clone())?;
+        }
+    } else {
+        for graph in store.named_graphs() {
+            keep(graph.map_err(|error| format!("list named graphs: {error}"))?)?;
+        }
+    }
+    dataset.set_available_named_graphs(available);
     if let Some(defaults) = dataset.default_graph_graphs() {
         let kept: Vec<GraphName> = defaults
             .iter()
@@ -202,30 +236,44 @@ fn hide_named_graphs(
 
 /// `offset`: `Some` on the cursor-paging path (the solutions to skip; the
 /// truncation warning then points at `next`), `None` elsewhere.
-fn execute_sparql_query_inner_hiding(
+pub(super) fn execute_sparql_query_inner_hiding(
     store: &Store,
     query: &str,
     max_rows: Option<usize>,
     offset: Option<usize>,
     cancellation: Option<CancellationToken>,
     hidden_graphs: &[String],
+    workspace: Option<&str>,
 ) -> Result<SparqlQueryResult, String> {
-    // No `Store::len` scan up front: it is O(quads) and was paid before every
-    // query after any write. Only the remembered count is read here; the
-    // scan happens in the empty-result branch, where the answer needs it.
-    let mut quad_count = crate::rdf_store_service::graph_store_cached_quad_count(store);
+    // Never disclose a whole-store total (even in an empty-result warning)
+    // when the answer is restricted to a subset of the named graphs.
+    let restricted = !hidden_graphs.is_empty() || workspace.is_some();
+    let unrestricted_store = (!restricted).then_some(store);
+    let quad_count =
+        unrestricted_store.and_then(crate::rdf_store_service::graph_store_cached_quad_count);
     let mut evaluator = SparqlEvaluator::new();
     if let Some(cancellation) = cancellation.as_ref() {
         evaluator = evaluator.with_cancellation_token(cancellation.clone());
     }
-    let mut prepared = evaluator
-        .parse_query(query)
+    let mut parsed = crate::named_graph_algebra::parse(query)
         .map_err(|error| format!("parse SPARQL query: {error}"))?;
-    if !hidden_graphs.is_empty() {
-        hide_named_graphs(store, prepared.dataset_mut(), hidden_graphs)?;
+    if !restricted {
+        if let Some(cancel) = &cancellation {
+            crate::rdf_pages::reduce_counts(store, &mut parsed, query.len(), cancel)?;
+        }
+    }
+    let mut prepared = evaluator.for_query(parsed);
+    if restricted {
+        hide_named_graphs(
+            store,
+            prepared.dataset_mut(),
+            hidden_graphs,
+            workspace,
+            cancellation.as_ref(),
+        )?;
     }
     let results = prepared
-        .on_store(store)
+        .on_store_with_default_merge(store, cancellation.clone())
         .execute()
         .map_err(|error| format!("execute SPARQL query: {error}"))?;
 
@@ -261,51 +309,16 @@ fn execute_sparql_query_inner_hiding(
                 }
                 rows.push(row);
             }
-            let mut warnings = if rows.is_empty() && !query_mentions_graph_keyword(query) {
-                // The silent-zero warning needs the real count.
-                let count = crate::rdf_store_service::graph_store_quad_count(store)?;
-                quad_count = Some(count);
-                silent_zero_warnings(query, true, count).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            if truncated {
-                let cap = max_rows.unwrap_or_default();
-                log::warn!(
-                    "sparql query result truncated at {cap} rows \
-                     (store holds {} quads); raise {SPARQL_MAX_ROWS_ENV} or add \
-                     LIMIT/OFFSET paging",
-                    quad_count_label(quad_count)
-                );
-                warnings.push(if offset.is_some() {
-                    format!(
-                        "result truncated at {cap} rows (the row ceiling for this caller); \
-                         send the same query with `cursor` set to `next` for the next page"
-                    )
-                } else {
-                    format!(
-                        "result truncated at {cap} rows ({SPARQL_MAX_ROWS_ENV}); \
-                         add LIMIT/OFFSET paging to see the rest"
-                    )
-                });
-            }
-            let warnings = if warnings.is_empty() {
-                None
-            } else {
-                Some(warnings)
-            };
-            Ok(SparqlQueryResult {
-                result_type: "solutions".to_string(),
+            solutions_result(
+                unrestricted_store,
+                query,
+                max_rows,
+                offset,
                 variables,
                 rows,
-                boolean: None,
-                graph: None,
-                quad_count,
-                warnings,
-                next: None,
-                offset: None,
                 truncated,
-            })
+                quad_count,
+            )
         }
         QueryResults::Boolean(value) => Ok(SparqlQueryResult {
             result_type: "boolean".to_string(),
@@ -363,6 +376,66 @@ fn execute_sparql_query_inner_hiding(
             })
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solutions_result(
+    unrestricted_store: Option<&Store>,
+    query: &str,
+    max_rows: Option<usize>,
+    offset: Option<usize>,
+    variables: Vec<String>,
+    rows: Vec<BTreeMap<String, String>>,
+    truncated: bool,
+    mut quad_count: Option<usize>,
+) -> Result<SparqlQueryResult, String> {
+    let mut warnings = if let Some(store) =
+        unrestricted_store.filter(|_| rows.is_empty() && !query_mentions_graph_keyword(query))
+    {
+        // The silent-zero warning needs the real count.
+        let count = crate::rdf_store_service::graph_store_quad_count(store)?;
+        quad_count = Some(count);
+        silent_zero_warnings(query, true, count).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if truncated {
+        let cap = max_rows.unwrap_or_default();
+        log::warn!(
+            "sparql query result truncated at {cap} rows \
+                     (store holds {} quads); raise {SPARQL_MAX_ROWS_ENV} or add \
+                     LIMIT/OFFSET paging",
+            quad_count_label(quad_count)
+        );
+        warnings.push(if offset.is_some() {
+            format!(
+                "result truncated at {cap} rows (the row ceiling for this caller); \
+                         send the same query with `cursor` set to `next` for the next page"
+            )
+        } else {
+            format!(
+                "result truncated at {cap} rows ({SPARQL_MAX_ROWS_ENV}); \
+                         add LIMIT/OFFSET paging to see the rest"
+            )
+        });
+    }
+    let warnings = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings)
+    };
+    Ok(SparqlQueryResult {
+        result_type: "solutions".to_string(),
+        variables,
+        rows,
+        boolean: None,
+        graph: None,
+        quad_count,
+        warnings,
+        next: None,
+        offset: None,
+        truncated,
+    })
 }
 
 fn quad_count_label(count: Option<usize>) -> String {
@@ -489,9 +562,18 @@ fn strip_sparql_literals_and_comments(query: &str) -> String {
 }
 
 pub fn execute_sparql_update(store: &Store, update: &str) -> Result<MutationResult, String> {
-    SparqlEvaluator::new()
+    let parsed = spargebra::SparqlParser::new()
         .parse_update(update)
-        .map_err(|error| format!("parse SPARQL update: {error}"))?
+        .map_err(|error| format!("parse SPARQL update: {error}"))?;
+    execute_prepared_update(store, parsed)
+}
+
+pub(super) fn execute_prepared_update(
+    store: &Store,
+    update: spargebra::Update,
+) -> Result<MutationResult, String> {
+    SparqlEvaluator::new()
+        .for_update(update)
         .on_store(store)
         .execute()
         .map_err(|error| format!("execute SPARQL update: {error}"))?;
@@ -596,14 +678,14 @@ fn reject_reserved_named_graphs_in_dataset(
     data: &str,
     format: RdfFormat,
     base_iri: Option<&str>,
-) -> Result<(), RdfDatasetTargetRefusal> {
+) -> Result<RdfParser, RdfDatasetTargetRefusal> {
     let mut parser = RdfParser::from_format(format);
     if let Some(base_iri) = base_iri.filter(|value| !value.trim().is_empty()) {
         parser = parser.with_base_iri(base_iri).map_err(|error| {
             RdfDatasetTargetRefusal::ParseFailure(format!("invalid base IRI: {error}"))
         })?;
     }
-    for quad in parser.for_slice(data.as_bytes()) {
+    for quad in parser.clone().for_slice(data.as_bytes()) {
         let quad = quad.map_err(|error| {
             RdfDatasetTargetRefusal::ParseFailure(format!("load RDF dataset: {error}"))
         })?;
@@ -616,7 +698,36 @@ fn reject_reserved_named_graphs_in_dataset(
             }
         }
     }
-    Ok(())
+    Ok(parser)
+}
+
+/// A successful check binds the immutable bytes to the exact parser settings.
+/// Only this module can construct a checked import. The caller can seed the
+/// store after validation without repeating the entire preflight scan.
+pub(super) struct CheckedDataset<'a> {
+    data: &'a str,
+    parser: RdfParser,
+}
+
+pub(super) fn prepare_rdf_dataset_import<'a>(
+    graph_id: &str,
+    data: &'a str,
+    format_name: &str,
+    base_iri: Option<&str>,
+) -> Result<CheckedDataset<'a>, RdfDatasetTargetRefusal> {
+    let format = parse_rdf_format(format_name).map_err(RdfDatasetTargetRefusal::ParseFailure)?;
+    let parser = reject_reserved_named_graphs_in_dataset(graph_id, data, format, base_iri)?;
+    Ok(CheckedDataset { data, parser })
+}
+
+impl CheckedDataset<'_> {
+    pub(super) fn load_into(self, store: &Store) -> Result<MutationResult, String> {
+        store
+            .load_from_slice(self.parser, self.data.as_bytes())
+            .map_err(|error| format!("load RDF dataset: {error}"))?;
+        crate::cell_durability::mark_rdf_store_written(store);
+        mutation_result(store)
+    }
 }
 
 /// Same check as [`validate_rdf_dataset_graph_targets`], but keeping the
@@ -630,25 +741,11 @@ pub(super) fn classify_rdf_dataset_graph_targets(
     format_name: &str,
     base_iri: Option<&str>,
 ) -> Result<(), RdfDatasetTargetRefusal> {
-    let format = parse_rdf_format(format_name).map_err(RdfDatasetTargetRefusal::ParseFailure)?;
-    reject_reserved_named_graphs_in_dataset(graph_id, data, format, base_iri)
+    prepare_rdf_dataset_import(graph_id, data, format_name, base_iri).map(drop)
 }
 
-/// PUBLIC pre-check, run BEFORE `load_rdf_dataset_into_store` by
-/// `load_rdf_dataset_service` — mirrors `load_rdf_service`'s explicit
-/// `user_rdf_target_graph_iri(..)?` pre-check ahead of `load_rdf_into_store`
-/// (`rdf_service.rs:211-213`). Kept as a SEPARATE, explicitly-called step
-/// (rather than folded silently into the write) so the service layer can map
-/// a REFUSED-target `Reserved` refusal to `AppError::validation` — the SAME
-/// error kind (→ HTTP 400 via `loopback_http.rs:156`)
-/// `validate_sparql_update_authority` and `user_rdf_target_graph_iri` already
-/// use — genuinely distinct from a `ParseFailure`, which stays
-/// `AppError::rdf` (→ HTTP 500); see [`classify_rdf_dataset_graph_targets`]
-/// for the kind-preserving variant the service layer actually calls.
-/// `load_rdf_dataset_into_store` ALSO runs this same check internally
-/// (fail-closed defense-in-depth: it protects any caller — including this
-/// crate's own authority-proof test harness — that reaches the store-write
-/// primitive directly without going through the service pre-check first).
+/// Public validation without writing. The service and the direct store
+/// primitive both require successful preparation of their own payload.
 pub fn validate_rdf_dataset_graph_targets(
     graph_id: &str,
     data: &str,
@@ -666,20 +763,9 @@ pub fn load_rdf_dataset_into_store(
     format: &str,
     base_iri: Option<&str>,
 ) -> Result<MutationResult, String> {
-    let format = parse_rdf_format(format)?;
-    reject_reserved_named_graphs_in_dataset(graph_id, data, format, base_iri)
-        .map_err(RdfDatasetTargetRefusal::into_message)?;
-    let mut parser = RdfParser::from_format(format);
-    if let Some(base_iri) = base_iri.filter(|value| !value.trim().is_empty()) {
-        parser = parser
-            .with_base_iri(base_iri)
-            .map_err(|error| format!("invalid base IRI: {error}"))?;
-    }
-    store
-        .load_from_slice(parser, data.as_bytes())
-        .map_err(|error| format!("load RDF dataset: {error}"))?;
-    crate::cell_durability::mark_rdf_store_written(store);
-    mutation_result(store)
+    prepare_rdf_dataset_import(graph_id, data, format, base_iri)
+        .map_err(RdfDatasetTargetRefusal::into_message)?
+        .load_into(store)
 }
 
 pub fn dump_rdf_from_store(
@@ -780,6 +866,90 @@ fn mutation_result(store: &Store) -> Result<MutationResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_masked_empty_result_does_not_expose_the_whole_store_in_a_warning() {
+        let store = Store::new().unwrap();
+        store
+            .load_from_slice(
+                RdfFormat::NQuads,
+                b"<urn:secret> <urn:p> <urn:o> <urn:hidden> .\n",
+            )
+            .unwrap();
+        let answer = execute_sparql_query_capped_with_control(
+            &store,
+            "SELECT ?s WHERE { ?s ?p ?o }",
+            10,
+            0,
+            CancellationToken::new(),
+            &["urn:hidden".to_owned()],
+        )
+        .unwrap();
+        assert!(answer.rows.is_empty());
+        assert!(answer.quad_count.is_none());
+        assert!(answer.warnings.is_none());
+    }
+
+    #[test]
+    fn workspace_scope_includes_user_graphs_and_excludes_reserved_and_hidden_names() {
+        let store = Store::new().unwrap();
+        store
+            .load_from_slice(
+                RdfFormat::NQuads,
+                br#"
+            <urn:s> <urn:p> <urn:default> .
+            <urn:s> <urn:p> <urn:blank> _:source .
+            <urn:s> <urn:p> <urn:named> <urn:reviews> .
+            <urn:s> <urn:p> <urn:user> <urn:mnemosyne:local:graph:test:user:rdf> .
+            <urn:s> <urn:p> <urn:hidden> <urn:hidden-by-visitor> .
+            <urn:s> <urn:p> <urn:root> <urn:mnemosyne:local:graph:test> .
+            <urn:s> <urn:p> <urn:seed> <urn:mnemosyne:local:graph:test:projection:seed> .
+            <urn:s> <urn:p> <urn:memory> <urn:mnemosyne:local:graph:test:projection:memory> .
+            <urn:s> <urn:p> <urn:ledger> <urn:mnemosyne:local:graph:test:ledger:fold> .
+            <urn:s> <urn:p> <urn:profile> <urn:mnemosyne:local:profile:private> .
+        "#,
+            )
+            .unwrap();
+        let result = execute_sparql_query_inner_hiding(
+            &store,
+            "SELECT ?o WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } } ORDER BY ?o",
+            Some(100),
+            None,
+            Some(CancellationToken::new()),
+            &["urn:hidden-by-visitor".to_owned()],
+            Some("test"),
+        )
+        .unwrap();
+        let objects: Vec<_> = result.rows.iter().map(|row| row["o"].as_str()).collect();
+        assert_eq!(
+            objects,
+            ["<urn:blank>", "<urn:default>", "<urn:named>", "<urn:user>"]
+        );
+        assert_eq!(result.quad_count, None);
+        let hidden = ["urn:hidden-by-visitor".to_owned()];
+        let token = CancellationToken::new();
+        assert_eq!(
+            workspace_resource_counts(&store, "test", &hidden, &token).unwrap(),
+            (5, 4)
+        );
+        store
+            .load_from_slice(
+                RdfFormat::NQuads,
+                br#"
+            <urn:s> <urn:p> "not a resource" .
+            <urn:s> <urn:p> _:other <urn:reviews> .
+            _:other <urn:p> <urn:named> .
+            <urn:s> <urn:p> <urn:named> .
+        "#,
+            )
+            .unwrap();
+        assert_eq!(
+            workspace_resource_counts(&store, "test", &hidden, &token).unwrap(),
+            (6, 8)
+        );
+        token.cancel();
+        assert!(workspace_resource_counts(&store, "test", &hidden, &token).is_err());
+    }
 
     #[test]
     fn source_pull_bounded_dump_refuses_without_truncating_or_capping_shared_dump() {

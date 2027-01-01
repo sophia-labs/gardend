@@ -126,9 +126,20 @@ pub fn local_upload_mime_type_for_filename(filename: &str) -> String {
         Some("pdf") => "application/pdf",
         Some("epub") => "application/epub+zip",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        _ => "application/octet-stream",
+        ext => image_mime_for_extension(ext).unwrap_or("application/octet-stream"),
     }
     .to_string()
+}
+
+fn image_mime_for_extension(ext: Option<&str>) -> Option<&'static str> {
+    match ext {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
 }
 
 pub fn normalize_image_mime_type(declared: Option<&str>, filename: &str) -> Result<String, String> {
@@ -144,14 +155,7 @@ pub fn normalize_image_mime_type(declared: Option<&str>, filename: &str) -> Resu
         Some("image/gif") => Some("image/gif"),
         Some("image/webp") => Some("image/webp"),
         Some("image/svg+xml") | Some("image/svg") => Some("image/svg+xml"),
-        Some("application/octet-stream") | None => match ext.as_deref() {
-            Some("png") => Some("image/png"),
-            Some("jpg") | Some("jpeg") => Some("image/jpeg"),
-            Some("gif") => Some("image/gif"),
-            Some("webp") => Some("image/webp"),
-            Some("svg") => Some("image/svg+xml"),
-            _ => None,
-        },
+        Some("application/octet-stream") | None => image_mime_for_extension(ext.as_deref()),
         _ => None,
     };
 
@@ -220,6 +224,28 @@ mod tests {
             "image/png"
         );
         assert!(normalize_image_mime_type(Some("text/plain"), "image.png").is_err());
+    }
+
+    #[test]
+    fn local_upload_recognizes_the_same_image_extensions_as_image_upload() {
+        for (filename, mime) in [
+            ("press-chorus.png", "image/png"),
+            ("plate.PNG", "image/png"),
+            ("plate.jpg", "image/jpeg"),
+            ("plate.JPEG", "image/jpeg"),
+            ("plate.gif", "image/gif"),
+            ("plate.webp", "image/webp"),
+            ("plate.svg", "image/svg+xml"),
+        ] {
+            assert_eq!(local_upload_mime_type_for_filename(filename), mime);
+            assert_eq!(normalize_image_mime_type(None, filename).unwrap(), mime);
+        }
+        for filename in ["plate", "plate.png.bin", "unknown.data"] {
+            assert_eq!(
+                local_upload_mime_type_for_filename(filename),
+                "application/octet-stream"
+            );
+        }
     }
 
     #[test]

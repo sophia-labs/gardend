@@ -52,7 +52,33 @@ fn list_documents_with(
     read_record: fn(&std::path::Path, &std::path::Path) -> Result<DocumentRecord, String>,
 ) -> Result<Vec<DocumentRecord>, String> {
     let graph_dir = existing_graph_dir(&app, &graph_id)?;
-    let documents_dir = documents_dir(&graph_dir);
+    list_records(&graph_dir, read_record)
+}
+
+fn visible_manifest(
+    graph_dir: &std::path::Path,
+    entry: &fs::DirEntry,
+) -> Result<Option<(String, PathBuf)>, String> {
+    let manifest_path = entry.path().join("document.json");
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let Some(document_id) = entry.file_name().to_str().map(str::to_string) else {
+        return Ok(None);
+    };
+    if crate::document_tombstone_store::document_is_tombstoned(graph_dir, &document_id)?
+        || crate::document_trash_service::document_is_trashed(graph_dir, &document_id)
+    {
+        return Ok(None);
+    }
+    Ok(Some((document_id, manifest_path)))
+}
+
+fn list_records(
+    graph_dir: &std::path::Path,
+    read_record: fn(&std::path::Path, &std::path::Path) -> Result<DocumentRecord, String>,
+) -> Result<Vec<DocumentRecord>, String> {
+    let documents_dir = documents_dir(graph_dir);
     create_dir_all(&documents_dir)?;
 
     let mut documents = Vec::new();
@@ -61,24 +87,127 @@ fn list_documents_with(
 
     for entry in entries {
         let entry = entry.map_err(|error| format!("read document entry: {error}"))?;
-        let manifest_path = entry.path().join("document.json");
-        if !manifest_path.is_file() {
-            continue;
+        if let Some((_, path)) = visible_manifest(graph_dir, &entry)? {
+            documents.push(read_record(graph_dir, &path)?);
         }
-        let Some(document_id) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
-        if crate::document_tombstone_store::document_is_tombstoned(&graph_dir, &document_id)? {
-            continue;
-        }
-        if crate::document_trash_service::document_is_trashed(&graph_dir, &document_id) {
-            continue;
-        }
-        documents.push(read_record(&graph_dir, &manifest_path)?);
     }
 
     documents.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
     Ok(documents)
+}
+
+/// The loopback endpoint promises complete records, including all Y.Doc
+/// updates. Called by a blocking worker under the loopback listing permit.
+/// Synchronous persistence callers keep their ordinary sequential walk.
+pub fn list_documents_loopback(
+    app: AppHandle,
+    graph_id: String,
+) -> Result<Vec<DocumentRecord>, String> {
+    let graph_dir = existing_graph_dir(&app, &graph_id)?;
+    if let Ok(workers) = std::thread::available_parallelism() {
+        if workers.get() >= 2 {
+            if let Some(documents) = read_listing_parts(&graph_dir, &graph_id, workers.get().min(4))
+            {
+                return Ok(documents);
+            }
+        }
+    }
+    // A legacy backfill may write, so revalidate after the parallel walk.
+    list_documents(app, graph_id)
+}
+
+// Each worker only reads. If an old manifest needs a sidecar backfill or a
+// read cannot be validated, defer to the ordered reader for the entire walk.
+fn read_listing_parts(
+    graph_dir: &std::path::Path,
+    graph_id: &str,
+    workers: usize,
+) -> Option<Vec<DocumentRecord>> {
+    use crate::document_record_store::{read_document_record_for_identity, SidecarBackfill};
+    let entries = fs::read_dir(documents_dir(graph_dir))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if entries.len() < 32 {
+        return None;
+    }
+    let read = |entries: &[fs::DirEntry]| -> Option<Vec<DocumentRecord>> {
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let Some((id, path)) = visible_manifest(graph_dir, entry).ok()? else {
+                continue;
+            };
+            let record = read_document_record_for_identity(
+                graph_dir,
+                &path,
+                graph_id,
+                &id,
+                SidecarBackfill::ReadOnly,
+            )
+            .ok()??;
+            if !document_ydoc_state_path(graph_dir, &id).is_file() {
+                return None;
+            }
+            out.push(record);
+        }
+        Some(out)
+    };
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in entries.chunks(entries.len().div_ceil(workers)) {
+            handles.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || read(chunk))
+                    .ok()?,
+            );
+        }
+        let mut out = Vec::with_capacity(entries.len());
+        // Join in directory order. The stable sort must preserve tied dates.
+        for handle in handles {
+            out.extend(handle.join().expect("document reader failed")?);
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Some(out)
+    })
+}
+
+#[test]
+fn listing_parts_preserve_payload_order_visibility_and_legacy_backfill() {
+    use crate::document_tombstone_store::write_document_tombstone_for_operation;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for n in 0..36 {
+        let id = format!("note-{n}");
+        let (folder, _) = ensure_document_dirs(root, &id).unwrap();
+        let record = serde_json::json!({
+            "documentId": id, "graphId": "test", "title": id,
+            "body": "A test note", "origin": "local", "providerId": "local",
+            "localPath": ".", "rdfSubject": "urn:note",
+            "createdAt":"0", "updatedAt": (n % 5).to_string(),
+            "capabilities": [], "ydocUpdateBase64": "AQI="
+        });
+        fs::write(folder.join("document.json"), record.to_string()).unwrap();
+        fs::write(document_ydoc_state_path(root, &id), [3, 4]).unwrap();
+    }
+    fs::write(documents_dir(root).join("note-3/trash.json"), "{}").unwrap();
+    write_document_tombstone_for_operation(root, "note-9", Some("test")).unwrap();
+    let expected = list_records(root, read_document_record).unwrap();
+    assert_eq!(expected.len(), 34);
+    assert!(expected.iter().all(|d| d.ydoc_update_base64 == "AwQ="));
+    for workers in 2..=4 {
+        let records = read_listing_parts(root, "test", workers).unwrap();
+        assert_eq!(
+            serde_json::to_value(records).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+    }
+    assert!(read_listing_parts(root, "wrong-graph", 2).is_none());
+    let missing = document_ydoc_state_path(root, "note-1");
+    fs::remove_file(&missing).unwrap();
+    assert!(read_listing_parts(root, "test", 2).is_none());
+    assert!(!missing.exists());
+    list_records(root, read_document_record).unwrap();
+    assert_eq!(fs::read(missing).unwrap(), [1, 2]);
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

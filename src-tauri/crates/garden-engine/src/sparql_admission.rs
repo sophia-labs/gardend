@@ -34,8 +34,9 @@ use crate::{
     },
     rdf_query_service::SparqlQueryResult,
     rdf_service::{
-        run_sparql_query_service_controlled, run_sparql_query_service_shared,
-        run_sparql_update_service, MutationResult, SparqlInput, SparqlUpdateInput,
+        evaluate_seeded_query, run_sparql_query_service_controlled,
+        run_sparql_query_service_shared, run_sparql_update_service, MutationResult, SparqlInput,
+        SparqlUpdateInput,
     },
 };
 use oxigraph::sparql::CancellationToken;
@@ -157,6 +158,71 @@ impl SparqlAdmission {
     }
 }
 
+/// The fixed workspace overview queries run under the same admission and
+/// cancellation rules as external SPARQL. Only user data contributes to the
+/// overview. In particular, named ledger, seed and projection graphs are
+/// excluded even when the caller is the owner.
+pub async fn run_workspace_query(
+    app: AppHandle,
+    input: SparqlInput,
+) -> AppResult<SparqlQueryResult> {
+    let hidden = visitor_hidden_graphs(&app, &input.graph_id).await?;
+    run_admitted_graph_read(
+        app,
+        input.graph_id.clone(),
+        ExternalSparqlOptions::default(),
+        move |store, max_rows, cancellation| {
+            crate::rdf_query_service::execute_sparql_query_inner_hiding(
+                store,
+                &input.query,
+                Some(max_rows.max(1)),
+                None,
+                Some(cancellation),
+                hidden.as_deref().unwrap_or_default(),
+                Some(&input.graph_id),
+            )
+            .map_err(AppError::rdf)
+        },
+    )
+    .await
+}
+
+/// Workspace counts use a single pass over the visible graph ranges under
+/// the same visitor mask, read lease, deadline and cancellation as SPARQL.
+pub async fn count_workspace_resources(
+    app: AppHandle,
+    graph_id: String,
+) -> AppResult<(usize, usize)> {
+    let hidden = visitor_hidden_graphs(&app, &graph_id).await?;
+    run_admitted_graph_read(
+        app,
+        graph_id.clone(),
+        ExternalSparqlOptions::default(),
+        move |store, _, cancellation| {
+            crate::rdf_query_service::workspace_resource_counts(
+                store,
+                &graph_id,
+                hidden.as_deref().unwrap_or_default(),
+                &cancellation,
+            )
+            .map_err(AppError::rdf)
+        },
+    )
+    .await
+}
+
+// Keep Some(empty) distinct from None. The former is still a public visitor.
+async fn visitor_hidden_graphs(app: &AppHandle, graph_id: &str) -> AppResult<Option<Vec<String>>> {
+    if crate::public_request::current_public_request().is_some() {
+        crate::visitor_fence::hidden_graphs_for_public(app, graph_id)
+            .await
+            .map(Some)
+            .map_err(AppError::storage)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Runs an external query without pinning the async runtime.
 ///
 /// Deadline expiry cancels Oxigraph and then waits for the blocking worker to
@@ -168,34 +234,79 @@ pub async fn run_external_sparql_query(
     input: SparqlInput,
     requested: ExternalSparqlOptions,
 ) -> AppResult<SparqlQueryResult> {
-    let admission = app
-        .try_state::<SparqlAdmission>()
-        .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
     // A public request does not see what is in the Trash (W6, sealed exam C1).
-    let hidden_graphs = if crate::public_request::current_public_request().is_some() {
-        crate::visitor_fence::hidden_graphs_for_public(&app, &input.graph_id)
-            .await
-            .map_err(AppError::storage)?
-    } else {
-        Vec::new()
-    };
+    let hidden_graphs = visitor_hidden_graphs(&app, &input.graph_id).await?;
     // Paging (`sparql_cursor`): a cursor is verified before admission; the
     // page size is the cursor's, never above this caller's ceiling.
-    let fingerprint =
-        crate::sparql_cursor::query_fingerprint(&input.graph_id, &input.query, &hidden_graphs);
+    let fingerprint = crate::sparql_cursor::query_fingerprint(
+        &input.graph_id,
+        &input.query,
+        hidden_graphs.as_deref().unwrap_or_default(),
+    );
     let page = requested
         .cursor
         .as_deref()
         .map(|cursor| crate::sparql_cursor::open(cursor, &input.graph_id, &fingerprint))
         .transpose()?;
-    let limits = admission.effective_query_limits(ExternalSparqlOptions {
+    let requested = ExternalSparqlOptions {
         max_rows: requested
             .max_rows
             .or(page.as_ref().map(|page| page.page_size)),
         ..requested
-    });
+    };
     let graph_id = input.graph_id.clone();
     let page_offset = page.as_ref().map(|page| page.offset);
+    let worker_hidden = hidden_graphs;
+    let (mut result, revision, page_size) = run_admitted_graph_read(
+        app,
+        graph_id.clone(),
+        requested,
+        move |store, max_rows, cancellation| {
+            let (result, revision) = evaluate_seeded_query(
+                store,
+                &input,
+                max_rows,
+                page.as_ref(),
+                cancellation,
+                worker_hidden.as_deref(),
+            )?;
+            Ok((result, revision, max_rows))
+        },
+    )
+    .await?;
+    result.offset = page_offset;
+    if result.truncated && result.result_type == "solutions" {
+        if let Some(revision) = revision.as_deref() {
+            result.next = Some(crate::sparql_cursor::mint(
+                &graph_id,
+                &fingerprint,
+                page_offset.unwrap_or(0) + result.rows.len(),
+                page_size,
+                revision,
+            ));
+        }
+    }
+    Ok(result)
+}
+
+/// Shared scheduling for the native and SPARQL Protocol readers. Both consume
+/// the same permit through serialization of their result values. The callback
+/// runs once, only after the seed is current, and returns an owned reply.
+/// Callers must authorize and bind the graph and enforce any visitor mask.
+pub(crate) async fn run_admitted_graph_read<T: Send + 'static>(
+    app: AppHandle,
+    graph_id: String,
+    requested: ExternalSparqlOptions,
+    read: impl Fn(&oxigraph::store::Store, usize, CancellationToken) -> AppResult<T>
+        + Send
+        + Sync
+        + 'static,
+) -> AppResult<T> {
+    let admission = app
+        .try_state::<SparqlAdmission>()
+        .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
+    let limits = admission.effective_query_limits(requested);
+    let read = Arc::new(read);
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + limits.timeout;
     // A query only reads, so it takes the SHARED lifecycle lease: it still
@@ -214,12 +325,8 @@ pub async fn run_external_sparql_query(
         let mut cancel_on_drop = CancelOnDrop::new(cancellation.clone());
         let worker_cancellation = cancellation.clone();
         let worker_app = app.clone();
-        let worker_input = SparqlInput {
-            graph_id: input.graph_id.clone(),
-            query: input.query.clone(),
-        };
-        let worker_page = page.clone();
-        let worker_hidden = hidden_graphs.clone();
+        let worker_graph = graph_id.clone();
+        let worker_read = Arc::clone(&read);
         let max_rows = limits.max_rows;
 
         let mut worker = tokio::task::spawn_blocking(crate::telemetry::blocking(move || {
@@ -229,21 +336,17 @@ pub async fn run_external_sparql_query(
                     let _shared = shared;
                     run_sparql_query_service_shared(
                         worker_app,
-                        worker_input,
-                        max_rows,
-                        worker_page,
+                        &worker_graph,
                         worker_cancellation,
-                        &worker_hidden,
+                        |store, token| worker_read(store, max_rows, token),
                     )
                 }
                 QueryLease::HotWrite(graph_lease) => {
                     let result = run_sparql_query_service_controlled(
                         worker_app,
-                        worker_input,
-                        max_rows,
-                        worker_page,
+                        &worker_graph,
                         worker_cancellation,
-                        &worker_hidden,
+                        |store, token| worker_read(store, max_rows, token),
                     );
                     if result.is_ok() {
                         if let Some(graph_lease) = graph_lease.as_ref() {
@@ -259,25 +362,12 @@ pub async fn run_external_sparql_query(
         match tokio::time::timeout_at(deadline, &mut worker).await {
             Ok(joined) => {
                 cancel_on_drop.disarm();
-                let Some((mut result, revision)) = joined.map_err(join_error)?? else {
+                let Some(result) = joined.map_err(join_error)?? else {
                     // The shared attempt found the seed stale and wrote
                     // nothing; its permit and lease are released.
                     escalate = true;
                     continue;
                 };
-                let offset = page_offset.unwrap_or(0);
-                result.offset = page_offset;
-                if result.truncated && result.result_type == "solutions" {
-                    if let Some(revision) = revision.as_deref() {
-                        result.next = Some(crate::sparql_cursor::mint(
-                            &graph_id,
-                            &fingerprint,
-                            offset + result.rows.len(),
-                            limits.max_rows,
-                            revision,
-                        ));
-                    }
-                }
                 return Ok(result);
             }
             Err(_) => {
@@ -312,7 +402,7 @@ async fn acquire_query_lease(
     hot_write: bool,
 ) -> AppResult<QueryLease> {
     if hot_write {
-        return acquire_graph_lease_before(app, graph_id, deadline)
+        return acquire_graph_lease_before(app, graph_id, deadline, "SPARQL admission")
             .await
             .map(QueryLease::HotWrite);
     }
@@ -364,7 +454,9 @@ pub async fn run_external_sparql_update_unrecorded(
         .ok_or_else(|| AppError::internal("SPARQL admission state is not installed"))?;
     let start_deadline = admission.update_start_deadline();
     let permit = admission.acquire_before(start_deadline).await?;
-    let graph_lease = acquire_graph_lease_before(&app, &input.graph_id, start_deadline).await?;
+    let graph_lease =
+        acquire_graph_lease_before(&app, &input.graph_id, start_deadline, "SPARQL admission")
+            .await?;
     // Close the race in which restore engages its guard while this update is
     // waiting for either admission or the graph lease. If this check wins,
     // the worker retains the graph lease and finishes before restore can
@@ -382,15 +474,51 @@ pub async fn run_external_sparql_update_unrecorded(
     .map_err(join_error)?
 }
 
+/// Runs an external statement load (the `rdf_load` tool, `POST /api/rdf/load`,
+/// the RDF file import) on the blocking executor under the graph lifecycle
+/// lease, as [`run_external_sparql_update_unrecorded`] runs an update.
+///
+/// A load is a write to the graph's store. Without the lease it ran beside a
+/// lifecycle-exclusive holder (duplicate, archive export, restore) and its
+/// statements could land in the middle of that holder's read. With it, a load
+/// waits for the holder, and is refused before any work when the update start
+/// deadline passes first, as an update is. It takes no evaluation permit: a
+/// load evaluates no query.
+///
+/// Callers record it as an authored write, as they did
+/// (`source_sync::record_authored_write`).
+pub async fn run_external_rdf_load(
+    app: AppHandle,
+    options: crate::rdf_service::RdfLoadOptions,
+    input: crate::rdf_service::RdfLoadInput,
+) -> AppResult<crate::rdf_service::RdfLoadReceipt> {
+    let deadline = app
+        .try_state::<SparqlAdmission>()
+        .map(|admission| admission.update_start_deadline());
+    let graph_lease = match deadline {
+        Some(deadline) => {
+            acquire_graph_lease_before(&app, &input.graph_id, deadline, "RDF load").await?
+        }
+        None => acquire_graph_lease(&app, &input.graph_id).await?,
+    };
+    tokio::task::spawn_blocking(crate::telemetry::blocking(move || {
+        let _graph_lease = graph_lease;
+        options.load(app, input)
+    }))
+    .await
+    .map_err(|error| AppError::internal(format!("RDF load blocking worker failed: {error}")))?
+}
+
 async fn acquire_graph_lease_before(
     app: &AppHandle,
     graph_id: &str,
     deadline: tokio::time::Instant,
+    who: &str,
 ) -> AppResult<Option<crate::crdt_engine::persistence_coordinator::HotWriteLease>> {
     match tokio::time::timeout_at(deadline, acquire_graph_lease(app, graph_id)).await {
         Ok(result) => result,
         Err(_) => Err(AppError::capacity(format!(
-            "SPARQL admission deadline elapsed waiting for graph lifecycle lease {graph_id}"
+            "{who} deadline elapsed waiting for graph lifecycle lease {graph_id}"
         ))),
     }
 }

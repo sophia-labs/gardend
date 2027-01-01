@@ -1,7 +1,8 @@
+use super::default_merge::{Merge, Quads};
 #[cfg(feature = "rdf-12")]
 use crate::storage::numeric_encoder::EncodedTriple;
 use crate::storage::numeric_encoder::{
-    Decoder, EncodedTerm, StrHash, StrHashHasher, StrLookup, insert_term,
+    Decoder, EncodedTerm, ReadDictionary, StrHash, StrHashHasher, StrLookup, insert_term,
 };
 use crate::storage::{CorruptionError, StorageError, StorageReader};
 use oxrdf::Term;
@@ -13,18 +14,57 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::hash::BuildHasherDefault;
+use std::rc::Rc;
 #[cfg(feature = "rdf-12")]
 use std::sync::Arc;
 
 pub struct DatasetView<'a> {
-    reader: StorageReader<'a>,
+    reader: Rc<StorageReader<'a>>,
+    pub(super) merge: Option<Rc<Merge>>,
+    defer_named_ranges: bool,
+    dictionary: ReadDictionary,
     extra: RefCell<HashMap<StrHash, String, BuildHasherDefault<StrHashHasher>>>,
 }
 
 impl<'a> DatasetView<'a> {
+    pub(super) fn for_query(
+        reader: StorageReader<'a>,
+        query: &spargebra::Query,
+        dataset: &super::QueryDataset,
+    ) -> Self {
+        use spargebra::algebra::GraphPattern;
+        let mut view = Self::new(reader);
+        // Explicit datasets can contain thousands of named graphs. The
+        // evaluator constructs all their iterators up front, even at LIMIT
+        // 1. Open each physical range only when iteration reaches it.
+        view.defer_named_ranges = dataset
+            .available_named_graphs()
+            .is_some_and(|graphs| graphs.len() > 32);
+        if let spargebra::Query::Select { pattern, .. } = query {
+            let mut outer = pattern;
+            loop {
+                match outer {
+                    GraphPattern::Slice { inner, .. }
+                    | GraphPattern::Project { inner, .. }
+                    | GraphPattern::Distinct { inner }
+                    | GraphPattern::Reduced { inner } => outer = inner,
+                    GraphPattern::OrderBy { .. } => {
+                        view.dictionary.for_ordering();
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        view
+    }
+
     pub fn new(reader: StorageReader<'a>) -> Self {
         Self {
-            reader,
+            reader: Rc::new(reader),
+            merge: None,
+            defer_named_ranges: false,
+            dictionary: ReadDictionary::default(),
             extra: RefCell::new(HashMap::default()),
         }
     }
@@ -49,26 +89,44 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         object: Option<&EncodedTerm>,
         graph_name: Option<Option<&EncodedTerm>>,
     ) -> impl Iterator<Item = Result<InternalQuad<EncodedTerm>, StorageError>> + use<'a> {
-        self.reader
-            .quads_for_pattern(
+        let quads = match (&self.merge, graph_name) {
+            (Some(merge), Some(None)) => {
+                Quads::Merged(merge.scan(&self.reader, subject, predicate, object))
+            }
+            (_, Some(Some(graph))) if self.defer_named_ranges => {
+                let reader = Rc::clone(&self.reader);
+                let (s, p, o, g) = (
+                    subject.cloned(),
+                    predicate.cloned(),
+                    object.cloned(),
+                    graph.clone(),
+                );
+                let scan = std::iter::once_with(move || {
+                    reader.quads_for_pattern(s.as_ref(), p.as_ref(), o.as_ref(), Some(&g))
+                })
+                .flatten();
+                Quads::Deferred(Box::new(scan))
+            }
+            _ => Quads::Stored(self.reader.quads_for_pattern(
                 subject,
                 predicate,
                 object,
                 graph_name.map(|graph_name| graph_name.unwrap_or(&EncodedTerm::DefaultGraph)),
-            )
-            .map(|quad| {
-                let quad = quad?;
-                Ok(InternalQuad {
-                    subject: quad.subject,
-                    predicate: quad.predicate,
-                    object: quad.object,
-                    graph_name: if quad.graph_name.is_default_graph() {
-                        None
-                    } else {
-                        Some(quad.graph_name)
-                    },
-                })
+            )),
+        };
+        quads.map(|quad| {
+            let quad = quad?;
+            Ok(InternalQuad {
+                subject: quad.subject,
+                predicate: quad.predicate,
+                object: quad.object,
+                graph_name: if quad.graph_name.is_default_graph() {
+                    None
+                } else {
+                    Some(quad.graph_name)
+                },
             })
+        })
     }
 
     fn internal_named_graphs(
@@ -176,12 +234,25 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
             EncodedTerm::BooleanLiteral(value) => Some(value.into()),
             EncodedTerm::SmallStringLiteral(value) => Some(!value.is_empty()),
             EncodedTerm::BigStringLiteral { .. } => {
-                Some(false) // A big literal can't be empty
+                Some(true) // A big literal can't be empty
             }
             EncodedTerm::FloatLiteral(value) => Some(Boolean::from(value).into()),
             EncodedTerm::DoubleLiteral(value) => Some(Boolean::from(value).into()),
             EncodedTerm::IntegerLiteral(value) => Some(Boolean::from(value).into()),
             EncodedTerm::DecimalLiteral(value) => Some(Boolean::from(value).into()),
+            // A lexical key can still denote a numeric or boolean
+            // value. Decode it as for the ordinary expression evaluator.
+            #[cfg(all(feature = "lexical-memory", not(feature = "rocksdb")))]
+            EncodedTerm::SmallTypedLiteral { .. } | EncodedTerm::BigTypedLiteral { .. } => {
+                match self.externalize_expression_term(term)? {
+                    ExpressionTerm::BooleanLiteral(value) => Some(value.into()),
+                    ExpressionTerm::FloatLiteral(value) => Some(Boolean::from(value).into()),
+                    ExpressionTerm::DoubleLiteral(value) => Some(Boolean::from(value).into()),
+                    ExpressionTerm::IntegerLiteral(value) => Some(Boolean::from(value).into()),
+                    ExpressionTerm::DecimalLiteral(value) => Some(Boolean::from(value).into()),
+                    _ => None,
+                }
+            }
             _ => None,
         })
     }
@@ -192,7 +263,7 @@ impl StrLookup for DatasetView<'_> {
         Ok(if let Some(value) = self.extra.borrow().get(key) {
             Some(value.clone())
         } else {
-            self.reader.get_str(key)?
+            self.dictionary.lookup(&*self.reader, key)?
         })
     }
 }

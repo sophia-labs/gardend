@@ -1,4 +1,4 @@
-use crate::rdf::graph_subject;
+use crate::rdf::{graph_subject, GRAPH_SUBJECT_PREFIX};
 
 pub fn graph_projection_graph_iri(graph_id: &str) -> String {
     format!("{}:projection:graph", graph_subject(graph_id))
@@ -397,16 +397,46 @@ fn contains_reserved_named_graph_target(graph_id: &str, update: &str) -> bool {
 /// `{graph_root}:ledger:` is reserved too (W7b F3): it holds the ledger fold's control graph
 /// (`…:ledger:fold`, the per-(vocab, origin) watermark), which user SPARQL must not be able to forge.
 pub fn is_reserved_rdf_graph_iri(graph_id: &str, graph_iri: &str) -> bool {
-    let graph_root = graph_subject(graph_id);
-    graph_iri == graph_root
-        || graph_iri.starts_with(&format!("{graph_root}:projection:"))
-        || graph_iri.starts_with(&format!("{graph_root}:ledger:"))
-        || graph_iri.starts_with("urn:mnemosyne:local:profile:")
+    // Checked for every named quad during dataset import. Match the exact
+    // graph_subject prefix and namespace boundaries without allocating.
+    graph_iri.starts_with("urn:mnemosyne:local:profile:")
+        || graph_iri
+            .strip_prefix(GRAPH_SUBJECT_PREFIX)
+            .and_then(|suffix| suffix.strip_prefix(graph_id))
+            .is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(":projection:") || rest.starts_with(":ledger:")
+            })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reservation_checks_keep_exact_graph_and_namespace_boundaries() {
+        let id = "review:1";
+        let root = graph_subject(id);
+        for suffix in ["", ":projection:", ":projection:document:x", ":ledger:fold"] {
+            assert!(is_reserved_rdf_graph_iri(id, &format!("{root}{suffix}")));
+        }
+        for suffix in [
+            "0:projection:x",
+            ":projection",
+            ":ledger",
+            ":ledgered:x",
+            ":user:rdf",
+        ] {
+            assert!(!is_reserved_rdf_graph_iri(id, &format!("{root}{suffix}")));
+        }
+        assert!(is_reserved_rdf_graph_iri(
+            id,
+            "urn:mnemosyne:local:profile:test"
+        ));
+        assert!(!is_reserved_rdf_graph_iri(
+            id,
+            "urn:mnemosyne:local:profiled:test"
+        ));
+    }
 
     #[test]
     fn user_rdf_target_defaults_to_user_graph_and_rejects_projection_graphs() {

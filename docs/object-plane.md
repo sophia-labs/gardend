@@ -109,7 +109,68 @@ then that checkpoint becomes the base and the attempt reports an error, to be re
 **The directory form.** The capture's clean-store rule and the hydrated-clean proof both ask one thing of the base: is
 there a directory at `previous/{store}`? The object plane answers with a skeleton under its state dir: one empty
 directory per RocksDB store the base holds. Hydrate records the proof against that same path, so a store hydrated and
-then opened is clean at the first checkpoint and is carried forward, not backed up again.
+then opened can be carried forward at its first checkpoint.
+
+### A visit that changes no data
+
+The ordinary stop still drains leases, flushes rooms, ships the journal and
+captures the profile. A read can trigger a repair. HTTP method, principal
+and plan tell us nothing about whether it did.
+
+Two details matter when the previous checkpoint already covers the data.
+
+* A fresh process opens the job database and checks whether two operation
+  logs need pruning. Opening RocksDB for a read can give its internal files
+  new names. The Turso operation and the two JSONL prunes cannot affect
+  those stores. These three narrow transactions retain the normal file gate
+  and advance the global write epoch. Under the same bookkeeping lock,
+  only a still-current hydration proof advances with that epoch. Another
+  writer, an ordinary nested guard, missing store identity, a different
+  base, overflow or failed bookkeeping rules out this shortcut. Plain
+  files still take part in the comparison.
+* A checkpoint commit puts a marker in the journal. A complete, contiguous
+  replay containing **only** markers above a known watermark keeps the head
+  at its actual sequence. Its last effect can remain at the watermark.
+  A delete, ingest barrier or fragment counts even when the bytes on
+  disk look the same. A bare resume point has no such proof.
+
+The existing decision requires equal content and a base covering the cut.
+When both hold, the pointer stays put. There is no new manifest or marker.
+No floor advance, extra object namespace, format change or client hint is
+involved. A missing object or a competing epoch still has to pass the same
+checks as before.
+
+[QuietRead.lean](../proofs/rdf/QuietRead.lean) models the scope of nested
+transactions, the epoch argument, complete replay and the first new write.
+Run `scripts/check-rdf-page-models` with Lean 4.34.1. Its assumptions
+include the classification of the three file operations. Review changes
+to the job callback or a pruning routine against this contract. A call
+that can touch an RDF store must take the ordinary write guard.
+
+### A stop just after an edit
+
+A workspace update can be durable before its titles and folders have
+reached the derived records. A debounce timer owns a background lease
+during that interval. On a signal, the journal closes admission before
+the process waits for those leases to drain. Repeatedly asking the closed
+journal to enqueue a new projection can consume the entire drain budget.
+
+Leave the existing execution path intact through the first attempt. A
+durably queued flush stays with its executor, including after a timeout
+observing the result. For an unqueued failure that would retry, check
+the plane containing this room's file. If that very plane is stopping,
+end the retry without advancing the projection watermark. Leave other
+planes and temporary storage failures alone. The shutdown sequence still
+flushes rooms, seals the journal and tries a final checkpoint. Opening a
+hydrated room schedules projection again. No part of this rule authorizes
+a client acknowledgement.
+
+[ProjectionDrain.lean](../proofs/rdf/ProjectionDrain.lean) separates the
+retry decision from recovery. Given an intact base and durable suffix,
+replaying the authoritative updates and projecting again is independent
+of where the checkpoint fell. The
+[restart test](../src-tauri/crates/garden-app/src/durable_plane/engine_tests/projection_drain.rs)
+opens the next cell on a different disk.
 
 ## Hydrate
 
@@ -120,17 +181,37 @@ then opened is clean at the first checkpoint and is carried forward, not backed 
    with whatever local writes followed. Otherwise it is moved aside to `{profile}.displaced-{unix ms}`, never deleted,
    and the checkpoint is hydrated. On a cloud disk that is only a cache the profile is always empty.
 3. The manifest is fetched and verified. The marker is removed, so a hydrate that dies part way is never trusted.
-4. Work units (one pack, or one chunked file) are fetched 32 at once, in the order of their most urgent file: profile
+4. Up to 32 work units run concurrently. A unit reads a pack, a contiguous range or a chunked file. The most urgent file sets the order. Profile
    root files, `jobs/`, `worklog/` and each `graph.json`; `ydocs/workspace/`; `ledger/`; document records and
    `ydocs/documents/`; RocksDB stores; `indexes/`; the rest. Cold files are not fetched: each is recorded as absent in
    the residency map and its directory is made (so a presence check answers as before); with
    `GARDEN_OBJECT_COLD_HYDRATE=whole` they are written too, last. The engine starts only after the last hydrated byte is
    written and verified (readiness is all or nothing), so the order matters for a staged-readiness gardend, not this one.
-5. Every object is verified against the manifest (size and hash of the stored bytes; size and hash of each file once
-   decoded). A mismatch or a missing object fails the hydrate and names the object. Each file is written to a temp name,
+5. Whole objects are checked against the manifest by stored size and hash. A range must have the exact requested byte
+   count. Each file must independently match its recorded decoded size and hash. A missing object or mismatch fails
+   the hydrate and names the object or file. Each file is written to a temp name,
    given the capture's modification time, synced, and renamed into place.
 6. The hash cache is seeded with every written file, the skeleton is built, the hydrated-clean proof is recorded, and the
    marker is written last.
+
+### Partial packs
+
+When the selected slices add up to less than half the pack size, fetch ranges. Otherwise keep the single full
+transfer. Group selected slices by pack, then sort by offset and end. Merge a neighbour only if it touches or
+overlaps the current interval and fits within 1 MiB. A single larger member is kept whole. A repeated reference
+inside an existing interval needs no more bytes. Members on opposite sides of a gap always get separate reads.
+The planner never expands the selected files or joins different packs. A range request can save a round trip
+without asking for a cold file or fetching a hole.
+
+Every work unit uses the existing transfer budget. Charge the stored bytes plus at least the largest decoded
+member and decode one member at a time. For a range, subtract the base offset from each member's location
+before decoding. The manifest hash for that file remains authoritative. The progress counter counts work units.
+No new state, checkpoint format, readiness condition or background task is needed.
+
+The local store tests include a damaged interior member, missing data and an exhaustive selection of small pack
+layouts. [The range model](../proofs/rdf/PackRanges.lean) checks byte coverage, cost and slice rebasing.
+A reduction in GETs requires more than one selected neighbour in a partially used pack. Entirely hot, full packs
+already cost one request each.
 
 The state dir is `GARDEN_OBJECT_STATE_DIR` or `.{profile name}.object-plane` beside the profile; it may never lie inside
 the profile. Staging trees another process left beside the profile (`.object-*.staging`) are removed at hydrate.

@@ -102,7 +102,7 @@ pub async fn handle_mcp_tool_call(
 
     match result {
         Ok(value) => {
-            let response = tool_success_result_for(name, value);
+            let response = success_for_request(name, &params, value);
             if !span.is_disabled() {
                 // Payload size, never payload content.
                 span.record(
@@ -130,11 +130,9 @@ async fn journal_reply_wait(app: &crate::app_runtime::AppHandle) -> Result<(), S
 }
 
 /// The `tools/call` success envelope. The answer is serialised ONCE, compact,
-/// as the `text` block (valid JSON for any client that parses it; indentation
-/// was ~1.3-1.6x the bytes and tokens for nothing), and the same value rides as
-/// `structuredContent`. Both stay: the server speaks MCP 2025-03-26, whose
-/// clients read `content[].text`, while Shrubbery's and Choreograph's newer
-/// paths read `structuredContent` first.
+/// as a `text` block. By default the same value also rides as `structuredContent`.
+/// The server speaks MCP 2025-03-26. Its clients read `content[].text` while newer
+/// clients can read `structuredContent` first.
 ///
 /// Every answer passes through [`crate::mcp_result_envelope::shape_result`] first, so all
 /// tools answer in one shape (camelCase keys, ISO times, W3C SPARQL JSON, `total` and
@@ -146,6 +144,19 @@ pub fn tool_success_result(value: serde_json::Value) -> serde_json::Value {
 /// [`tool_success_result`] for the answer of the named tool: a protocol tool's answer
 /// ([`crate::mcp_result_envelope::is_unshaped`]) goes out exactly as the handler built it.
 pub fn tool_success_result_for(tool: &str, value: serde_json::Value) -> serde_json::Value {
+    success_for_request(tool, &serde_json::Value::Null, value)
+}
+
+/// A consumer of JSON text can explicitly decline the second copy on these
+/// large reads. The preference is per request, outside of tool arguments.
+/// Leave tools that might require an output schema on their normal path.
+fn success_for_request(
+    tool: &str,
+    params: &serde_json::Value,
+    value: serde_json::Value,
+) -> serde_json::Value {
+    let text_only = matches!(tool, "source_pull" | "rdf_dump" | "sparql_query")
+        && params["_meta"]["sophia-labs.com/result"] == "json-text";
     let value = if crate::mcp_result_envelope::is_unshaped(tool) {
         value
     } else {
@@ -153,10 +164,11 @@ pub fn tool_success_result_for(tool: &str, value: serde_json::Value) -> serde_js
     };
     // Owned, so the structured copy is a move, not a deep clone.
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
-    serde_json::json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": value,
-    })
+    let mut envelope = serde_json::json!({"content": [{ "type": "text", "text": text }]});
+    if !text_only {
+        envelope["structuredContent"] = value;
+    }
+    envelope
 }
 
 /// The dispatcher boundary's error→envelope mapping (§4.2.5): the message
@@ -276,6 +288,38 @@ mod tests {
             "the text is the answer as JSON, for clients that parse it"
         );
         assert_eq!(envelope["structuredContent"], value);
+    }
+
+    #[test]
+    fn explicit_text_reads_match_the_legacy_envelope_after_shaping() {
+        use serde_json::json;
+        let preference = json!({"_meta": {"sophia-labs.com/result": "json-text"}});
+        let value = json!({"sample_text": "早期\n\"Die Bühne\"", "values": [null, false, 42]});
+        for tool in ["source_pull", "rdf_dump", "sparql_query"] {
+            let both = tool_success_result_for(tool, value.clone());
+            let one = success_for_request(tool, &preference, value.clone());
+            assert_eq!(one["content"], both["content"]);
+            assert!(one.get("structuredContent").is_none());
+            let text = one["content"][0]["text"].as_str().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(text).unwrap(),
+                both["structuredContent"]
+            );
+            for other in [
+                json!({}),
+                json!({"arguments": preference}),
+                json!({"_meta": {"sophia-labs.com/result": true}}),
+                json!({"_meta": {"sophia-labs.com/result": "future"}}),
+            ] {
+                assert_eq!(success_for_request(tool, &other, value.clone()), both);
+            }
+        }
+        for tool in ["source_push", "read_document", "list_graphs"] {
+            assert_eq!(
+                success_for_request(tool, &preference, value.clone()),
+                tool_success_result_for(tool, value.clone()),
+            );
+        }
     }
 
     /// A source bundle shaped like `source_pull`'s: snake keys and epoch times inside members whose digests the

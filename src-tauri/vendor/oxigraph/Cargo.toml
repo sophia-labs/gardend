@@ -43,6 +43,8 @@ rustdoc-args = [
 ]
 
 [features]
+# Opt in only for disposable in-memory indexes.
+lexical-memory = []
 default = ["rocksdb"]
 http-client = ["oxhttp"]
 http-client-native-tls = [

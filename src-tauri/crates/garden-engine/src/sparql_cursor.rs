@@ -13,14 +13,12 @@
 //! - A cursor for another graph, another query text, or another dataset (a
 //!   public visitor does not see the Trash) is refused as from another query.
 //! - A cursor issued before a write to the graph store is refused as stale
-//!   (checked by the caller against [`crate::rdf_store_service::graph_store_revision`]).
+//!   (checked by the caller against the complete store revision).
 //!
-//! Pages are evaluated with the query as written, skipping `offset`
-//! solutions. Without an `ORDER BY`, pages follow Oxigraph's evaluation
-//! order, which is deterministic for an unchanged store (index scans are
-//! key-ordered and the evaluator's hash tables use a fixed hasher). The server
-//! never injects an `ORDER BY`: sorting materializes the whole result inside
-//! Oxigraph on every page, the memory hazard the row ceiling exists to stop.
+//! Each page begins at a logical offset. The reader may seek within an
+//! eligible ordered index range. Other queries skip preceding solutions.
+//! Volatile expressions can differ across evaluations. The server never
+//! inserts an ORDER BY, which would require sorting the entire result.
 use crate::app_error::{AppError, AppResult};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};

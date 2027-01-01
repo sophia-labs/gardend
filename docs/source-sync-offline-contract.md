@@ -36,7 +36,7 @@ Garden source ledger + graph/document authorities
   CRDT | event log | current state | derived/baseline
 ```
 
-The implementation is centered in `src-tauri/src/source_sync.rs`. The REST and
+The implementation is centered in `src-tauri/crates/garden-app/src/source_sync.rs`. The REST and
 MCP surfaces call the same service, and both desktop Garden and headless
 `gardend` use the same engine.
 
@@ -150,6 +150,88 @@ graph-incarnation : source-ledger-revision : complete-manifest-hash
 The manifest hash is required because authoritative state can change through
 an existing Garden path that does not append a source-ledger operation. Such a
 change must still invalidate every epoch-derived client face.
+
+### One representation per browser read
+
+For `source_pull`, `rdf_dump` and `sparql_query` a JSON text reader may add
+`"_meta":{"sophia-labs.com/result":"json-text"}` to `params` alongside
+`name` and `arguments`. This is a per-request
+[metadata preference](https://modelcontextprotocol.io/specification/2025-06-18/basic#_meta)
+for the existing [text content](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-result).
+A successful reply still contains the same JSON in `content[0].text`.
+The server may omit its second copy in `structuredContent`. Callers must
+accept both responses. An unrecognized preference, an ordinary call or
+any other tool gets the normal envelope. Error handling, graph selection,
+roles, activity and durability remain identical. These three tools have
+no required output schema. Revisit the preference before adding one.
+
+### Reusing verified bodies
+
+A caller can ask for a smaller representation of that same complete pull.
+Check `sourceCapabilities.knownSourceParts === 1` in a previously validated
+bundle. Keep that bundle pinned by account, directory owner and generation,
+graph id, and graph incarnation. A provisional graph or a fenced copy is
+ineligible. Check the same scope again after any asynchronous preparation.
+Check once more before the commit, since validation may yield control.
+An ordinary pull still works with either release.
+
+The optional `knownSourceParts` array contains 1 to 256 distinct lowercase
+hex SHA-256 keys. Supply `graphIncarnation` on the request. To form a key,
+serialize the following array, in order, as compact UTF-8 JSON. Every value
+is a string except an absent object incarnation, which is JSON null.
+
+```text
+["sophia.source-parts/1",graphId,graphIncarnation,sourceKind,objectId,objectIncarnation,localDigest]
+```
+
+Use the fields of that member in the validated manifest. Preserve Unicode
+and quote the strings as in JavaScript's JSON.stringify. The graph, source
+kind and identifiers must be nonempty with at most 1024 UTF-8 bytes each.
+Only durable members qualify. Indexes are local to one request. Keys describe
+content. They cannot authenticate, identify a recipient or assert freshness.
+
+Gardend checks permission and lifetime, applies the full-pull budget,
+flushes live rooms, carries out repair, and constructs the ordinary bundle
+and fresh digests. There is no new database or server cache. The reply can
+be a normal complete bundle, including on an older server. With a match,
+the alternative wire reply has exactly these fields.
+
+| Field | Meaning |
+|---|---|
+| `transfer` | `sophia.source-parts/1` |
+| `reused` | Unique zero-based indexes into this request's array |
+| `partial` | The fresh bundle with `complete: false` and nulls in the payload positions below |
+
+The manifest in `partial` remains complete. For each index, find the matching
+source member in both manifests by object id, kind, object incarnation and
+local digest. Match rows by identity even if their order changed.
+
+| Object id | The only field the receiver can supply |
+|---|---|
+| `workspace` | `workspace.updateBase64` |
+| `document:<documentId>` | The matching document's `updateBase64` |
+| `resource:<resourceId>` | The matching resource's `dataBase64` |
+| `document-history:<historyId>` | The matching history entry's `payload` |
+| `semantic-corpus` | `semanticCorpus` |
+| `rdf-projection-snapshot` | `projectionSnapshot.data` |
+| `legacy-rdf-baseline` | `legacyBaseline.rdfSnapshot.data` |
+
+Every reference must resolve to exactly one null in a permitted position.
+Reject a duplicate reference, missing member, dangling null, wrong identity,
+changed lifetime or mixed reply. Preserve the fresh order and all remaining
+fields including revisions, metadata, receipts, conflicts and repair reports.
+Never interpret a supplied property path. Set `complete` on the assembled
+candidate and run the entire ordinary validation, progression, receipt and
+atomic commit procedure. A failure must leave the last verified copy intact.
+A client with no prior copy can request the ordinary full transfer. A
+refused request must not trigger a second attempt with fewer checks.
+
+The [Lean model](../proofs/rdf/MirrorParts.lean) checks reconstruction for
+an arbitrary list, matching across reordered members, rejection of mismatched
+lifetimes and keys, and preservation of the previous commit on failure.
+It assumes stable lookup, correct binding between a validated member key
+and its bytes, trustworthy fresh headers and atomic storage. Test server
+serialization, authentication and browser storage separately.
 
 ## Source push atomicity
 

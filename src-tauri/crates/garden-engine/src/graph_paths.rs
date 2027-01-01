@@ -165,7 +165,9 @@ pub fn existing_graph_dir_reporting_heal(
         }
     };
     let graph = read_json::<GraphRecord>(&graph_path)?;
-    if graph.status == GRAPH_STATUS_DELETED {
+    // A case-insensitive filesystem can resolve more than one spelling.
+    // Store keys and the projection IRIs derived from the ID are exact.
+    if graph.graph_id != graph_id || graph.status == GRAPH_STATUS_DELETED {
         return Err(format!("graph not found: {graph_id}")); // never self-healed
     }
     ensure_graph_content_dirs(&graph_dir)?;
@@ -203,7 +205,7 @@ pub fn existing_graph_dir_no_heal(app: &AppHandle, graph_id: &str) -> Result<Pat
         return Err(format!("graph not found: {graph_id}"));
     }
     let graph = read_json::<GraphRecord>(&graph_path)?;
-    if graph.status == GRAPH_STATUS_DELETED {
+    if graph.graph_id != graph_id || graph.status == GRAPH_STATUS_DELETED {
         return Err(format!("graph not found: {graph_id}"));
     }
     ensure_graph_content_dirs(&graph_dir)?;

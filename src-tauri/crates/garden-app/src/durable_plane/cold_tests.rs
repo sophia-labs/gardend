@@ -961,6 +961,7 @@ fn cold_seam_census_every_source_naming_a_cold_location_was_reviewed() {
         ("durable_plane/object/layout.rs", "the hot/cold split"),
         ("durable_plane/object/mod.rs", "the plane"),
         ("entity_embedder.rs", "a model cache's snapshots directory, not graph state"),
+        ("graph_archive_export.rs", "counts restore points and history entries for the manifest's left_out from their hot indexes (index.json, history.json); reads no bundle and no payload"),
         ("graph_duplicate_storage.rs", "materializes the source graph before its walk"),
         ("loopback_time_travel_routes.rs", "a route path, not a file"),
         ("time_travel_paths.rs", "path constructors"),

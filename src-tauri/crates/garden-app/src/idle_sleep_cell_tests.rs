@@ -272,3 +272,58 @@ fn the_health_snapshot_is_additive_and_a_probe_is_not_activity() {
         });
     });
 }
+
+/// Quitting the desktop app: its window is frozen while it waits for this process, so nobody
+/// answers a close or hangs up. A stopping cell with no idle time-to-live and no journal closes
+/// its sockets itself (4503) well inside the drain's 20 seconds, a chatty one included, and an
+/// edit sent as the stop began is applied and written first.
+#[test]
+fn a_stopping_cell_closes_its_sockets_after_reading_what_was_on_its_way() {
+    with_cell("stopping", |profile| {
+        block_on(async {
+            create_fixture_graph();
+            let state = state_for(profile);
+            fill(&state).await;
+            let base = serve(&state).await;
+            let mut typing = connect(&base, &doc_path(), (OWNER, "owner")).await.unwrap();
+            let doc = Doc::new();
+            sync(&mut typing, &doc).await;
+            let mut chatty = connect(&base, &doc_path(), (OWNER, "owner")).await.unwrap();
+            let other = Doc::new();
+            sync(&mut chatty, &other).await;
+
+            let began = Instant::now();
+            assert!(state.lifecycle.begin_draining());
+            send_edit(&mut typing, &doc, "typed as the app quit").await;
+            // `typing` is not read again: the frozen window.
+            let closed = drive(&mut chatty, &other, Duration::from_secs(10), None).await;
+            assert_eq!(
+                closed.map(|(code, _)| code),
+                Some(crate::crdt_engine::rooms::JOURNAL_UNAVAILABLE_CLOSE),
+                "a stopping cell closes a socket that keeps talking"
+            );
+            assert!(
+                state
+                    .lifecycle
+                    .wait_for_quiescence(Duration::from_secs(10))
+                    .await,
+                "the drain ran out waiting for a silent peer"
+            );
+            assert!(
+                began.elapsed() < Duration::from_secs(8),
+                "{:?}",
+                began.elapsed()
+            );
+
+            let graph_dir = crate::graph_paths::existing_graph_dir(&state.app, GRAPH).unwrap();
+            let stored =
+                std::fs::read(crate::ydoc_paths::document_ydoc_state_path(&graph_dir, DOC))
+                    .expect("the document's stored state");
+            let words = b"typed as the app quit";
+            assert!(
+                stored.windows(words.len()).any(|part| part == words),
+                "the last edit was not written before the socket closed"
+            );
+        });
+    });
+}

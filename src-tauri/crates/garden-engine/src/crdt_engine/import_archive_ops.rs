@@ -3,18 +3,77 @@
 //! (~2456-2649) + frontend/src/native/graph-archive-import.ts (all of it).
 //!
 //! Layering:
-//! - the pure layer (`parse_graph_archive`, `rewrite_graph_archive_rdf`,
+//! - the pure layer (`parse_graph_archive`, `archive_statements_for_graph`,
 //!   `rewrite_graph_archive_workspace`) ports graph-archive-import.ts —
 //!   bounded gunzip + manual ustar reader (inherited member/path limits,
 //!   additional whole-container and terminal-tail bounds), manifest validation, and the
 //!   source→target identity rewrites for RDF and the workspace Y.Doc;
-//! - `apply` orchestrates the import exactly like importGraphArchive:
+//! - `apply` orchestrates the import like importGraphArchive:
 //!   completion-ledger replay guard → graph-existence/partial-replay check →
-//!   create graph → restore + rewrite workspace Y.Doc (save_workspace with a
-//!   materialized snapshot) → per-document Y.Doc restore via the same
-//!   create_document/save_document internals the desktop frontend uses →
-//!   rewritten n-quads into the graph store → dual snake/camel envelope →
-//!   Tier B completion-ledger append.
+//!   read the archive's statements for the new graph, its document ids and
+//!   its Y.Docs (refusing what cannot be loaded, before anything is made) →
+//!   create graph → the new graph's memory queue, from the memory rows among
+//!   the statements → restore + rewrite workspace Y.Doc (save_workspace with
+//!   a materialized snapshot) → per-document Y.Doc restore via the same
+//!   create_document/save_document internals the desktop frontend uses → the
+//!   statements into the graph store → dual snake/camel envelope → Tier B
+//!   completion-ledger append.
+//!
+//! What a refused archive leaves behind: the checks that need only the
+//! archive (its container, member names and bounds, its manifest, and for
+//! `graph.importArchive` every statement and every graph name, every
+//! document id, and that the workspace and each document are Y.Doc updates
+//! that apply) run before the graph is created, so an archive refused by
+//! one of them leaves no graph. Each of those refusals is terminal: on a
+//! second attempt too, when the graph is there from the first. A failure
+//! after that (a storage error, a document title the store will not take)
+//! still leaves the graph it had begun, tagged with this operation's id.
+//!
+//! Memories: a graph's memories are part of the graph. The archive carries
+//! each as a memory row (`mnemo:Memory` statements); the import gives those
+//! rows the new graph's id (the one literal it changes, see
+//! `archive_statements_for_graph`) and makes the new graph's memory queue
+//! from them, so `recall` answers on the copy what it answers on the
+//! source and a new memory there is numbered after the ones it was given.
+//! The queue is made as soon as the graph is, under the memory write gate
+//! (`emporium::write_gate`, the one `remember` holds), and never written
+//! again: once the graph can be seen, `remember`, `care` and
+//! `archive_memories` may reach it while its documents load or between two
+//! attempts, and from then on the queue is theirs. A memory row is loaded
+//! only if the queue still holds its record as the archive gave it
+//! (`memory_rows_for_queue`): a queue that was written since has its rows in
+//! the store already, by its own writer. The result counts the archive's
+//! memories that are in the queue (`memories_restored`) and names the rest
+//! in a warning. The memory projection is not in an archive:
+//! `backfill_memory_projection` rebuilds it from the queue.
+//!
+//! The gate and the graph's lease. The import runs under the new graph's
+//! hot-write lease, at the head of the operation queue. A `remember` takes
+//! the gate first and, in a graph with no `memory` folder, queues the
+//! making of one and waits for it with the gate held: behind the import.
+//! So the import must never wait for a gate that a `remember` in its graph
+//! can hold. It takes the gate before it makes the graph, when whoever
+//! holds it holds it for a graph that is not there (a `remember` there
+//! fails in its survey and queues nothing), and keeps it until the queue is
+//! written. An attempt that finds the queue takes no gate at all: it has
+//! nothing to write to it. What is left is an attempt that finds the graph
+//! and no queue (an earlier one failed between the two): it waits for the
+//! gate for `MEMORY_WRITE_GATE_WAIT` at most, then fails as a step to try
+//! again.
+//!
+//! A limit that remains. `care` and `archive_memories` take no gate. One
+//! that lands between the import's reading of the queue and the end of its
+//! load (the parse and load of the statements, so the larger the archive
+//! the longer) leaves a row the queue does not agree with: a memory with
+//! two dates of last activity, or the row of a memory that was archived.
+//! `recall` reads the queue and stays right, and the next `remember`,
+//! `care` or `archive_memories` in the graph writes every row again from
+//! the queue. Until then an archive exported from the new graph carries
+//! the row as it is: the first gives no memory in a copy made of it (that
+//! import names it in a warning), the second comes back there as a live
+//! memory. `memories_restored` is the count at the reading of the queue.
+//! `graph.restoreArchive` takes its statements from its own preflight and
+//! restores no memory queue.
 //!
 //! Rooms note: imported document/workspace Y.Docs are written straight to
 //! disk. Owned restore therefore requires no pre-existing graph rooms and
@@ -26,6 +85,7 @@ use crate::app_error::PersistenceError;
 use crate::app_runtime::AppHandle;
 use crate::app_runtime::Manager;
 use crate::crdt_queue::CrdtOperation;
+use crate::geist_memory_store::LocalMemoryRecord;
 use base64::Engine;
 use flate2::read::GzDecoder;
 use oxigraph::io::{RdfFormat, RdfParser};
@@ -44,8 +104,13 @@ use yrs::{Any, Doc, Map as YMap, MapRef, Out, ReadTxn, StateVector, Transact, Up
 pub mod preservation_v2;
 
 const TAR_BLOCK_SIZE: usize = 512;
-const MAX_ARCHIVE_FILES: usize = 20_000;
-const MAX_EXTRACTED_SIZE: usize = 500 * 1024 * 1024;
+/// The most tar members an archive may hold (every header counts). Public so
+/// the exporter (`graph_archive_export`) refuses to write what this reader
+/// would refuse to read.
+pub const MAX_ARCHIVE_FILES: usize = 20_000;
+/// The most bytes an archive's members may hold together, and the most bytes
+/// the compressed archive itself may be. Public for the exporter, as above.
+pub const MAX_EXTRACTED_SIZE: usize = 500 * 1024 * 1024;
 // Payload limit plus one header and at most one padding block per member,
 // and bounded conventional terminal zero padding. This bounds *all* inflated
 // bytes, including unsupported members and data after the first zero header.
@@ -178,6 +243,7 @@ pub fn parse_graph_archive(tar_gz_bytes: &[u8]) -> Result<ParsedGraphArchive, St
         }
     }
 
+    warnings.extend(documents_left_out_warning(&manifest_value));
     if workspace_bytes.is_none() {
         warnings.push("Archive does not contain a workspace Y.Doc".to_string());
     }
@@ -192,6 +258,45 @@ pub fn parse_graph_archive(tar_gz_bytes: &[u8]) -> Result<ParsedGraphArchive, St
         documents,
         warnings,
     })
+}
+
+/// What the manifest says the exporter left out of the documents
+/// (`left_out.documents_without_ydoc`, written by `graph_archive_export`: a
+/// live document whose content was in its record and in no Y.Doc), as a
+/// warning for the person who imports: the new graph will not have them,
+/// though its workspace may list them. The first [`MEMORY_ROWS_NAMED`] ids
+/// the manifest names are named, cut to a bounded length.
+fn documents_left_out_warning(manifest: &Value) -> Option<String> {
+    let left_out = manifest.get("left_out")?.get("documents_without_ydoc")?;
+    let ids: Vec<&str> = left_out
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let count = left_out
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(ids.len() as u64)
+        .max(ids.len() as u64);
+    if count == 0 {
+        return None;
+    }
+    let named: Vec<String> = ids
+        .iter()
+        .take(MEMORY_ROWS_NAMED)
+        .map(|id| quoted(id, QUOTED_CHARS))
+        .collect();
+    let names = match (named.is_empty(), count.saturating_sub(named.len() as u64)) {
+        (true, _) => String::new(),
+        (false, 0) => format!(": {}", named.join(", ")),
+        (false, more) => format!(": {} and {more} more", named.join(", ")),
+    };
+    Some(format!(
+        "The archive was made without {count} document{} of its graph{names}. Their content was \
+         in no Y.Doc there, and an archive carries a document as its Y.Doc. The new graph does \
+         not have them; if its workspace lists one, that page has no document behind it.",
+        if count == 1 { "" } else { "s" },
+    ))
 }
 
 fn require_compressed_archive_size(size: usize) -> Result<(), String> {
@@ -252,29 +357,660 @@ fn parse_manifest(value: &Value) -> Result<GraphArchiveManifest, String> {
     })
 }
 
-/// Port of rewriteGraphArchiveRdf: source graph URN → local graph URN, plus
-/// the user/graph storage-path forms (`users/{u}/` → `users/default/`,
-/// `graphs/{g}/` → `graphs/{newId}/`).
+/// The source graph's own IRI as an archive spells it:
+/// `urn:mnemosyne:user:{source_user_id}:graph:{source_graph_id}`.
+pub fn archive_source_graph_iri(manifest: &GraphArchiveManifest) -> String {
+    format!(
+        "urn:mnemosyne:user:{}:graph:{}",
+        manifest.source_user_id, manifest.source_graph_id
+    )
+}
+
+/// `iri` as the new graph names it, when `iri` is one of the source graph's
+/// identity IRIs: exactly [`archive_source_graph_iri`], or that IRI continued
+/// by `:`, `#` or `/` (`…:user:rdf`, `…:tree:apple`, `…#thing`, `…/thing`).
+/// The continuation is kept; the root becomes
+/// `urn:mnemosyne:local:graph:{target_graph_id}`. Every other IRI answers
+/// `None`: another graph's whose id merely begins with this one's, and any
+/// IRI that has the source's id or a storage path somewhere inside it.
+pub fn rewrite_graph_archive_iri(
+    iri: &str,
+    manifest: &GraphArchiveManifest,
+    target_graph_id: &str,
+) -> Option<String> {
+    let source_root = archive_source_graph_iri(manifest);
+    let rest = iri.strip_prefix(source_root.as_str())?;
+    (rest.is_empty() || rest.starts_with([':', '#', '/']))
+        .then(|| format!("urn:mnemosyne:local:graph:{target_graph_id}{rest}"))
+}
+
+/// Whether the import of an archive refuses statements in the graph named
+/// `graph_name`, whatever id the new graph is given: the name, as
+/// [`rewrite_graph_archive_iri`] renames it, is one the dataset loader
+/// reserves (`rdf_authority::is_reserved_rdf_graph_iri`: the new graph's own
+/// main graph, its `:projection:*` and `:ledger:*`, the profile's graphs).
+/// Asked of two new graphs that share no name, so that a name reserved only
+/// in a graph of one particular id is not taken for one refused everywhere.
+/// The exporter asks this of every graph it would write.
+pub fn archive_graph_name_is_refused(manifest: &GraphArchiveManifest, graph_name: &str) -> bool {
+    let refused_in = |target: &str| {
+        let renamed = rewrite_graph_archive_iri(graph_name, manifest, target);
+        crate::rdf_authority::is_reserved_rdf_graph_iri(
+            target,
+            renamed.as_deref().unwrap_or(graph_name),
+        )
+    };
+    refused_in("archive-import-a") && refused_in("archive-import-b")
+}
+
+/// An archive's statements as the new graph will hold them, and the source
+/// graph's memories as records of the new graph's memory queue.
+#[derive(Debug)]
+pub struct ArchiveStatements {
+    /// The statements, as N-Quads, renamed for the new graph: all of them
+    /// but the rows of `memories`, which are in `memory_rows`.
+    pub n_quads: String,
+    /// One record for each memory row of the source graph, in number order.
+    pub memories: Vec<LocalMemoryRecord>,
+    /// The row of each of `memories`, in the same order, as N-Quads renamed
+    /// for the new graph: the statements the queue's writer writes for a
+    /// record (its type, its `mnemo:graphId`, its five fields). Kept apart
+    /// so that a row is loaded only while the new graph's queue holds its
+    /// record ([`memory_rows_for_queue`]).
+    pub memory_rows: Vec<String>,
+    /// What to tell the caller of the memory rows no record could be made
+    /// from: the first [`MEMORY_ROWS_NAMED`] by subject, each with its
+    /// reason, then how many there were and what becomes of them. Bounded,
+    /// whatever the archive holds. Their statements are in `n_quads`.
+    pub memory_rows_skipped: Vec<String>,
+}
+
+impl ArchiveStatements {
+    /// Every statement of the archive, renamed for the new graph.
+    pub fn all_n_quads(&self) -> String {
+        let mut all = self.n_quads.clone();
+        for row in &self.memory_rows {
+            all.push_str(row);
+        }
+        all
+    }
+}
+
+/// The most memory rows, memories or documents one warning of an import
+/// names; the rest are counted. An import's warnings are kept with its
+/// result (the job record, the operation journal, the completion ledger),
+/// so they are bounded whatever the archive holds.
+pub const MEMORY_ROWS_NAMED: usize = 20;
+/// The most characters of an archive's own text (a subject, a literal, a
+/// document id) a warning or a refusal quotes.
+const QUOTED_CHARS: usize = 120;
+/// The highest memory number an archive may give: 2^53 - 1, the largest
+/// whole number every reader of the queue's JSON holds exactly, and well
+/// inside the `xsd:integer` (an `i64`) the queue's writer writes it as.
+pub const MAX_ARCHIVE_MEMORY_NUMBER: u64 = (1 << 53) - 1;
+
+/// `text`, cut to at most `max_chars` characters, with a mark where it was
+/// cut. For quoting an archive's own text in a message of bounded size.
+fn quoted(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}… ({} bytes)", &text[..end], text.len()),
+        None => text.to_string(),
+    }
+}
+
+/// What one memory row says, read as the statements go by.
+#[derive(Default)]
+struct MemoryRowFields {
+    /// The row's own statements, renamed: what the queue's writer writes.
+    n_quads: String,
+    number: Vec<String>,
+    block_id: Vec<String>,
+    content: Vec<String>,
+    created: Vec<String>,
+    last_active: Vec<String>,
+}
+
+impl MemoryRowFields {
+    /// The queue record this row was made from: `geist_memory_rdf`'s
+    /// `materialize_memory_store` writes one statement for each field of a
+    /// `LocalMemoryRecord` (`mnemo:memoryNumber`, `mnemo:blockId`,
+    /// `mnemo:content`, `dcterms:created`, `mnemo:lastActiveAt`), so a row
+    /// it wrote gives the record back whole. A row that does not say each
+    /// of the five exactly once is not one it wrote, and no record is
+    /// guessed from it.
+    fn record(self) -> Result<LocalMemoryRecord, String> {
+        fn one(what: &str, mut values: Vec<String>) -> Result<String, String> {
+            match values.len() {
+                1 => Ok(values.remove(0)),
+                0 => Err(format!("it has no {what}")),
+                count => Err(format!("it has {count} values of {what}")),
+            }
+        }
+        let number = one("mnemo:memoryNumber", self.number)?;
+        let number = number
+            .parse::<u64>()
+            .ok()
+            .filter(|number| (1..=MAX_ARCHIVE_MEMORY_NUMBER).contains(number))
+            .ok_or_else(|| {
+                format!(
+                    "its mnemo:memoryNumber \"{}\" is not a number from 1 to \
+                     {MAX_ARCHIVE_MEMORY_NUMBER}",
+                    quoted(&number, 40)
+                )
+            })?;
+        Ok(LocalMemoryRecord {
+            number,
+            block_id: one("mnemo:blockId", self.block_id)?,
+            content: one("mnemo:content", self.content)?,
+            created_at: one("dcterms:created", self.created)?,
+            last_active: one("mnemo:lastActiveAt", self.last_active)?,
+        })
+    }
+}
+
+/// An archive's statements for the new graph, by RDF term.
+///
+/// # Names
+///
+/// The statements are parsed as N-Quads, and in each one every IRI that is
+/// one of the source graph's identity IRIs ([`rewrite_graph_archive_iri`]:
+/// the source graph IRI itself, or that IRI continued by `:`, `#` or `/`) is
+/// renamed to the new graph: as a subject, a predicate, an object, a graph
+/// name, and inside a triple term. No other IRI is changed, whatever it
+/// contains, and no literal's datatype IRI.
+///
+/// This was a replacement over the text of the whole file (the source graph
+/// IRI, then `users/{u}/` and `graphs/{g}/` wherever they appeared), which
+/// changed what an author had written: a literal `"see graphs/{g}/readme"`
+/// and an IRI `https://example.org/graphs/{g}/x` came back naming the new
+/// graph, and another graph's IRI whose id began with this one's was
+/// renamed with it. The storage keys of documents and attached files are in
+/// the workspace Y.Doc, where `rewrite_graph_archive_workspace` rewrites
+/// them; no statement the importer loads carries one it reads.
+///
+/// # The one literal that is changed
+///
+/// A literal is never changed, whatever its text (a storage path, the
+/// graph's id, the graph's own IRI written out), with one exception, made by
+/// exact predicate and exact value, never by text: the object of
+/// `mnemo:graphId` on a memory row of the source graph, when it is the plain
+/// literal of the source graph's id, becomes the plain literal of the new
+/// graph's id.
+///
+/// A memory row is a subject of the default graph that is a `mnemo:Memory`
+/// and says `mnemo:graphId "<source graph id>"`: the rows `remember` keeps
+/// for each memory of the graph's queue (`geist_memory_rdf`). That literal
+/// is how the engine knows the rows of a graph as its own: every write of
+/// the queue deletes the `mnemo:Memory` subjects that carry the graph's id
+/// and writes them again from the queue. A row left saying the source's id
+/// would never be the new graph's: it would stay beside a memory the new
+/// graph makes under the same subject (`…:memory:{number}`), and that
+/// subject would say two things.
+///
+/// # Memories
+///
+/// Each memory row gives one record of the new graph's memory queue
+/// (`memories`), which the import writes so that `recall` and the backfill
+/// find on the copy what they find on the source. A row that does not hold
+/// each field of a record exactly once, whose number is not from 1 to
+/// [`MAX_ARCHIVE_MEMORY_NUMBER`], or whose number another row already has,
+/// gives no record and is told of in `memory_rows_skipped`.
+///
+/// The statements of such a row are loaded like the others, and they say
+/// the new graph's id like every memory row. So they do not last: the
+/// queue's writer (`geist_memory_rdf`, at each `remember`, `care` and
+/// `archive_memories`) first deletes every `mnemo:Memory` subject that says
+/// the graph's id, then writes the queue's records, and this row is not one
+/// of them. Left saying the source's id it would last, and would share its
+/// subject with a memory the new graph makes under that number. The warning
+/// says what becomes of it.
+///
+/// # Refusals
+///
+/// Text that is not N-Quads is an error, and so is a statement in a graph
+/// the new graph reserves (`rdf_authority::is_reserved_rdf_graph_iri`, the
+/// rule of the load that follows). Both are known here, from the statements
+/// alone, before anything of the new graph exists.
+pub fn archive_statements_for_graph(
+    rdf_n_quads: &str,
+    manifest: &GraphArchiveManifest,
+    target_graph_id: &str,
+) -> Result<ArchiveStatements, String> {
+    archive_statements(rdf_n_quads, manifest, target_graph_id, true)
+}
+
+fn archive_statements(
+    rdf_n_quads: &str,
+    manifest: &GraphArchiveManifest,
+    target_graph_id: &str,
+    refuse_reserved_graphs: bool,
+) -> Result<ArchiveStatements, String> {
+    use crate::runtime_config::{DCTERMS_NS, MNEMO_NS, RDF_TYPE};
+    use oxigraph::model::{GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple};
+    use std::collections::{BTreeMap, HashSet};
+    use std::fmt::Write as _;
+
+    struct Rename<'a> {
+        manifest: &'a GraphArchiveManifest,
+        target_graph_id: &'a str,
+    }
+    impl Rename<'_> {
+        fn node(&self, node: NamedNode) -> Result<NamedNode, String> {
+            match rewrite_graph_archive_iri(node.as_str(), self.manifest, self.target_graph_id) {
+                Some(iri) => NamedNode::new(iri)
+                    .map_err(|error| format!("rewrite the archive's statements: {error}")),
+                None => Ok(node),
+            }
+        }
+        fn subject(&self, subject: NamedOrBlankNode) -> Result<NamedOrBlankNode, String> {
+            Ok(match subject {
+                NamedOrBlankNode::NamedNode(node) => self.node(node)?.into(),
+                blank => blank,
+            })
+        }
+        fn term(&self, term: Term) -> Result<Term, String> {
+            Ok(match term {
+                Term::NamedNode(node) => self.node(node)?.into(),
+                Term::Triple(triple) => {
+                    let Triple {
+                        subject,
+                        predicate,
+                        object,
+                    } = *triple;
+                    Term::Triple(Box::new(Triple {
+                        subject: self.subject(subject)?,
+                        predicate: self.node(predicate)?,
+                        object: self.term(object)?,
+                    }))
+                }
+                // A blank node or a literal: as written.
+                other => other,
+            })
+        }
+    }
+
+    // The parser names the token it met, whole: cut it, as every text of
+    // the archive's that a message quotes.
+    fn parse_error(error: impl std::fmt::Display) -> String {
+        format!(
+            "parse the archive's statements: {}",
+            quoted(&error.to_string(), 2 * QUOTED_CHARS)
+        )
+    }
+    let parse = || RdfParser::from_format(RdfFormat::NQuads).for_slice(rdf_n_quads.as_bytes());
+    let graph_id_predicate = format!("{MNEMO_NS}graphId");
+    let memory_class = format!("{MNEMO_NS}Memory");
+    // A plain literal: a string with no language tag.
+    let plain = |term: &Term| match term {
+        Term::Literal(literal)
+            if literal.language().is_none()
+                && literal.datatype() == oxigraph::model::vocab::xsd::STRING =>
+        {
+            Some(literal.value().to_string())
+        }
+        _ => None,
+    };
+    // A memory row's own statements: in the default graph, about an IRI.
+    let row_subject = |quad: &Quad| match (&quad.graph_name, &quad.subject) {
+        (GraphName::DefaultGraph, NamedOrBlankNode::NamedNode(subject)) => {
+            Some(subject.as_str().to_string())
+        }
+        _ => None,
+    };
+
+    // First reading: which subjects are memory rows of the source graph.
+    // Only the two statements that make a row one are kept.
+    let (mut typed, mut of_source) = (HashSet::new(), HashSet::new());
+    for quad in parse() {
+        let quad = quad.map_err(parse_error)?;
+        let Some(subject) = row_subject(&quad) else {
+            continue;
+        };
+        if quad.predicate.as_str() == RDF_TYPE {
+            if matches!(&quad.object, Term::NamedNode(class) if class.as_str() == memory_class) {
+                typed.insert(subject);
+            }
+        } else if quad.predicate.as_str() == graph_id_predicate
+            && plain(&quad.object).as_deref() == Some(manifest.source_graph_id.as_str())
+        {
+            of_source.insert(subject);
+        }
+    }
+    let memory_rows: HashSet<String> = typed.intersection(&of_source).cloned().collect();
+
+    // Second reading: rename, and read the memory rows' fields.
+    let rename = Rename {
+        manifest,
+        target_graph_id,
+    };
+    let mut fields: BTreeMap<String, MemoryRowFields> = memory_rows
+        .iter()
+        .map(|subject| (subject.clone(), MemoryRowFields::default()))
+        .collect();
+    let mut rewritten = String::with_capacity(rdf_n_quads.len());
+    for quad in parse() {
+        let mut quad = quad.map_err(parse_error)?;
+        // Whether this is one of the statements the queue's writer writes
+        // for a record, of a memory row: it goes with its row.
+        let mut of_row: Option<String> = None;
+        if let Some((subject, row)) = row_subject(&quad)
+            .and_then(|subject| fields.get_mut(&subject).map(|row| (subject, row)))
+        {
+            let value = match &quad.object {
+                Term::Literal(literal) => Some(literal.value().to_string()),
+                _ => None,
+            };
+            let said = match quad.predicate.as_str().strip_prefix(MNEMO_NS) {
+                Some("memoryNumber") => Some(&mut row.number),
+                Some("blockId") => Some(&mut row.block_id),
+                Some("content") => Some(&mut row.content),
+                Some("lastActiveAt") => Some(&mut row.last_active),
+                _ if quad.predicate.as_str().strip_prefix(DCTERMS_NS) == Some("created") => {
+                    Some(&mut row.created)
+                }
+                _ => None,
+            };
+            if let (Some(said), Some(value)) = (said, value) {
+                said.push(value);
+                of_row = Some(subject.clone());
+            }
+            if quad.predicate.as_str() == RDF_TYPE
+                && matches!(&quad.object, Term::NamedNode(class) if class.as_str() == memory_class)
+            {
+                of_row = Some(subject.clone());
+            }
+            // The one literal the import changes.
+            if quad.predicate.as_str() == graph_id_predicate
+                && plain(&quad.object).as_deref() == Some(manifest.source_graph_id.as_str())
+            {
+                quad.object = Literal::new_simple_literal(target_graph_id).into();
+                of_row = Some(subject);
+            }
+        }
+        let quad = Quad {
+            subject: rename.subject(quad.subject)?,
+            predicate: rename.node(quad.predicate)?,
+            object: rename.term(quad.object)?,
+            graph_name: match quad.graph_name {
+                GraphName::NamedNode(node) => {
+                    let renamed = rename.node(node.clone())?;
+                    if refuse_reserved_graphs
+                        && crate::rdf_authority::is_reserved_rdf_graph_iri(
+                            target_graph_id,
+                            renamed.as_str(),
+                        )
+                    {
+                        return Err(format!(
+                            "The archive holds statements in the graph <{}>, a name reserved in \
+                             the new graph (as <{}>: its main graph, a projection or a ledger). \
+                             Nothing was imported.",
+                            quoted(node.as_str(), QUOTED_CHARS),
+                            quoted(renamed.as_str(), QUOTED_CHARS)
+                        ));
+                    }
+                    renamed.into()
+                }
+                other => other,
+            },
+        };
+        match of_row.and_then(|subject| fields.get_mut(&subject)) {
+            Some(row) => {
+                let _ = writeln!(row.n_quads, "{quad} .");
+            }
+            None => {
+                let _ = writeln!(rewritten, "{quad} .");
+            }
+        }
+    }
+
+    // The records, in number order; of two rows with one number the first
+    // subject keeps it. A row that gives no record is loaded with the other
+    // statements; the first few are named, all are counted.
+    let mut memories: BTreeMap<u64, (LocalMemoryRecord, String)> = BTreeMap::new();
+    let mut memory_rows_skipped = Vec::new();
+    let mut skipped = 0usize;
+    for (subject, mut row) in fields {
+        let row_n_quads = std::mem::take(&mut row.n_quads);
+        let reason = match row.record() {
+            Ok(record) if memories.contains_key(&record.number) => {
+                format!("another row has its number {}", record.number)
+            }
+            Ok(record) => {
+                memories.insert(record.number, (record, row_n_quads));
+                continue;
+            }
+            Err(reason) => reason,
+        };
+        rewritten.push_str(&row_n_quads);
+        skipped += 1;
+        if skipped <= MEMORY_ROWS_NAMED {
+            memory_rows_skipped.push(format!(
+                "memory row <{}> gave no memory: {reason}",
+                quoted(&subject, QUOTED_CHARS)
+            ));
+        }
+    }
+    if skipped > 0 {
+        let named = if skipped > MEMORY_ROWS_NAMED {
+            format!(" (the first {MEMORY_ROWS_NAMED} are named above)")
+        } else {
+            String::new()
+        };
+        memory_rows_skipped.push(format!(
+            "{skipped} memory row{} of the archive gave no memory{named}. Their statements are \
+             in the new graph and say its id, so they will not last: the next remember, care or \
+             archive_memories there deletes them, as it deletes every memory row its queue does \
+             not hold.",
+            if skipped == 1 { "" } else { "s" },
+        ));
+    }
+    let (memories, memory_rows) = memories.into_values().unzip();
+    Ok(ArchiveStatements {
+        n_quads: rewritten,
+        memories,
+        memory_rows,
+        memory_rows_skipped,
+    })
+}
+
+/// The renaming of [`archive_statements_for_graph`], alone: the statements
+/// as N-Quads, with no graph name refused.
 pub fn rewrite_graph_archive_rdf(
     rdf_n_quads: &str,
     manifest: &GraphArchiveManifest,
     target_graph_id: &str,
-) -> String {
-    let source_graph_uri = format!(
-        "urn:mnemosyne:user:{}:graph:{}",
-        manifest.source_user_id, manifest.source_graph_id
-    );
-    let target_graph_uri = format!("urn:mnemosyne:local:graph:{target_graph_id}");
-    rdf_n_quads
-        .replace(&source_graph_uri, &target_graph_uri)
-        .replace(
-            &format!("users/{}/", manifest.source_user_id),
-            "users/default/",
+) -> Result<String, String> {
+    archive_statements(rdf_n_quads, manifest, target_graph_id, false)
+        .map(|statements| statements.all_n_quads())
+}
+
+/// How long an attempt that finds the new graph without a memory queue
+/// waits for the graph's memory write gate (see the module text, "The gate
+/// and the graph's lease"). The import holds the graph's lease while it
+/// waits, and the whole profile's operations wait behind it, so it does not
+/// wait long on a holder of the gate that may want the lease: it fails as a
+/// step to try again.
+pub const MEMORY_WRITE_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The new graph's memory write gate, waited for no longer than
+/// `MEMORY_WRITE_GATE_WAIT`.
+async fn memory_write_gate(
+    graph_id: &str,
+) -> Result<crate::emporium::write_gate::WriteGateGuard, String> {
+    tokio::time::timeout(
+        MEMORY_WRITE_GATE_WAIT,
+        crate::emporium::write_gate::acquire_write_gate(graph_id),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "graph.importArchive: the memory write gate of {graph_id} was held for {} s; the \
+             import will be tried again",
+            MEMORY_WRITE_GATE_WAIT.as_secs()
         )
-        .replace(
-            &format!("graphs/{}/", manifest.source_graph_id),
-            &format!("graphs/{target_graph_id}/"),
-        )
+    })
+}
+
+/// Make the new graph's memory queue from the memories its archive gave
+/// (`ArchiveStatements::memories`), with the queue's own writer, unless the
+/// graph has a queue already.
+///
+/// A queue that is there is never written over, and is found without the
+/// gate: a second attempt at the same import finds the one the first made,
+/// with whatever was remembered, cared for or archived in the new graph
+/// since, and has nothing to write to it. (It must not wait for the gate
+/// either: a `remember` in the graph may hold it while it waits for the
+/// import to be done.)
+///
+/// Where there is none, the look and the write are one step under the
+/// memory write gate, the gate `remember` holds from its plan to its queue
+/// write: a memory remembered in the new graph is either in the queue this
+/// finds (and the queue is left as it is) or numbered after the ones
+/// written here. `held` is the gate as the attempt that made the graph has
+/// held it since before the graph was made; an attempt that found the
+/// graph waits for it here.
+async fn make_memory_queue(
+    app: &AppHandle,
+    graph_id: &str,
+    memories: &[LocalMemoryRecord],
+    held: Option<crate::emporium::write_gate::WriteGateGuard>,
+) -> Result<(), String> {
+    if memories.is_empty() {
+        return Ok(());
+    }
+    let graph_dir = crate::graph_paths::existing_graph_dir(app, graph_id)?;
+    if crate::geist_memory_store::memory_store_exists(&graph_dir) {
+        return Ok(());
+    }
+    let _write_gate = match held {
+        Some(held) => held,
+        None => memory_write_gate(graph_id).await?,
+    };
+    if !crate::geist_memory_store::memory_store_exists(&graph_dir) {
+        crate::geist_memory_store::write_memory_store(
+            &graph_dir,
+            &crate::geist_memory_store::memory_store_from_records(
+                graph_id,
+                memories.iter().cloned(),
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Which of an archive's memory rows to load, by what the new graph's
+/// memory queue holds now.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MemoryRowsForQueue {
+    /// The rows to load, as N-Quads.
+    pub n_quads: String,
+    /// How many of the archive's memories are in the queue.
+    pub restored: usize,
+    /// The numbers of the archive's memories that are not, in number order.
+    pub not_restored: Vec<u64>,
+}
+
+/// The rows of `statements.memories` to load, given the queue's records
+/// (`queue`, keyed as the queue keys them: by number).
+///
+/// An archive's memory is in the queue when the queue's record of its
+/// number has its block, its content and its date of making. Its row is
+/// loaded when that record also has its date of last activity, that is,
+/// when the record is the archive's, field for field: then the row is what
+/// the queue's writer would write, statement for statement. Every other row
+/// is left out of the load:
+///
+/// - the record was cared for since the queue was made: the queue's writer
+///   wrote every row of the queue then, and the archive's row would give
+///   the memory a second date of last activity;
+/// - the queue holds another memory under that number, or none (it was
+///   there before this import made one, or the memory was archived in the
+///   new graph since): the archive's row would be a row of the new graph
+///   that its queue does not hold, beside the queue's own under that
+///   subject. Such a memory is not restored, and is named to the caller.
+///
+/// A queue no one has written since the import made it holds every record
+/// as the archive gave it, so every row is loaded, on a first attempt and
+/// on any later one.
+pub fn memory_rows_for_queue(
+    statements: &ArchiveStatements,
+    queue: &std::collections::BTreeMap<String, LocalMemoryRecord>,
+) -> MemoryRowsForQueue {
+    let mut rows = MemoryRowsForQueue::default();
+    for (memory, row) in statements.memories.iter().zip(&statements.memory_rows) {
+        match queue.get(&memory.number.to_string()) {
+            Some(held)
+                if held.number == memory.number
+                    && held.block_id == memory.block_id
+                    && held.content == memory.content
+                    && held.created_at == memory.created_at =>
+            {
+                rows.restored += 1;
+                if held.last_active == memory.last_active {
+                    rows.n_quads.push_str(row);
+                }
+            }
+            _ => rows.not_restored.push(memory.number),
+        }
+    }
+    rows
+}
+
+/// The warning for the archive's memories that are not in the new graph's
+/// queue: the first [`MEMORY_ROWS_NAMED`] by number, the rest counted.
+fn memories_not_restored_warning(not_restored: &[u64], of: usize) -> Option<String> {
+    if not_restored.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = not_restored
+        .iter()
+        .take(MEMORY_ROWS_NAMED)
+        .map(u64::to_string)
+        .collect();
+    let more = match not_restored.len().saturating_sub(MEMORY_ROWS_NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Some(format!(
+        "{} of the archive's {of} memories were not restored: number {}{more}. The new graph's \
+         memory queue was there before the import made one, or was changed while the import \
+         ran, and holds another memory or none under each of these numbers. The queue was left \
+         as it is, and these memories' rows were not loaded.",
+        not_restored.len(),
+        named.join(", "),
+    ))
+}
+
+/// What the import would refuse of the archive's Y.Docs and document ids,
+/// known from the archive alone: a document id that is not a local id (the
+/// member `crdt/documents/a b.yjs`), and a workspace or a document that is
+/// not a Y.Doc update that applies. `graph.importArchive` asks this before
+/// it makes the graph (a restore asks it in its own preflight).
+fn refuse_unloadable_ydocs(parsed: &ParsedGraphArchive) -> Result<(), String> {
+    if let Some(bytes) = &parsed.workspace_bytes {
+        apply_full_update(&Doc::new(), bytes, "workspace").map_err(|error| {
+            format!(
+                "The archive's workspace is not a Y.Doc the import can read ({error}). Nothing \
+                 was imported."
+            )
+        })?;
+    }
+    for (document_id, bytes) in &parsed.documents {
+        let named = quoted(document_id, QUOTED_CHARS);
+        crate::ids::validate_local_id(document_id, "document_id").map_err(|error| {
+            format!(
+                "The archive holds a document under the id \"{named}\", which is not a document \
+                 id ({error}: an id is letters, digits, - and _). Nothing was imported."
+            )
+        })?;
+        apply_full_update(&Doc::new(), bytes, "document").map_err(|error| {
+            format!(
+                "The archive's document {named} is not a Y.Doc the import can read ({error}). \
+                 Nothing was imported."
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// Port of rewriteGraphArchiveWorkspace: one transaction rewriting
@@ -2744,23 +3480,50 @@ fn archive_failure(error: String, durable_started: bool) -> ApplyOperationError 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveFailurePoint {
+    /// After the graph is made, before its memory queue is.
+    BeforeMemoryQueue,
+    /// After the memory queue is made, before the workspace is written.
+    BeforeWorkspace,
     BeforeDocument,
 }
 
+/// The operation and the step to fail, and whether every attempt fails
+/// there until the test clears it (`true`) or only the next one.
 #[cfg(any(test, feature = "test-support"))]
 static FAIL_NEXT_ARCHIVE_STEP: std::sync::OnceLock<
-    std::sync::Mutex<Option<(String, ArchiveFailurePoint)>>,
+    std::sync::Mutex<Option<(String, ArchiveFailurePoint, bool)>>,
 > = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "test-support"))]
+fn set_archive_step_failure_for_test(failure: Option<(String, ArchiveFailurePoint, bool)>) {
+    *FAIL_NEXT_ARCHIVE_STEP
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = failure;
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_archive_step_for_test(
     operation_id: impl Into<String>,
     point: ArchiveFailurePoint,
 ) {
-    *FAIL_NEXT_ARCHIVE_STEP
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((operation_id.into(), point));
+    set_archive_step_failure_for_test(Some((operation_id.into(), point, false)));
+}
+
+/// Every attempt of `operation_id` fails at `point`, as a step to try
+/// again, until `clear_archive_step_failure_for_test`: an import that keeps
+/// being retried while a test arranges what it will meet.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_archive_step_until_cleared_for_test(
+    operation_id: impl Into<String>,
+    point: ArchiveFailurePoint,
+) {
+    set_archive_step_failure_for_test(Some((operation_id.into(), point, true)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn clear_archive_step_failure_for_test() {
+    set_archive_step_failure_for_test(None);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2774,11 +3537,16 @@ fn maybe_fail_archive_step_for_test(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if pending
         .as_ref()
-        .is_some_and(|(expected_id, expected_point)| {
+        .is_some_and(|(expected_id, expected_point, _)| {
             expected_id == operation_id && *expected_point == point
         })
     {
-        pending.take();
+        if pending
+            .as_ref()
+            .is_some_and(|(_, _, until_cleared)| !until_cleared)
+        {
+            pending.take();
+        }
         return Err(ApplyOperationError::RetryableAfterHotCommit(format!(
             "injected graph.importArchive failure at {point:?} for {operation_id}"
         )));
@@ -2977,10 +3745,57 @@ pub async fn apply_classified(
         .map_err(ApplyOperationError::terminal)?;
     record_import_phase(app, operation_id, "rustImportArchiveParseMs", parse_started);
     let manifest = &parsed.manifest;
+
+    // The archive's statements for the new graph (source identity → the new
+    // graph's, by term), read before the graph is made: text that is not
+    // statements, or a statement in a graph the new graph reserves, refuses
+    // the import with nothing of the new graph on disk. So does a document
+    // id that is not one, and a workspace or document that is not a Y.Doc.
+    // Each refusal comes from the archive alone and would be made again of
+    // the same archive, so it is terminal, also on an attempt that finds the
+    // graph an earlier one began. (A restore takes its statements from its
+    // own preflight, above, which reads its Y.Docs too.)
+    let rewrite_started = Instant::now();
+    let import_statements = if restore_existing || parsed.rdf_n_quads.trim().is_empty() {
+        None
+    } else {
+        Some(
+            archive_statements_for_graph(&parsed.rdf_n_quads, manifest, &new_graph_id)
+                .map_err(ApplyOperationError::terminal)?,
+        )
+    };
+    if !restore_existing {
+        refuse_unloadable_ydocs(&parsed).map_err(ApplyOperationError::terminal)?;
+    }
+    record_import_phase(
+        app,
+        operation_id,
+        "rustImportArchiveRewriteRdfMs",
+        rewrite_started,
+    );
     let requested_title = nullable_string_value(pick(&payload, &["newTitle", "new_title"]))
         .or_else(|| manifest.source_graph_title.clone())
         .unwrap_or_else(|| new_graph_id.clone());
     let requested_description = manifest.source_graph_description.clone();
+
+    // The memory write gate, taken before the graph is made by the attempt
+    // that makes it and kept until the graph's memory queue is written:
+    // nobody who holds the gate of a graph that is not there can be waiting
+    // for this import (module text, "The gate and the graph's lease").
+    let memory_queue_gate = if !restore_existing
+        && existing.is_none()
+        && import_statements
+            .as_ref()
+            .is_some_and(|statements| !statements.memories.is_empty())
+    {
+        Some(
+            memory_write_gate(&new_graph_id)
+                .await
+                .map_err(ApplyOperationError::RetryableAfterHotCommit)?,
+        )
+    } else {
+        None
+    };
 
     let graph_started = Instant::now();
     let (graph, restore_contract) = if restore_existing {
@@ -3025,6 +3840,20 @@ pub async fn apply_classified(
         "rustImportArchiveGraphRecordMs",
         graph_started,
     );
+
+    // The new graph's memory queue, as soon as the graph can be seen and
+    // before anything else of it is written: from here on a `remember` in
+    // the new graph is numbered after the archive's memories.
+    #[cfg(any(test, feature = "test-support"))]
+    maybe_fail_archive_step_for_test(operation_id, ArchiveFailurePoint::BeforeMemoryQueue)?;
+    if let Some(statements) = &import_statements {
+        make_memory_queue(app, &new_graph_id, &statements.memories, memory_queue_gate)
+            .await
+            .map_err(ApplyOperationError::RetryableAfterHotCommit)?;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    maybe_fail_archive_step_for_test(operation_id, ArchiveFailurePoint::BeforeWorkspace)?;
 
     // Workspace Y.Doc: apply the archived full update, rewrite identity
     // paths, persist with a materialized snapshot (same shape the desktop
@@ -3108,21 +3937,40 @@ pub async fn apply_classified(
         documents_started,
     );
 
-    // RDF: rewrite source identity → local graph identity, load as n-quads.
+    // RDF: the statements in the new graph's identity, loaded as n-quads.
+    // Of the memory rows, those whose record the new graph's queue holds
+    // as the archive gave it (`memory_rows_for_queue`): the queue is read
+    // here, at the load, so what was remembered, cared for or archived in
+    // the new graph since the queue was made is what decides.
     let mut rdf_triple_count: usize = 0;
+    let mut memories_restored: usize = 0;
     if !parsed.rdf_n_quads.trim().is_empty() {
-        let rewrite_started = Instant::now();
-        let rewritten = if let Some(preflight) = &restore_preflight {
-            preflight.user_rdf.clone()
-        } else {
-            rewrite_graph_archive_rdf(&parsed.rdf_n_quads, manifest, &new_graph_id)
+        let rewritten = match (&restore_preflight, import_statements) {
+            (Some(preflight), _) => preflight.user_rdf.clone(),
+            (None, Some(mut statements)) => {
+                if !statements.memories.is_empty() {
+                    let graph_dir = crate::graph_paths::existing_graph_dir(app, &new_graph_id)
+                        .map_err(ApplyOperationError::RetryableAfterHotCommit)?;
+                    let queue =
+                        crate::geist_memory_store::read_memory_store(&graph_dir, &new_graph_id)
+                            .map_err(ApplyOperationError::RetryableAfterHotCommit)?;
+                    let rows = memory_rows_for_queue(&statements, &queue.memories);
+                    memories_restored = rows.restored;
+                    warnings.extend(memories_not_restored_warning(
+                        &rows.not_restored,
+                        statements.memories.len(),
+                    ));
+                    statements.n_quads.push_str(&rows.n_quads);
+                }
+                warnings.append(&mut statements.memory_rows_skipped);
+                statements.n_quads
+            }
+            (None, None) => {
+                return Err(ApplyOperationError::terminal(
+                    "graph.importArchive: the archive's statements were not read",
+                ))
+            }
         };
-        record_import_phase(
-            app,
-            operation_id,
-            "rustImportArchiveRewriteRdfMs",
-            rewrite_started,
-        );
         let load_started = Instant::now();
         let result = crate::rdf_service::load_rdf_dataset(
             app.clone(),
@@ -3146,6 +3994,15 @@ pub async fn apply_classified(
             load_started,
         );
     }
+    // Said in the result, for the screen that shows it: these memories were
+    // not made in this graph.
+    let memories_note = (memories_restored > 0).then(|| {
+        format!(
+            "{memories_restored} memor{} of this graph came from the imported file: recall \
+             returns what the file's author wrote, as the graph's own.",
+            if memories_restored == 1 { "y" } else { "ies" },
+        )
+    });
 
     let graph_value = serde_json::to_value(&graph).map_err(|error| {
         ApplyOperationError::terminal(format!("serialize graph record: {error}"))
@@ -3161,6 +4018,10 @@ pub async fn apply_classified(
         "documentIds": document_ids,
         "rdf_triple_count": rdf_triple_count,
         "rdfTripleCount": rdf_triple_count,
+        "memories_restored": memories_restored,
+        "memoriesRestored": memories_restored,
+        "memories_note": memories_note,
+        "memoriesNote": memories_note,
         "source_graph_id": manifest.source_graph_id,
         "sourceGraphId": manifest.source_graph_id,
         "source_user_id": manifest.source_user_id,

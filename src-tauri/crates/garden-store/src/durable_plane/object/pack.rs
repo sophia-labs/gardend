@@ -115,8 +115,25 @@ pub fn read_member<'p>(
     size: u64,
     b3: &str,
 ) -> Result<std::borrow::Cow<'p, [u8]>, String> {
-    let start =
-        usize::try_from(slice.offset).map_err(|_| format!("{path}: slice offset overflows"))?;
+    read_member_at(pack, 0, slice, path, size, b3)
+}
+
+/// Decode a member from a verified pack or a returned range. Address
+/// it relative to the actual bytes in hand. The decoded member always
+/// needs its own verification, including on a shared range read.
+pub(super) fn read_member_at<'p>(
+    pack: &'p [u8],
+    base: u64,
+    slice: &PackSlice,
+    path: &str,
+    size: u64,
+    b3: &str,
+) -> Result<std::borrow::Cow<'p, [u8]>, String> {
+    let start = slice
+        .offset
+        .checked_sub(base)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| format!("{path}: slice offset outside returned bytes"))?;
     let len = usize::try_from(slice.size).map_err(|_| format!("{path}: slice size overflows"))?;
     let stored = start
         .checked_add(len)

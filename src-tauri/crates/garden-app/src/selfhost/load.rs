@@ -127,6 +127,17 @@ pub fn load_into_profile(
             profile_dir.display()
         ));
     }
+    // The filesystem may accept another spelling. Reserved destinations
+    // are computed from the exact manifest ID, including its case.
+    let graph = crate::storage::read_json::<crate::graph_service::GraphRecord>(
+        &graph_dir.join("graph.json"),
+    )?;
+    if graph.graph_id != args.graph {
+        return Err(format!(
+            "--graph {:?} does not match graph.json",
+            args.graph
+        ));
+    }
     let format = resolve_format(args)?;
     let default_target = match args
         .into
@@ -201,12 +212,16 @@ pub fn load_into_profile(
         .inspect(|quad| {
             if let Ok(quad) = quad {
                 parsed += 1;
-                let key = match &quad.graph_name {
-                    GraphName::NamedNode(named) => named.as_str().to_string(),
-                    GraphName::BlankNode(blank) => format!("_:{}", blank.as_str()),
-                    GraphName::DefaultGraph => String::new(),
+                let key: std::borrow::Cow<'_, str> = match &quad.graph_name {
+                    GraphName::NamedNode(named) => named.as_str().into(),
+                    GraphName::BlankNode(blank) => format!("_:{}", blank.as_str()).into(),
+                    GraphName::DefaultGraph => "".into(),
                 };
-                *per_graph.entry(key).or_default() += 1;
+                if let Some(count) = per_graph.get_mut(key.as_ref()) {
+                    *count += 1;
+                } else {
+                    per_graph.insert(key.into_owned(), 1);
+                }
                 if last_report.elapsed() >= Duration::from_secs(5) {
                     last_report = Instant::now();
                     let seconds = started.elapsed().as_secs_f64();
@@ -367,6 +382,21 @@ mod tests {
             Some(oxigraph::model::Term::Literal(literal)) => literal.value().parse().unwrap(),
             other => panic!("no count: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_graph_alias_is_refused_before_opening_the_store() {
+        let profile = profile_with_graph();
+        let dir = profile.path().join("graphs").join(GRAPH);
+        let path = dir.join("graph.json");
+        let mut graph: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        graph["graphId"] = "different-id".into();
+        std::fs::write(path, graph.to_string()).unwrap();
+        let input = args(&profile.path().join("missing.nq"));
+        let error = load_into_profile(profile.path(), &input, &mut |_| {}).unwrap_err();
+        assert!(error.contains("does not match graph.json"));
+        assert!(!dir.join("store.oxigraph").exists());
     }
 
     /// A real file, gzipped, of quads in their own graphs and the default

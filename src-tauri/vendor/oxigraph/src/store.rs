@@ -40,12 +40,16 @@ use crate::sparql::{
 use crate::storage::StorageOptions;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::map_thread_result;
-use crate::storage::numeric_encoder::{Decoder, EncodedQuad, EncodedTerm};
+use crate::storage::numeric_encoder::{
+    Decoder, EncodedQuad, EncodedTerm, ReadDictionary, StrHash, StrLookup,
+};
 pub use crate::storage::{CorruptionError, LoaderError, SerializerError, StorageError};
 use crate::storage::{
     DEFAULT_BULK_LOAD_BATCH_SIZE, DecodingGraphIterator, DecodingQuadIterator, Storage,
     StorageBulkLoader, StorageReadableTransaction, StorageReader,
 };
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+pub use crate::storage::{WriteTapEvent, WriteTapSink};
 #[cfg(not(target_family = "wasm"))]
 use std::cmp::max;
 use std::fmt;
@@ -60,8 +64,6 @@ use std::path::Path;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc;
-#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-pub use crate::storage::{WriteTapEvent, WriteTapSink};
 #[cfg(not(target_family = "wasm"))]
 use std::thread;
 #[cfg(not(target_family = "wasm"))]
@@ -459,6 +461,24 @@ impl Store {
         }
     }
 
+    /// Read one graph, distinguishing a missing name from an empty graph.
+    /// Both the name lookup and the quad iterator use the same snapshot.
+    /// The default graph always exists.
+    pub fn graph_quads(
+        &self,
+        name: GraphNameRef<'_>,
+    ) -> Result<Option<QuadIter<'static>>, StorageError> {
+        let reader = self.storage.snapshot();
+        let graph = EncodedTerm::from(name);
+        if !name.is_default_graph() && !reader.contains_named_graph(&graph)? {
+            return Ok(None);
+        }
+        Ok(Some(QuadIter {
+            iter: reader.quads_for_pattern(None, None, None, Some(&graph)),
+            reader,
+        }))
+    }
+
     /// Returns all the quads contained in the store.
     ///
     /// Usage example:
@@ -506,7 +526,8 @@ impl Store {
 
     /// Returns the number of quads in the store.
     ///
-    /// <div class="warning">This function executes a full scan.</div>
+    /// May require a full scan. A persistent store reuses the exact count
+    /// while its committed revision is unchanged.
     ///
     /// Usage example:
     /// ```
@@ -521,7 +542,62 @@ impl Store {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn len(&self) -> Result<usize, StorageError> {
-        self.storage.snapshot().len()
+        self.storage.len()
+    }
+
+    /// Returns the exact count if it is available for this open store's
+    /// current revision, without scanning. In-memory stores return `None`.
+    pub fn cached_len(&self) -> Option<usize> {
+        self.storage.cached_len()
+    }
+
+    /// Counts distinct resources and quads in the default graph and
+    /// selected named graphs, all from a single read snapshot. A resource
+    /// is a subject or an IRI or blank node in object position. The same
+    /// triple in two different graphs contributes two quads.
+    pub fn resource_counts(
+        &self,
+        mut include_named: impl FnMut(NamedOrBlankNodeRef<'_>) -> bool,
+        cancellation: &crate::sparql::CancellationToken,
+    ) -> Result<(usize, usize), StorageError> {
+        let reader = self.storage.snapshot();
+        let mut nodes = std::collections::HashSet::new();
+        let mut edges = 0;
+        let check = || {
+            if cancellation.is_cancelled() {
+                Err(StorageError::Other("Cancelled".into()))
+            } else {
+                Ok(())
+            }
+        };
+        let mut scan = |graph: &EncodedTerm| -> Result<(), StorageError> {
+            check()?;
+            for row in reader.quads_for_pattern(None, None, None, Some(graph)) {
+                check()?;
+                let row = row?;
+                nodes.insert(row.subject);
+                if matches!(
+                    row.object,
+                    EncodedTerm::NamedNode { .. }
+                        | EncodedTerm::NumericalBlankNode { .. }
+                        | EncodedTerm::SmallBlankNode(_)
+                        | EncodedTerm::BigBlankNode { .. }
+                ) {
+                    nodes.insert(row.object);
+                }
+                edges += 1;
+            }
+            Ok(())
+        };
+        scan(&EncodedTerm::DefaultGraph)?;
+        for graph in reader.named_graphs() {
+            check()?;
+            let graph = graph?;
+            if include_named(reader.decode_named_or_blank_node(&graph)?.as_ref()) {
+                scan(&graph)?;
+            }
+        }
+        Ok((nodes.len(), edges))
     }
 
     /// Returns if the store is empty.
@@ -825,7 +901,7 @@ impl Store {
             return Err(SerializerError::DatasetFormatExpected(serializer.format()));
         }
         let mut serializer = serializer.for_writer(writer);
-        for quad in self {
+        for quad in self.iter().decoded_for_dump() {
             serializer.serialize_quad(&quad?)?;
         }
         Ok(serializer.finish()?)
@@ -856,7 +932,10 @@ impl Store {
         writer: W,
     ) -> Result<W, SerializerError> {
         let mut serializer = serializer.into().for_writer(writer);
-        for quad in self.quads_for_pattern(None, None, None, Some(from_graph_name.into())) {
+        for quad in self
+            .quads_for_pattern(None, None, None, Some(from_graph_name.into()))
+            .decoded_for_dump()
+        {
             serializer.serialize_triple(quad?.as_ref())?;
         }
         Ok(serializer.finish()?)
@@ -1690,11 +1769,217 @@ impl<'a> IntoIterator for &'a Transaction<'_> {
     }
 }
 
+/// An in-process physical position, valid only for an unchanged database.
+/// No storage handle, borrowed pointer or user-supplied byte sequence.
+#[derive(Clone)]
+pub struct NamedGraphPosition(EncodedQuad);
+
+/// An opaque graph name in one read snapshot. It can be counted or
+/// grouped without looking up the strings of the other three terms.
+/// Resolve it only in the snapshot from which it was obtained.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NamedGraphId(EncodedTerm);
+
+impl NamedGraphPosition {
+    /// Retain at most four encoded triples per bookmark, including
+    /// nested RDF 1.2 triple terms. Larger values can still be paged by
+    /// replaying their logical offset without a retained physical key.
+    pub fn is_compact(&self) -> bool {
+        #[cfg(feature = "rdf-12")]
+        {
+            let mut term = &self.0.object;
+            for _ in 0..4 {
+                let EncodedTerm::Triple(t) = term else {
+                    return true;
+                };
+                if matches!(t.subject, EncodedTerm::Triple(_))
+                    || matches!(t.predicate, EncodedTerm::Triple(_))
+                {
+                    return false;
+                }
+                term = &t.object;
+            }
+            !matches!(term, EncodedTerm::Triple(_))
+        }
+        #[cfg(not(feature = "rdf-12"))]
+        true
+    }
+}
+
+/// A consistent view of the physical graph ranges for a single request.
+pub struct NamedGraphSnapshot {
+    reader: StorageReader<'static>,
+    dictionary: ReadDictionary,
+}
+
+impl StrLookup for NamedGraphSnapshot {
+    fn get_str(&self, key: &StrHash) -> Result<Option<String>, StorageError> {
+        self.dictionary.lookup(&self.reader, key)
+    }
+}
+
+impl Store {
+    /// RocksDB sequence and visible external file ingests within this open
+    /// database. An in-memory store has no persistent index order.
+    pub fn storage_sequence(&self) -> Option<(u64, u64)> {
+        self.storage.latest_sequence()
+    }
+
+    /// A short-lived snapshot for range scans across specified IRI graphs.
+    /// Memory stores return None. Do not hold snapshots across page requests.
+    pub fn named_graph_snapshot(&self) -> Option<NamedGraphSnapshot> {
+        self.storage_sequence()?;
+        Some(NamedGraphSnapshot {
+            reader: self.storage.snapshot(),
+            dictionary: ReadDictionary::default(),
+        })
+    }
+}
+
+/// Read an IRI-constrained triple pattern in one or all named graphs.
+/// Absent components are independent wildcards.
+#[derive(Clone, Copy, Default)]
+pub struct NamedGraphRange<'a> {
+    pub graph: Option<NamedNodeRef<'a>>,
+    pub subject: Option<NamedNodeRef<'a>>,
+    pub predicate: Option<NamedNodeRef<'a>>,
+    pub object: Option<NamedNodeRef<'a>>,
+}
+
+impl NamedGraphSnapshot {
+    /// Look up other properties of the same resource in the same graph,
+    /// retaining the read snapshot that produced the physical position.
+    pub fn objects<'a>(
+        &'a self,
+        at: &NamedGraphPosition,
+        predicate: NamedNodeRef<'_>,
+    ) -> impl Iterator<Item = Result<Term, StorageError>> + use<'a> {
+        let rows = self.reader.quads_for_pattern(
+            Some(&at.0.subject),
+            Some(&EncodedTerm::from(predicate)),
+            None,
+            Some(&at.0.graph_name),
+        );
+        rows.map(move |row| self.decode_term(&row?.object))
+    }
+
+    /// Return the named graphs asserting this one triple at this snapshot.
+    /// Subject, predicate and object are bound, so RocksDB can read the
+    /// compact SPOG range. The default graph cannot bind a GRAPH variable.
+    pub fn assertion_sources<'a>(
+        &'a self,
+        triple: TripleRef<'_>,
+    ) -> impl Iterator<Item = Result<NamedOrBlankNode, StorageError>> + use<'a> {
+        let rows = self.reader.quads_for_pattern(
+            Some(&EncodedTerm::from(triple.subject)),
+            Some(&EncodedTerm::from(triple.predicate)),
+            Some(&EncodedTerm::from(triple.object)),
+            None,
+        );
+        rows.filter_map(move |row| {
+            let row = match row {
+                Err(error) => return Some(Err(error)),
+                Ok(row) => row,
+            };
+            if row.graph_name.is_default_graph() {
+                return None;
+            }
+            Some(self.decode_named_or_blank_node(&row.graph_name))
+        })
+    }
+
+    /// Check a concrete assertion against the same snapshot as the scan.
+    pub fn contains(&self, quad: QuadRef<'_>) -> Result<bool, StorageError> {
+        self.reader.contains(&EncodedQuad::from(quad))
+    }
+
+    /// Read the strict suffix of a physical index range. Returns None
+    /// for a position outside the range or an unsupported storage backend.
+    pub fn quads_after<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+        after: Option<&NamedGraphPosition>,
+    ) -> Option<impl Iterator<Item = Result<(Quad, NamedGraphPosition), StorageError>> + use<'a>>
+    {
+        let iter = self.positions_after(pattern, after)?;
+        Some(iter.map(move |row| {
+            let row = row?;
+            Ok((self.decode_position(&row)?, row))
+        }))
+    }
+
+    /// The same ordered, checked range as `quads_after` without dictionary
+    /// lookups. A plain OFFSET can discard these positions until a row is
+    /// needed. Joins and filters must still evaluate their full inputs.
+    pub fn positions_after<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+        after: Option<&NamedGraphPosition>,
+    ) -> Option<impl Iterator<Item = Result<NamedGraphPosition, StorageError>> + use<'a>> {
+        let iter = self.encoded_range(pattern, after)?;
+        Some(iter.map(|row| row.map(NamedGraphPosition)))
+    }
+
+    /// Decode a position returned by this snapshot's `positions_after`.
+    pub fn decode_position(&self, position: &NamedGraphPosition) -> Result<Quad, StorageError> {
+        self.decode_quad(&position.0)
+    }
+
+    /// One name per matching quad, including repeated names. This has
+    /// the same snapshot and prefix checks as quads_after. It performs
+    /// no dictionary lookups for subjects, predicates or objects.
+    pub fn matching_graphs<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+    ) -> Option<impl Iterator<Item = Result<NamedGraphId, StorageError>> + use<'a>> {
+        let iter = self.encoded_range(pattern, None)?;
+        Some(iter.map(|row| Ok(NamedGraphId(row?.graph_name))))
+    }
+
+    /// Decode a graph name once per group, including a blank graph name.
+    pub fn graph_name(&self, id: &NamedGraphId) -> Result<NamedOrBlankNode, StorageError> {
+        self.decode_named_or_blank_node(&id.0)
+    }
+
+    fn encoded_range<'a>(
+        &'a self,
+        pattern: NamedGraphRange<'_>,
+        after: Option<&NamedGraphPosition>,
+    ) -> Option<impl Iterator<Item = Result<EncodedQuad, StorageError>> + use<'a>> {
+        let range = crate::storage::EncodedGraphRange {
+            graph: pattern.graph.map(EncodedTerm::from),
+            terms: [pattern.subject, pattern.predicate, pattern.object]
+                .map(|t| t.map(EncodedTerm::from)),
+        };
+        let iter = self.reader.named_graph_after(&range, after.map(|p| &p.0))?;
+        Some(iter.map(move |row| {
+            let row = row?;
+            if !range.matches(&row) {
+                return Err(CorruptionError::new("Iterator left its named graph range").into());
+            }
+            Ok(row)
+        }))
+    }
+}
+
 /// An iterator returning the quads contained in a [`Store`].
 #[must_use]
 pub struct QuadIter<'a> {
     iter: DecodingQuadIterator<'a>,
     reader: StorageReader<'a>,
+}
+
+impl QuadIter<'static> {
+    // Exports decode repeated graph names, predicates and identifiers from
+    // one snapshot. Keep the dictionary local to this sequential operation
+    // so the public iterator retains its Send and Sync properties.
+    fn decoded_for_dump(self) -> impl Iterator<Item = Result<Quad, StorageError>> {
+        let snapshot = NamedGraphSnapshot {
+            reader: self.reader,
+            dictionary: ReadDictionary::default(),
+        };
+        self.iter.map(move |quad| snapshot.decode_quad(&quad?))
+    }
 }
 
 impl Iterator for QuadIter<'_> {

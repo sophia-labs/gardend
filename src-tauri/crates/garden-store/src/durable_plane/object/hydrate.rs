@@ -9,7 +9,7 @@
 //! file at its final name is always whole; the caller's marker (written after
 //! the last file) is what makes the profile trusted.
 //!
-//! Order: work units (one pack, or one chunked file) are fetched in the order
+//! Order: work units (one pack, a contiguous range, or one chunked file) are fetched in the order
 //! of their most urgent file (`layout::hydrate_priority`): the profile root,
 //! graph records and journals first, then the workspace and ledger, then
 //! documents, then RocksDB stores, then indexes, then the rest, cold last
@@ -30,7 +30,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use super::chunk::decode_object;
 use super::layout::{hydrate_priority, safe_relative};
 use super::manifest::{blob_key, hash_hex, pack_key, FileEntry, Location, Manifest, PackRecord};
-use super::pack::{read_member, read_stored_member};
+use super::pack::read_member_at;
+
+mod ranges;
 use super::parallel::{run_parallel, ByteBudget};
 use super::store::{ByteRange, ObjectStore};
 use super::upload::{file_identity, FileIdentity, TRANSFER_MEMORY};
@@ -50,8 +52,8 @@ pub struct WriteReport {
 
 /// Why files are written: a boot hydrate, or the cold seam bringing absent
 /// files back (`ObjectPlane::fetch_cold`, `materialize`). Either way a pack
-/// whose wanted members are under half of it is read member by member, by
-/// range GET (each verified by its own hash), and whole otherwise: a hydrate
+/// whose wanted members are under half of it is read by contiguous range
+/// GET (each file verified by its own hash), and whole otherwise: a hydrate
 /// wants every member of a hot pack, but only the markers of a cold pack that
 /// a checkpoint recorded before they were reclassified hot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,8 +68,8 @@ enum Unit<'m> {
     Pack {
         record: &'m PackRecord,
         members: Vec<&'m FileEntry>,
-        /// Fetch each member by a range GET instead of the whole pack.
-        ranged: bool,
+        /// None means a whole pack, with whole-object verification too.
+        range: Option<ByteRange>,
     },
     Chunked(&'m FileEntry),
     Empty(&'m FileEntry),
@@ -262,19 +264,25 @@ pub fn write_entries(
             .get(pack)
             .copied()
             .ok_or_else(|| format!("pack {pack} is not in the manifest's pack list"))?;
-        let wanted: u64 = members
-            .iter()
-            .map(|entry| match &entry.loc {
-                Location::Pack(slice) => slice.size,
-                _ => 0,
-            })
-            .sum();
-        let ranged = wanted.saturating_mul(2) < record.size;
-        units.push(Unit::Pack {
-            record,
-            members,
-            ranged,
+        let wanted = members.iter().fold(0_u64, |total, entry| match &entry.loc {
+            Location::Pack(slice) => total.saturating_add(slice.size),
+            _ => total,
         });
+        if wanted.saturating_mul(2) < record.size {
+            for group in ranges::group(record, members)? {
+                units.push(Unit::Pack {
+                    record,
+                    members: group.members,
+                    range: Some(group.range),
+                });
+            }
+        } else {
+            units.push(Unit::Pack {
+                record,
+                members,
+                range: None,
+            });
+        }
     }
     units.sort_by(|a, b| (a.priority(), &a.first().path).cmp(&(b.priority(), &b.first().path)));
     create_parent_dirs(profile, entries.iter().copied())?;
@@ -326,45 +334,36 @@ fn write_unit(
             Ok((0, vec![(entry.path.clone(), 0, identity, entry.b3.clone())]))
         }
         Unit::Pack {
+            record,
             members,
-            ranged: true,
-            ..
+            range,
         } => {
-            let mut written = Vec::with_capacity(members.len());
-            for entry in members {
-                let Location::Pack(slice) = &entry.loc else {
-                    return Err(format!("{}: not a pack member", entry.path));
-                };
-                let _held = budget.acquire(slice.size.saturating_add(entry.size));
-                let key = pack_key(&slice.pack);
-                let stored = store
-                    .get(
-                        &key,
-                        Some(ByteRange {
-                            offset: slice.offset,
-                            len: slice.size,
-                        }),
-                        slice.size,
-                    )?
+            let key = pack_key(&record.b3);
+            let len = range.map_or(record.size, |span| span.len);
+            // Decode, verify and release one member at a time.
+            let largest = members.iter().map(|entry| entry.size).max().unwrap_or(0);
+            let _held = budget.acquire(len.saturating_add(largest.max(len)));
+            let (bytes, base) = if let Some(span) = range {
+                let bytes = store
+                    .get(&key, Some(*span), len)?
                     .ok_or_else(|| format!("object {key} named by the manifest is missing"))?;
-                let raw = read_stored_member(&stored, slice, &entry.path, entry.size, &entry.b3)?;
-                let path = target(profile, &entry.path)?;
-                let identity = write_file(&path, &[&*raw], entry.mtime_ns)?;
-                written.push((entry.path.clone(), entry.size, identity, entry.b3.clone()));
-            }
-            Ok((members.len(), written))
-        }
-        Unit::Pack {
-            record, members, ..
-        } => {
-            let _held = budget.acquire(record.size.saturating_mul(2));
-            let bytes = fetch_verified(store, &pack_key(&record.b3), &record.b3, record.size)?;
+                if bytes.len() as u64 != len {
+                    return Err(format!(
+                        "object {key} returned {} bytes at {}, expected {len}",
+                        bytes.len(),
+                        span.offset
+                    ));
+                }
+                (bytes, span.offset)
+            } else {
+                (fetch_verified(store, &key, &record.b3, record.size)?, 0)
+            };
             let mut written = Vec::with_capacity(members.len());
             for entry in members {
                 let Location::Pack(slice) = &entry.loc else {
                     return Err(format!("{}: not a pack member", entry.path));
                 };
-                let raw = read_member(&bytes, slice, &entry.path, entry.size, &entry.b3)?;
+                let raw = read_member_at(&bytes, base, slice, &entry.path, entry.size, &entry.b3)?;
                 let path = target(profile, &entry.path)?;
                 let identity = write_file(&path, &[&*raw], entry.mtime_ns)?;
                 written.push((entry.path.clone(), entry.size, identity, entry.b3.clone()));

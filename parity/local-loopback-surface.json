@@ -302,6 +302,30 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/rdf/{graph_id}/data",
+      "status": "implemented",
+      "scopes": [
+        "rdf.dump"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/rdf/{graph_id}/sparql",
+      "status": "implemented",
+      "scopes": [
+        "rdf.query"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/rdf/{graph_id}/sparql",
+      "status": "implemented",
+      "scopes": [
+        "rdf.query"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/sparql/query",
       "status": "implemented",

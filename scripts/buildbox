@@ -6,6 +6,7 @@
 # Local only: it runs your own cargo on your own machine, listens on nothing, and sends nothing anywhere.
 #
 #   scripts/buildbox build [--release]   build the headless gardend; prints the binary's path on stdout (nothing else)
+#   scripts/buildbox browser [test]      build the browser RDF module with wasm-bindgen, or test its native core
 #   scripts/buildbox check [-p crate] [--desktop] [cargo args...]
 #                                        cargo check with --keep-going (every error in one run), headless; --desktop checks the
 #                                        desktop build instead. Extra arguments go to cargo (-p crate, --lib, ...)
@@ -113,7 +114,18 @@ lock() {
 # sync_from <dir> <file-list (NUL separated, relative to dir)>
 sync_from() {
   local from=$1 list=$2 manifest=$SRC/.buildbox-manifest
-  rsync -a --checksum --from0 --files-from="$list" "$from/" "$SRC/"
+  # -a would preserve times. A different checkout (especially git archive)
+  # can have *older* inputs than a compiled dependency. Give changed files
+  # the time of the copy, and leave identical files alone, including mtimes.
+  local stamp=$BOX/.synced-by-content
+  rsync -lp --checksum --from0 --files-from="$list" "$from/" "$SRC/"
+  # Even identical files can be stale after a previous -a sync. Revalidate
+  # this private source copy once then, also after using an older buildbox.
+  # The manifest is replaced below, so its hard link identifies the last
+  # completed sync without comparing clocks or touching a checkout.
+  if [[ -f $manifest && ! $manifest -ef $stamp ]]; then
+    find "$SRC" -type f -exec touch {} +
+  fi
   # files we copied last time that this tree no longer has
   if [[ -f $manifest ]]; then
     # One collation for both lists, whoever runs this (the launchd warmer runs in C, a shell often in UTF-8): comm on
@@ -125,7 +137,41 @@ sync_from() {
   else
     tr '\0' '\n' <"$list" | LC_ALL=C sort >"$manifest"
   fi
+  ln -f "$manifest" "$stamp"
 }
+
+# Run the real copy on a disposable box without depending on clock resolution.
+# Older, equal-sized bytes must invalidate a compiled dependency. Timestamp
+# changes alone on the input side must leave a usable dependency alone.
+check_sync() (
+  BOX=$(mktemp -d) || return 1
+  [[ -n $BOX && -d $BOX ]] || return 1
+  trap 'rm -rf "$BOX"' EXIT
+  SRC=$BOX/src
+  local tree=$BOX/input list=$BOX/files built=$BOX/built
+  mkdir -p "$tree/dir" "$SRC" || return 1
+  printf 'dir/tool\0dir/dependency.rs\0' >"$list" || return 1
+  printf first >"$tree/dir/dependency.rs" || return 1
+  printf helper >"$tree/dir/tool" || return 1
+  chmod +x "$tree/dir/tool" || return 1
+  touch -t 200101010000 "$built" || return 1
+  sync_from "$tree" "$list" || return 1
+  test -x "$SRC/dir/tool" || return 1
+  touch -r "$built" "$SRC/dir/tool" "$SRC/dir/dependency.rs" || return 1
+  printf other >"$tree/dir/dependency.rs" || return 1
+  touch -t 200001010000 "$tree/dir/dependency.rs" || return 1
+  touch -t 200201010000 "$tree/dir/tool" || return 1
+  sync_from "$tree" "$list" || return 1
+  cmp "$tree/dir/dependency.rs" "$SRC/dir/dependency.rs" || return 1
+  [[ $SRC/dir/dependency.rs -nt $built ]] || return 1
+  [[ ! $SRC/dir/tool -nt $built && ! $built -nt $SRC/dir/tool ]] || return 1
+  # An older script replaces the manifest and may backdate even identical inputs.
+  cp "$SRC/.buildbox-manifest" "$BOX/legacy" || return 1
+  mv "$BOX/legacy" "$SRC/.buildbox-manifest" || return 1
+  printf 'dir/tool\0' >"$list" || return 1
+  sync_from "$tree" "$list" || return 1
+  [[ $SRC/dir/tool -nt $built && ! -e $SRC/dir/dependency.rs ]] || return 1
+)
 
 sync_worktree() {
   local list; list=$(mktemp)
@@ -186,6 +232,36 @@ cmd_check() {
   if [[ $mode == desktop ]]; then check_run check-desktop desktop ${args[@]+"${args[@]}"}; else check_run check headless ${args[@]+"${args[@]}"}; fi
 }
 
+cmd_browser() {
+  local mf=browser/Cargo.toml profile=wasm32-unknown-unknown
+  local out=$TARGET/browser
+  case "${1:-build}" in
+    test)
+      logged browser-test "$CARGO" test --locked --manifest-path "$mf" ;;
+    build)
+      command -v wasm-bindgen >/dev/null || die "install wasm-bindgen-cli 0.2.118"
+      [[ $(wasm-bindgen --version) == 'wasm-bindgen 0.2.118' ]] || die "wasm-bindgen-cli must match 0.2.118"
+      # Browser artifacts are public. Rust panic locations otherwise carry
+      # the build account, absolute Cargo registry and checkout paths.
+      # Set flags for this child only. The separator preserves spaces in paths.
+      local flags=${CARGO_ENCODED_RUSTFLAGS:-} sep=$'\x1f'
+      if [[ -z $flags && -n ${RUSTFLAGS:-} ]]; then flags=${RUSTFLAGS// /$sep}; fi
+      flags="${flags:+$flags$sep}--remap-path-prefix=$HOME=/build"
+      flags+="$sep--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+      flags+="$sep--remap-path-prefix=$SRC=/gardend$sep--remap-path-prefix=$TARGET=/target"
+      CARGO_ENCODED_RUSTFLAGS="$flags" logged browser-build "$CARGO" build --locked --release --target "$profile" --manifest-path "$mf" || return
+      mkdir -p "$out"
+      logged browser-bindgen wasm-bindgen --target web --out-dir "$out" "$TARGET/$profile/release/gardend_browser.wasm" || return
+      if LC_ALL=C grep -aFq -e "$HOME/" -e "$BOX/" "$out/gardend_browser_bg.wasm"; then
+        die "local paths remain in the generated browser module"
+      fi
+      CARGO="$CARGO" python3 "$SRC/browser/notices.py" > "$out/NOTICE.txt.new" || return
+      mv "$out/NOTICE.txt.new" "$out/NOTICE.txt"
+      printf '%s\n' "$out" ;;
+    *) die "usage: scripts/buildbox browser [build|test]" ;;
+  esac
+}
+
 cmd_build() {
   local profile=debug extra=()
   [[ ${1:-} == --release ]] && profile=release extra=(--release)
@@ -195,7 +271,7 @@ cmd_build() {
   echo "$TARGET/$profile/examples/gardend"
 }
 
-# The whole battery, shaped like CI (lib, then tests/ and the workspace): the four order-dependent suites run isolated (docs/headless-engine.md).
+# The whole battery, shaped like CI (lib, then tests/ and the workspace): the order-dependent suites run in separate processes (docs/headless-engine.md).
 # Every workspace crate's lib tests, except garden-ledger, which has its own step below and no headless/desktop features.
 # `--workspace` silently overrides `-p`: cargo would compile and run everything while the caller believes one crate ran.
 # So a run that names a crate (-p, --package, before any `--`) selects that crate alone, and --workspace is left out.
@@ -241,7 +317,9 @@ cmd_test() {
     skips+=(--skip enforce_integrates_terminal_check_into_loopback_exposure_gate
             --skip capture_event::tests::stalled_sink_is_bounded_and_sequence_gaps_report_cumulative_loss)
   fi
-  logged test "${t[@]}" -- --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
+  # Parallel tests can append to worklog/ via the process-wide profile between the two real-store flushes.
+  local clean_delivery=crdt_engine::rooms::tests::real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store
+  logged test "${t[@]}" -- --skip "$clean_delivery" --skip semantic_model_state --skip cell_self_heal_tests --skip host_dry_run_apply_and_replay_preserve_the_exact_site_route --skip hydrated_clean_oxigraph_store_first_flush_reuses_snapshot --skip capture_a_hydrated_store_is_clean_on_the_first_checkpoint ${skips[@]+"${skips[@]}"} || rc=$?
   # tests/ (the root package's integration binaries; NOT --lib, which the run above already did, and which `--tests` would
   # run again) and, as its own step, the ledger workspace crate, which the root package does not depend on. The same skips
   # apply. On a Mac the four binaries that spawn a real gardend (a nested cargo build, child processes) fail with
@@ -267,6 +345,7 @@ cmd_test() {
   # The object plane's twin of the one above (durable_plane::object::tests): a hydrated store is clean on its first checkpoint
   # only if no other test bumps the process-wide write epoch meanwhile; it fails twice in the parallel battery, passes alone.
   logged_exact test-isolated-5 "${t[@]}" durable_plane::object::tests::capture_a_hydrated_store_is_clean_on_the_first_checkpoint -- --exact --test-threads=1 || rc=$?
+  logged_exact test-isolated-6 "${t[@]}" "$clean_delivery" -- --exact --test-threads=1 || rc=$?
   if [[ $(uname -s) == Darwin ]]; then logged test-macos-spawn-group "${t[@]}" -- "${mac[@]}" || rc=$?; fi
   return $rc
 }
@@ -286,7 +365,13 @@ cmd_warnings() {
 # every build of our workspace packages (all variants, both profiles). The next build compiles them again, in minutes;
 # the registry dependencies, the slow part, stay.
 TIDY_AT=${BUILDBOX_TIDY_AT:-30000}
-deps_count() { ls -f "$BOX/build/debug/deps" 2>/dev/null | wc -l | tr -d ' '; }
+deps_count() {
+  # A first gate runs tidy before cargo creates the directory. With pipefail,
+  # an expected ENOENT from ls would otherwise abort a clean builder.
+  local dir=$BOX/build/debug/deps
+  if [[ ! -e $dir ]]; then echo 0; return; fi
+  ls -f "$dir" | wc -l | tr -d ' '
+}
 cmd_tidy() { # [--force] [cargo clean arguments, e.g. --dry-run]
   local force= n pkgs=() p
   if [[ ${1:-} == --force ]]; then force=1; shift; fi
@@ -303,6 +388,7 @@ cmd_tidy() { # [--force] [cargo clean arguments, e.g. --dry-run]
 
 cmd_gate() {
   local t0=$SECONDS
+  logged check-sync check_sync
   cmd_tidy  # first, so the gate never runs its tests from a folder that slows every launch
   # --all: every workspace member, not just the root package (garden-ledger went unchecked before).
   logged fmt "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
@@ -420,7 +506,7 @@ main() {
     app)
       # --only rebuilds no Rust, so it needs neither the lock nor the tree
       if [[ " $* " == *" --only "* ]]; then setup; cmd_app "$@"; return; fi ;;
-    build|test|check|gate|warnings|tidy|_warm) ;;
+    browser|build|test|check|gate|warnings|tidy|_warm) ;;
     *) usage >&2; die "unknown command: $cmd" ;;
   esac
   command -v rsync >/dev/null || die "rsync is required"

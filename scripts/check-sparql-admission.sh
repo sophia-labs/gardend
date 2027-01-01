@@ -38,6 +38,10 @@ require ".or(self.update.as_deref())" \
 
 admission="src-tauri/crates/garden-engine/src/sparql_admission.rs"
 require "spawn_blocking" "$admission"
+require "coordinator.acquire_lifecycle_shared(graph_id)" "$admission"
+require 'visitor.then_some(worker_hidden.as_slice())' "$admission"
+require 'crate::sparql_cursor::require_revision(page, current.as_deref())?' \
+  "src-tauri/crates/garden-engine/src/rdf_service.rs"
 require "with_cancellation_token" "src-tauri/crates/garden-engine/src/rdf_query_service.rs"
 require "cancellation.cancel();" "$admission"
 require "GraphPersistenceCoordinator" "$admission"
@@ -47,6 +51,26 @@ require "ensure_graph_store_seeded_with_cancellation" \
   "src-tauri/crates/garden-engine/src/rdf_service.rs"
 require "require_seed_not_cancelled" \
   "src-tauri/crates/garden-engine/src/rdf_seed_service.rs"
+
+protocol="src-tauri/crates/garden-engine/src/sparql_protocol.rs"
+require 'run_admitted_graph_read(' "$protocol"
+require 'without_default_http_service_handler()' "$protocol"
+require 'with_cancellation_token(token.clone())' "$protocol"
+require 'current_public_request().is_some()' "$protocol"
+local_route="src-tauri/crates/garden-app/src/loopback_sparql_protocol.rs"
+require 'authorized_loopback_caller(request.headers(), state, &[scope])' "$local_route"
+require 'Route::Query => "rdf.query"' "$local_route"
+require 'Route::Graph => "rdf.dump"' "$local_route"
+require 'store.graph_quads(' "$protocol"
+address="src-tauri/crates/garden-app/src/loopback_sparql_protocol/address.rs"
+require 'address::endpoint(state, request.headers(), &graph)' "$local_route"
+require '!door_enabled(state)' "$address"
+require 'current_cell_lease()?' "$address"
+require 'headers.get("x-pn-rdf-origin")?' "$address"
+require 'cell.owner_graph_id()?' "$address"
+require '!caller.reaches_graph(&graph)' "$local_route"
+require 'get(loopback_protocol_query).post(loopback_protocol_query)' \
+  "src-tauri/crates/garden-app/src/loopback_rdf_routes.rs"
 
 registry="src-tauri/crates/garden-app/src/mcp_dispatch_registry.rs"
 require "mcp_local_query_graph(app, args)" "$registry"
@@ -60,7 +84,11 @@ require "timeoutMs/timeout_ms is not accepted for SPARQL updates" \
   "src-tauri/crates/garden-app/src/sparql_authored_update.rs"
 
 restore="src-tauri/crates/garden-engine/src/time_travel_restore_service.rs"
-require "coordinator.acquire(graph_id).await" "$restore"
+# Restore now serializes hot writes and separately fences live client frames.
+require "coordinator.acquire_hot_write(graph_id).await" "$restore"
+require "coordinator.fence_client_frames(graph_id).await" "$restore"
+require 'let _graph_lease = graph_lease;' "$restore"
+require 'let _frame_fence = frame_fence;' "$restore"
 require "capture_restore_point_with_lease" "$restore"
 require "let _restore_guard = restore_guard;" "$restore"
 require "read_document_cold_with_lease" \

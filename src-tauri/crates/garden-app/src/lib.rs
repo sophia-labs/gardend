@@ -126,10 +126,15 @@ pub use garden_engine::flow_board;
 pub use garden_engine::flow_board_reconcile;
 pub mod geist_memory_archive;
 pub mod geist_memory_rdf;
-pub mod geist_memory_store;
+#[doc(hidden)]
+pub use garden_engine::geist_memory_store;
 pub mod geist_song_lines;
 #[doc(hidden)]
+pub use garden_engine::graph_archive_export;
+#[doc(hidden)]
 pub use garden_engine::graph_backup;
+#[cfg(test)]
+mod graph_archive_export_tests;
 pub mod graph_catalog_projection;
 #[doc(hidden)]
 pub use garden_engine::graph_catalog_store;
@@ -540,6 +545,7 @@ pub mod loopback_self_host_routes;
 pub mod loopback_semantic_routes;
 pub mod loopback_server;
 pub mod loopback_service_routes;
+mod loopback_sparql_protocol;
 pub mod loopback_time_travel_routes;
 pub mod loopback_web_import_routes;
 pub mod loopback_wire_routes;

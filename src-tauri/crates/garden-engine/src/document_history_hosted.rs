@@ -72,10 +72,17 @@ pub fn document_snapshot_hosted_json(
 
 fn text_response(content: String, content_type: &'static str) -> Result<Response, String> {
     let bytes = content.into_bytes();
+    // A snapshot's HTML is the app's data, not a page: opened directly it must
+    // not run at the API's origin.
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        )
         .body(Body::from(bytes))
         .map_err(|error| format!("build text response: {error}"))
 }
@@ -140,6 +147,20 @@ pub fn hosted_document_snapshot_html_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_opened_as_a_page_is_sandboxed() {
+        for content_type in ["text/html; charset=utf-8", "text/plain; charset=utf-8"] {
+            let response = text_response("<p>kept</p>".into(), content_type).unwrap();
+            let headers = response.headers();
+            assert_eq!(headers[header::CONTENT_TYPE], content_type);
+            assert_eq!(
+                headers[header::CONTENT_SECURITY_POLICY],
+                "default-src 'none'; sandbox"
+            );
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+    }
 
     #[test]
     fn hosted_snapshot_json_uses_hosted_field_names() {

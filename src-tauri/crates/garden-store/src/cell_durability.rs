@@ -58,11 +58,12 @@ use crate::cell_durability_trace::{
     TraceOutcome,
 };
 use crate::durable_plane::{
-    CheckpointBase, CheckpointOutcome, CheckpointStart, Coverage, DurablePlane,
+    CheckpointBase, CheckpointOutcome, CheckpointStart, Coverage, DurablePlane, PlaneKind,
 };
 use local_snapshot::LocalSnapshotPlane;
 use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 use std::{
+    ffi::OsString,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -209,9 +210,9 @@ struct StoreBackupEpoch {
 /// This is deliberately profile-scoped rather than store-scoped: Oxigraph
 /// stores are opened only after hydrate, so no live `Arc<Store>` identity
 /// exists yet. `store_epoch_to_backup` consumes the proof only when the live
-/// store path maps to the same relative directory under `snapshot_dir` and no
-/// Garden write epoch advanced after the copy began. Every ambiguity falls
-/// back to a real checkpoint.
+/// store path maps to the same relative directory under `snapshot_dir`. A write
+/// during hydrate invalidates it. Afterwards only explicitly file-only work
+/// can carry a still-current proof forward. All other writes invalidate it.
 #[derive(Debug, Clone)]
 struct HydratedProfileSeed {
     snapshot_dir: PathBuf,
@@ -276,8 +277,8 @@ pub fn begin_profile_hydration(profile_dir: &Path) -> Option<u64> {
 }
 
 /// Commit a clean-hydration proof only when no Garden write completed while
-/// the snapshot was being copied. A later write advances the same epoch and
-/// invalidates the proof when the store is first observed.
+/// the snapshot was being copied. Later transactions that may touch stores
+/// invalidate it even if no open store has been observed yet.
 pub fn finish_profile_hydration(
     profile_dir: &Path,
     snapshot_dir: &Path,
@@ -336,7 +337,11 @@ pub fn finish_profile_hydration(
 /// Mark every store already known to the durable flusher dirty after a broad
 /// Garden persistence transaction. Stores first opened later are dirty by
 /// construction when the flusher first observes their identity.
-fn mark_registered_stores_written(origin: DirtyOrigin, crdt_kind: Option<KnownCrdtKind>) {
+fn mark_registered_stores_written(
+    origin: DirtyOrigin,
+    crdt_kind: Option<KnownCrdtKind>,
+    scope: WriteScope,
+) {
     crate::rdf_store_service::note_all_stores_written();
     let trace = tracing_enabled();
     let Ok(mut bookkeeping) = store_backup_epochs().lock() else {
@@ -351,6 +356,15 @@ fn mark_registered_stores_written(origin: DirtyOrigin, crdt_kind: Option<KnownCr
         return;
     };
     let epoch = next_store_write_epoch();
+    if scope == WriteScope::AuxiliaryFiles && !STORE_DIRTY_UNKNOWN.load(Ordering::Acquire) {
+        // Under the very same lock as hydration, first observation and all
+        // ordinary completions. Do not let housekeeping bridge even one
+        // unaccounted-for epoch. Keep the normal scheduler signal, cache
+        // invalidation and conservative treatment of already known stores.
+        for seed in bookkeeping.hydrated_profiles.values_mut() {
+            seed.carry_across_files(epoch);
+        }
+    }
     for state in bookkeeping.stores.values_mut() {
         state.dirty = epoch;
     }
@@ -374,7 +388,7 @@ fn mark_registered_stores_written(origin: DirtyOrigin, crdt_kind: Option<KnownCr
 /// acquired before the epoch is allocated.
 #[track_caller]
 pub fn mark_rdf_store_written(store: &oxigraph::store::Store) {
-    crate::rdf_store_service::forget_quad_count(store);
+    crate::rdf_store_service::forget_store_revision(store);
     let trace = tracing_enabled();
     let origin = if trace {
         origin_from_location(std::panic::Location::caller())
@@ -597,8 +611,23 @@ pub fn flush_gate() -> &'static RwLock<()> {
     GATE.get_or_init(|| RwLock::new(()))
 }
 
+impl HydratedProfileSeed {
+    fn carry_across_files(&mut self, epoch: u64) {
+        if self.clean_epoch.checked_add(1) == Some(epoch) {
+            self.clean_epoch = epoch;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteScope {
+    AuxiliaryFiles,
+    WholeProfile,
+}
+
 struct ThreadWriteGuardState {
     depth: usize,
+    scope: WriteScope,
     root: Option<std::sync::RwLockReadGuard<'static, ()>>,
     origin: Option<DirtyOrigin>,
 }
@@ -610,7 +639,7 @@ thread_local! {
     /// Keep the one real read guard in thread-local storage and hand nested
     /// callers lightweight depth tokens.
     static THREAD_WRITE_GUARD: RefCell<ThreadWriteGuardState> = const {
-        RefCell::new(ThreadWriteGuardState { depth: 0, root: None, origin: None })
+        RefCell::new(ThreadWriteGuardState { depth: 0, scope: WriteScope::WholeProfile, root: None, origin: None })
     };
 }
 
@@ -644,14 +673,14 @@ impl Drop for CellDurabilityWriteGuard {
                 // releasing the gate: if a waiting flush slips in first, it can
                 // acknowledge only the older epoch and this write remains dirty.
                 let origin = state.origin.take().unwrap_or(DirtyOrigin::Other);
-                mark_registered_stores_written(origin, None);
+                mark_registered_stores_written(origin, None, state.scope);
             }
         });
         self.active = false;
     }
 }
 
-fn acquire_write_guard(origin: DirtyOrigin) -> Option<CellDurabilityWriteGuard> {
+fn acquire_write_guard(origin: DirtyOrigin, scope: WriteScope) -> Option<CellDurabilityWriteGuard> {
     THREAD_WRITE_GUARD.with(|state| {
         let mut state = state.borrow_mut();
         if state.depth == 0 {
@@ -681,6 +710,11 @@ fn acquire_write_guard(origin: DirtyOrigin) -> Option<CellDurabilityWriteGuard> 
             };
             state.root = Some(root);
             state.origin = Some(origin);
+            state.scope = scope;
+        } else if scope == WriteScope::WholeProfile {
+            // A single ordinary nested token widens the entire transaction,
+            // including the case where the outer token is dropped first.
+            state.scope = WriteScope::WholeProfile;
         }
         state.depth = state.depth.saturating_add(1);
         Some(CellDurabilityWriteGuard {
@@ -710,7 +744,7 @@ pub fn write_guard() -> Option<CellDurabilityWriteGuard> {
     } else {
         DirtyOrigin::Other
     };
-    acquire_write_guard(origin)
+    acquire_write_guard(origin, WriteScope::WholeProfile)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -718,9 +752,37 @@ pub fn write_guard() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
     None
 }
 
+/// The only auxiliary writes reviewed for retaining a hydrated RDF base.
+/// Jobs use a separate Turso database. Pruning rewrites one JSONL file.
+/// These operations cannot write, rename or replace an RDF store. Any
+/// other operation (including an unknown callback) must use `write_guard`.
+#[derive(Clone, Copy)]
+pub enum AuxiliaryFile {
+    JobDatabase,
+    OperationJournalPrune,
+    CompletionLedgerPrune,
+}
+
+/// Same gate, epoch and file capture as `write_guard`. Only use around
+/// the named file transaction. The trace setting never selects the scope.
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn auxiliary_file_guard(file: AuxiliaryFile) -> Option<CellDurabilityWriteGuard> {
+    let origin = match file {
+        AuxiliaryFile::JobDatabase => DirtyOrigin::LocalJobDb,
+        AuxiliaryFile::OperationJournalPrune => DirtyOrigin::OperationJournal,
+        AuxiliaryFile::CompletionLedgerPrune => DirtyOrigin::OperationCompletionLedger,
+    };
+    acquire_write_guard(origin, WriteScope::AuxiliaryFiles)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn auxiliary_file_guard(_: AuxiliaryFile) -> Option<std::sync::RwLockReadGuard<'static, ()>> {
+    None
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn write_guard_for_test() -> Option<CellDurabilityWriteGuard> {
-    acquire_write_guard(DirtyOrigin::Other)
+    acquire_write_guard(DirtyOrigin::Other, WriteScope::WholeProfile)
 }
 
 /// Result of a flush attempt.
@@ -1149,6 +1211,7 @@ fn flush_inner_body(
 
     let capture = match capture_profile(
         profile_dir,
+        plane.kind(),
         &base,
         force,
         gate_wait,
@@ -1228,6 +1291,9 @@ impl Drop for StagingGuard {
 /// it removes the staging tree.
 pub struct Capture {
     profile_dir: PathBuf,
+    /// Only the directory snapshot plane validates top-level entries.
+    /// Object checkpoints use their own manifests and pay no extra walk.
+    snapshot_roots: Option<Vec<OsString>>,
     staging_dir: PathBuf,
     /// Durable-plane I/O so far: stores backed up and their sidecars.
     outcome: FlushOutcome,
@@ -1241,9 +1307,8 @@ pub struct Capture {
 }
 
 /// The RDF store lifecycle gate (store open, evict, replace), held closed
-/// from the capture until the plane drops this. The capture froze the set of
-/// open stores; a plane that still reads the live profile (the snapshot
-/// plane's completeness check) must keep that set frozen until it is done.
+/// from the capture until the plane drops this. The capture froze the set
+/// of open stores. This guard does not prevent ordinary file writes.
 pub struct LifecycleHold {
     _guard: std::sync::RwLockWriteGuard<'static, ()>,
 }
@@ -1372,6 +1437,7 @@ impl Capture {
 /// as the preferred follow-up, not a rejected idea.
 fn capture_profile(
     profile_dir: &Path,
+    plane: PlaneKind,
     base: &CheckpointBase,
     force: bool,
     gate_wait: Duration,
@@ -1403,6 +1469,7 @@ fn capture_profile(
     let mut backed_store_epochs: Vec<(PathBuf, Arc<oxigraph::store::Store>, StoreBackupPlan)> =
         Vec::new();
     let mut stores: Vec<CapturedStore> = Vec::new();
+    let mut snapshot_roots = None;
 
     let result =
         (|| -> Result<Option<(Vec<PathBuf>, std::sync::RwLockWriteGuard<'static, ()>)>, String> {
@@ -1601,18 +1668,23 @@ fn capture_profile(
                         walker.copy_store_sidecars(&profile_dir.join(rel))?;
                     }
                 }
+                // Freeze the completeness check at the same cut as the
+                // contents. A writer may add or remove a root as soon as
+                // this block ends, before the plane starts shipping.
+                if plane == PlaneKind::LocalSnapshot {
+                    snapshot_roots = Some(snapshot_roots_at_cut(profile_dir, &staging_dir)?);
+                }
                 drop(walk);
             }
             drop(flush_gate_held);
-            // The store lifecycle gate stays closed past the capture: the plane
-            // holds it through its own reads of the live profile (see
-            // `Capture::take_lifecycle_hold`).
+            // Preserve the plane's separate store lifecycle ordering.
             Ok(Some((clean_store_rels, _rdf_store_lifecycle_guard)))
         })();
 
     match result {
         Ok(Some((clean_store_rels, lifecycle_guard))) => Ok(Some(Capture {
             profile_dir: profile_dir.to_path_buf(),
+            snapshot_roots,
             staging_dir,
             outcome,
             clean_store_rels,
@@ -1771,8 +1843,8 @@ fn store_epoch_to_backup(
     // A cold process has no live store identity to carry across hydrate. The
     // profile seed proves that this exact relative store directory was copied
     // from the immutable snapshot that is still `previous_store_dir`, and the
-    // global epoch equality proves no Garden persistence completion landed
-    // between that copy and this first observation. This is the only path that
+    // epoch equality rules out a possible RDF mutation between that copy
+    // and this first observation. This is the only path that
     // may initialize a fresh identity as already backed up.
     let hydrated_clean_epoch = if STORE_DIRTY_UNKNOWN.load(Ordering::Acquire) {
         None
@@ -2682,34 +2754,49 @@ fn max_existing_snap_seq(durable_dir: &Path) -> Result<u64, String> {
     Ok(max)
 }
 
-/// Every top-level profile entry the walker should have captured must exist in
-/// the snapshot. `models/`, lock files, and temp turds are intentionally
-/// excluded; empty directories are not snapshot (the walker creates dirs only
-/// as file parents).
-fn verify_snapshot_complete(profile_dir: &Path, snap_dir: &Path) -> Result<(), String> {
+/// Independently enumerate the roots a snapshot must contain while file
+/// writers are still excluded. Staging can omit an entire clean store, so
+/// simply listing the staging tree would miss both that case and walk bugs.
+fn snapshot_roots_at_cut(profile_dir: &Path, staging: &Path) -> Result<Vec<OsString>, String> {
     let entries = fs::read_dir(profile_dir)
         .map_err(|error| format!("read profile dir {}: {error}", display(profile_dir)))?;
-    let mut missing = Vec::new();
+    let mut required = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("read profile entry: {error}"))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let skipped = if is_dir {
-            name == "models"
-                || dir_is_effectively_empty_where(profile_dir, &entry.path(), &|rel| {
-                    !crate::durable_plane::classes::is_process_local(rel)
-                })
+        let name = entry.file_name();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("profile entry type {name:?}: {error}"))?;
+        if file_type.is_dir() {
+            // No second descent into a tree we already copied. For an absent
+            // root distinguish a clean store or a missed subtree from a tree
+            // containing only locks, re-downloadable models or local files.
+            if name == "models"
+                || (!staging.join(&name).is_dir()
+                    && dir_is_effectively_empty_where(profile_dir, &entry.path(), &|rel| {
+                        !crate::durable_plane::classes::is_process_local(rel)
+                    }))
+            {
+                continue;
+            }
         } else {
-            is_ephemeral_profile_file(&name)
-                || crate::durable_plane::classes::is_process_local(&name)
-        };
-        if skipped {
-            continue;
+            let text = name.to_string_lossy();
+            if is_ephemeral_profile_file(&text)
+                || crate::durable_plane::classes::is_process_local(&text)
+            {
+                continue;
+            }
         }
-        if !snap_dir.join(&name).exists() {
-            missing.push(name);
-        }
+        required.push(name);
     }
+    Ok(required)
+}
+
+fn verify_snapshot_complete(required: &[OsString], snap_dir: &Path) -> Result<(), String> {
+    let mut missing: Vec<_> = required
+        .iter()
+        .filter(|name| !snap_dir.join(name).exists())
+        .collect();
     if missing.is_empty() {
         Ok(())
     } else {
@@ -4326,6 +4413,105 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
+    // Exercise the real interval between releasing the file gate and shipping
+    // the frozen tree, without relying on a thread landing in that interval.
+    fn publish_with_intervening_write(
+        profile: &Path,
+        durable: &Path,
+        after_capture: impl FnOnce(&Path),
+    ) -> Result<CheckpointOutcome, String> {
+        let plane = LocalSnapshotPlane::new(durable);
+        let _serial = flush_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let receipt = current_write_epoch();
+        let trace = FlushTrace::new(FlushTrigger::ManualForced, true, receipt);
+        let CheckpointStart::Ready(base) = plane.begin_checkpoint(profile, &trace)? else {
+            panic!("unexpected lease fence");
+        };
+        let capture = capture_profile(
+            profile,
+            plane.kind(),
+            &base,
+            true,
+            FORCED_FLUSH_GATE_WAIT,
+            receipt,
+            &trace,
+        )?
+        .expect("uncontended capture");
+        {
+            let _writer = flush_gate().try_read().expect("file writers can proceed");
+            after_capture(capture.staging_dir());
+        }
+        plane.checkpoint(base, capture, &trace)
+    }
+
+    #[test]
+    fn snapshot_cut_excludes_a_new_ledger_until_the_next_flush() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("new-ledger-after-cut");
+        let profile = root.join("profile");
+        let durable = root.join("durable");
+        let ledger = "worklog/operation-completion.jsonl";
+        write(&profile.join("profile.json"), b"{}");
+        let result = publish_with_intervening_write(&profile, &durable, |staging| {
+            assert!(!staging.join("worklog").exists());
+            write(&profile.join(ledger), b"{}\n");
+        });
+        assert!(matches!(result.unwrap(), CheckpointOutcome::Published(_)));
+        let first = durable.join(read_current(&durable).unwrap().unwrap());
+        assert!(first.join("profile.json").is_file());
+        assert!(!first.join(ledger).exists());
+
+        assert!(flush_forced(&profile, &durable).unwrap().published);
+        let next = durable.join(read_current(&durable).unwrap().unwrap());
+        assert_ne!(first, next);
+        assert_eq!(fs::read(next.join(ledger)).unwrap(), b"{}\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_cut_still_requires_a_root_deleted_during_shipping() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("missing-at-cut");
+        let profile = root.join("profile");
+        let durable = root.join("durable");
+        write(&profile.join("profile.json"), b"{}");
+        write(&profile.join("worklog/operation-completion.jsonl"), b"{}\n");
+        let result = publish_with_intervening_write(&profile, &durable, |staging| {
+            // A capture bug must still be caught if the live ledger is
+            // removed after this attempt has already fixed its contents.
+            fs::remove_dir_all(staging.join("worklog")).unwrap();
+            fs::remove_dir_all(profile.join("worklog")).unwrap();
+        });
+        let Err(error) = result else {
+            panic!("published an incomplete snapshot");
+        };
+        assert!(error.contains("worklog"), "{error}");
+        assert_eq!(read_current(&durable).unwrap(), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_cut_must_not_confirm_clean_if_a_new_root_was_lost() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let root = temp_dir("false-clean-at-cut");
+        let profile = root.join("profile");
+        let durable = root.join("durable");
+        write(&profile.join("profile.json"), b"{}");
+        assert!(flush_forced(&profile, &durable).unwrap().published);
+        let previous = read_current(&durable).unwrap();
+        write(&profile.join("worklog/operation-completion.jsonl"), b"{}\n");
+        let result = publish_with_intervening_write(&profile, &durable, |staging| {
+            // Staging now looks exactly like the previous snapshot.
+            fs::remove_dir_all(staging.join("worklog")).unwrap();
+        });
+        let Err(error) = result else {
+            panic!("confirmed an incomplete candidate as clean");
+        };
+        assert!(error.contains("worklog"), "{error}");
+        assert_eq!(read_current(&durable).unwrap(), previous);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn flush_refuses_snapshot_missing_toplevel_entries() {
         let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
@@ -4342,7 +4528,8 @@ mod tests {
             fs::copy(&src, &dst).unwrap();
         }
         write(&snap.join("worklog/operation-completion.jsonl"), b"{}\n");
-        let error = verify_snapshot_complete(&profile, &snap).unwrap_err();
+        let required = snapshot_roots_at_cut(&profile, &snap).unwrap();
+        let error = verify_snapshot_complete(&required, &snap).unwrap_err();
         assert!(
             error.contains("graphs"),
             "error should name the missing entry: {error}"
@@ -4375,6 +4562,49 @@ mod tests {
         let outcome = flush(&profile, &durable).unwrap();
         assert!(outcome.published);
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn auxiliary_work_can_only_extend_an_unbroken_hydration_proof() {
+        let mut seed = HydratedProfileSeed {
+            snapshot_dir: PathBuf::from("installed"),
+            clean_epoch: 17,
+        };
+        for epoch in 18..21 {
+            seed.carry_across_files(epoch);
+        }
+        assert_eq!(seed.clean_epoch, 20);
+        // 21 was a real write. No number of later file-only transactions
+        // can turn this seed into a clean proof again.
+        for epoch in 22..200 {
+            seed.carry_across_files(epoch);
+        }
+        assert_eq!(seed.clean_epoch, 20);
+        seed.clean_epoch = u64::MAX;
+        seed.carry_across_files(0);
+        assert_eq!(seed.clean_epoch, u64::MAX);
+    }
+
+    #[test]
+    fn auxiliary_work_cannot_narrow_a_mixed_write_guard_in_either_order() {
+        use WriteScope::{AuxiliaryFiles, WholeProfile};
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let scope = || THREAD_WRITE_GUARD.with(|s| s.borrow().scope);
+        for (outer, inner, expected) in [
+            (AuxiliaryFiles, WholeProfile, WholeProfile),
+            (WholeProfile, AuxiliaryFiles, WholeProfile),
+            (AuxiliaryFiles, AuxiliaryFiles, AuxiliaryFiles),
+        ] {
+            for outer_first in [true, false] {
+                let a = acquire_write_guard(DirtyOrigin::Other, outer).unwrap();
+                let b = acquire_write_guard(DirtyOrigin::Other, inner).unwrap();
+                assert_eq!(scope(), expected);
+                let (first, other) = if outer_first { (a, b) } else { (b, a) };
+                drop(first);
+                assert_eq!(scope(), expected);
+                drop(other);
+            }
+        }
     }
 
     #[test]
@@ -6499,6 +6729,7 @@ HydrateOutcome { mode: WarmProfile, snapshot_id: None, hydrated_bytes: None }
         assert_eq!(base.previous, None);
         let capture = capture_profile(
             &profile,
+            plane.kind(),
             &base,
             true,
             FORCED_FLUSH_GATE_WAIT,

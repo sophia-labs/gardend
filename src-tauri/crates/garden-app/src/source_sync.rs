@@ -16,6 +16,8 @@
 //! atomic JSON file under the graph lifetime, so deleting/recreating a graph
 //! also creates a fresh source authority.
 
+mod transfer;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,11 @@ use crate::storage::{read_json, write_json};
 #[path = "source_sync_authored.rs"]
 mod authored;
 pub use authored::{record_authored_write, AuthoredScope};
+#[cfg(all(test, feature = "headless"))]
+#[path = "source_sync_loss_check.rs"]
+pub(crate) mod loss_check;
+#[path = "source_sync_rollback.rs"]
+mod rollback;
 
 const SOURCE_SYNC_SCHEMA_VERSION: u32 = 1;
 const SOURCE_SYNC_DIR: &str = "source-sync";
@@ -130,6 +137,14 @@ struct SourceLedger {
     /// after the ledger by every rebuild. Absent until the first direct write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authored: Option<authored::AuthoredOverlay>,
+    /// The live store has held everything this ledger records: a rebuild by an
+    /// engine that finishes or undoes every rebuild has finished on it, or the
+    /// floor was just taken from it with nothing recorded. Until then an older
+    /// engine may have left the store rewound, and what it does not show is no
+    /// proof of a deletion (`authored::replay_and_adopt`). Older engines drop
+    /// the field when they write the ledger.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replay_finished: bool,
 }
 
 impl SourceLedger {
@@ -143,6 +158,7 @@ impl SourceLedger {
             workflow_fold_triples: Vec::new(),
             checkpoint: None,
             authored: None,
+            replay_finished: false,
         }
     }
 }
@@ -684,17 +700,21 @@ fn capture_checkpoint_inner(
 /// graph that was never activated, and the first ledger write takes them into
 /// its floor. The caller writes the ledger, then removes the superseded files
 /// (`remove_superseded_checkpoint`). Returns the superseded checkpoint.
+///
+/// Not while an interrupted rebuild left its note: the store and the value files
+/// may be half rewound, and the floor is what the replay finishes from.
 fn refloor_empty_ledger(
     graph_dir: &Path,
     store: &oxigraph::store::Store,
     ledger: &mut SourceLedger,
     pull_limited: bool,
 ) -> AppResult<Option<SourceCheckpoint>> {
-    if ledger.checkpoint.is_none() {
+    if ledger.checkpoint.is_none() || authored::RunningRebuild::is_noted(graph_dir) {
         return Ok(None);
     }
     let fresh = capture_checkpoint_inner(graph_dir, store, ledger.revision, pull_limited)?;
     ledger.authored = None;
+    ledger.replay_finished = true;
     Ok(ledger.checkpoint.replace(fresh))
 }
 
@@ -738,6 +758,7 @@ fn ensure_checkpoint(
     }
     let checkpoint = capture_checkpoint(graph_dir, store, ledger.revision)?;
     ledger.checkpoint = Some(checkpoint.clone());
+    ledger.replay_finished |= ledger.authored.is_none();
     Ok(checkpoint)
 }
 
@@ -843,13 +864,17 @@ fn restore_checkpoint(
     // RDF replacement is transactional. These value files are not in that
     // transaction; I/O failure here remains an explicit replay failure, not a
     // claim of cross-filesystem atomicity.
+    replace_value_store_files(graph_dir, &values)
+}
+
+/// Make the value stores on disk exactly these (`capture_value_store_files`).
+fn replace_value_store_files(graph_dir: &Path, values: &BTreeMap<String, String>) -> AppResult<()> {
     let values_dir = graph_dir.join("values");
     if values_dir.exists() {
         crate::storage::remove_dir_all(&values_dir)?;
     }
     for (relative, data) in values {
-        let relative_path = Path::new(&relative);
-        crate::storage::write_bytes(&values_dir.join(relative_path), data.as_bytes())?;
+        crate::storage::write_bytes(&values_dir.join(relative), data.as_bytes())?;
     }
     Ok(())
 }
@@ -2758,11 +2783,14 @@ fn valuation_events(
     events
 }
 
+/// Mark the retracted objects, or only those of the events in `only`. Answers
+/// the events (with their subjects) whose object the store does not hold.
 async fn materialize_retractions(
     app: &AppHandle,
     graph_id: &str,
     ledger: &SourceLedger,
-) -> AppResult<usize> {
+    only: Option<&BTreeMap<String, String>>,
+) -> AppResult<BTreeMap<String, String>> {
     let mut events = ledger
         .operations
         .values()
@@ -2789,9 +2817,11 @@ async fn materialize_retractions(
             ))
         })
         .collect::<Vec<_>>();
+    events.retain(|event| only.is_none_or(|only| only.contains_key(event.0)));
     events.sort_by(|left, right| left.0.cmp(right.0));
+    let mut without_target = BTreeMap::new();
     for (event_id, subject, rationale, kind, observer, at_ms) in &events {
-        crate::emporium::write::emporium_retract_with_identity(
+        let retracted = crate::emporium::write::emporium_retract_with_identity(
             app,
             graph_id,
             subject,
@@ -2801,12 +2831,24 @@ async fn materialize_retractions(
             Some(event_id),
             Some(*at_ms),
         )
-        .await
-        .map_err(|error| AppError::internal(error.message()))?;
+        .await;
+        match retracted {
+            Ok(_) => {}
+            // The object is gone since, or has not arrived yet: there is
+            // nothing to mark. Failing here would fail every later ledger write.
+            Err(crate::emporium::objects::ObjectError::NotFound(_)) => {
+                without_target.insert(event_id.to_string(), subject.to_string());
+            }
+            Err(error) => return Err(AppError::internal(error.message())),
+        }
     }
-    Ok(events.len())
+    Ok(without_target)
 }
 
+/// Rebuild every projection from its sources: rewind the store to the
+/// checkpoint, then replay the Y.Docs, the ledger and the direct writes. It
+/// finishes, or it returns an error and the store, the value files and `ledger`
+/// are what they were (`rollback`). The caller holds the hot-write lease.
 async fn rebuild_source_projections(
     app: &AppHandle,
     graph_id: &str,
@@ -2817,16 +2859,125 @@ async fn rebuild_source_projections(
     let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
     // What direct writers left live, before the checkpoint rewinds it: the
     // authored overlay is checked against it at the end (`authored`).
-    let live_authored = authored::capture_live(&store, &graph_dir, graph_id)?;
+    let mut live_authored = authored::capture_live(&store, &graph_dir, graph_id)?;
+    let interrupted = authored::RunningRebuild::read(&graph_dir)?;
+    if let Some(note) = &interrupted {
+        live_authored.resume(note, ledger);
+    }
+    let note = live_authored.only_live(ledger, &floor_lines(&graph_dir, ledger)?);
+    // Declared before the rollback, so that a dropped call puts the store back
+    // while the seed walk is still kept out.
     let seed_replay =
         crate::rdf_seed_service::begin_seed_replay(&graph_dir).map_err(AppError::rdf)?;
+    let rollback = rollback::RebuildRollback::begin(
+        app,
+        graph_id,
+        &graph_dir,
+        &store,
+        &note,
+        interrupted.is_some(),
+    )?;
+    drop(store);
+    #[cfg(test)]
+    keep_what_a_death_would_leave(&graph_dir);
+    let mut replayed = ledger.clone();
+    let outcome = match replay_sources(
+        app,
+        graph_id,
+        &graph_dir,
+        &mut replayed,
+        &live_authored,
+        &seed_replay,
+    )
+    .await
+    {
+        // Checkpoint replacement invalidated the process marker. Complete the
+        // ordinary canonical seed reconciliation before this replay is successful,
+        // so a fresh process will observe the same complete projection and epoch.
+        Ok(report) => seed_replay.finish().map(|()| report).map_err(AppError::rdf),
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(report) => {
+            rollback.finish();
+            *ledger = replayed;
+            ledger.replay_finished = true;
+            Ok(report)
+        }
+        Err(error) => match rollback.restore() {
+            Ok(()) => Err(error),
+            Err(restore) => Err(AppError::storage(format!(
+                "{error}; and the graph could not be put back as it was: {restore} \
+                 (the next pull, push or rebuild finishes it)"
+            ))),
+        },
+    }
+}
+
+/// Test hook: if `source-sync/probe` exists, keep the files a process death in
+/// the first (`*.pass1`) or a later (`*.pass2`) replay from here would leave.
+#[cfg(test)]
+fn keep_what_a_death_would_leave(graph_dir: &Path) {
+    let dir = graph_dir.join(SOURCE_SYNC_DIR);
+    if !dir.join("probe").is_file() {
+        return;
+    }
+    let pass = if dir.join("note.pass1").is_file() {
+        "pass2"
+    } else {
+        "pass1"
+    };
+    for (file, kept) in [("rebuild-running.json", "note"), ("ledger.json", "ledger")] {
+        std::fs::copy(dir.join(file), dir.join(format!("{kept}.{pass}"))).unwrap();
+    }
+}
+
+/// Test hook: the graph whose next replays fail right after adoption.
+#[cfg(test)]
+pub(crate) static FAIL_AFTER_ADOPTION: std::sync::Mutex<Option<PathBuf>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn fail_after_adoption_if_asked(graph_dir: &Path) -> AppResult<()> {
+    match FAIL_AFTER_ADOPTION.lock().unwrap().as_deref() {
+        Some(asked) if asked == graph_dir => Err(AppError::internal("asked to fail")),
+        _ => Ok(()),
+    }
+}
+
+/// The checkpoint's statements, as lines.
+fn floor_lines(
+    graph_dir: &Path,
+    ledger: &SourceLedger,
+) -> AppResult<std::collections::HashSet<String>> {
+    let Some(checkpoint) = &ledger.checkpoint else {
+        return Ok(Default::default());
+    };
+    Ok(checkpoint_files(graph_dir, checkpoint)?
+        .0
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+
+/// The replay itself. It commits as it goes: only `rebuild_source_projections`
+/// calls it.
+async fn replay_sources(
+    app: &AppHandle,
+    graph_id: &str,
+    graph_dir: &Path,
+    ledger: &mut SourceLedger,
+    live_authored: &authored::LiveAuthored,
+    seed_replay: &crate::rdf_seed_service::SeedReplayGuard,
+) -> AppResult<Value> {
+    let store = open_graph_store(graph_dir).map_err(AppError::rdf)?;
     let checkpoint_revision = ledger
         .checkpoint
         .as_ref()
         .map(|checkpoint| checkpoint.ledger_revision)
         .unwrap_or(0);
     if let Some(checkpoint) = &ledger.checkpoint {
-        restore_checkpoint(graph_id, &graph_dir, &store, checkpoint)?;
+        restore_checkpoint(graph_id, graph_dir, &store, checkpoint)?;
     } else {
         seed_replay.invalidate().map_err(AppError::rdf)?;
     }
@@ -2835,12 +2986,12 @@ async fn rebuild_source_projections(
     let ydoc = crate::crdt_engine::flush_ops::rebuild_all_ydoc_projections(
         app,
         graph_id,
-        &graph_dir,
+        graph_dir,
         &format!("source-rebuild-{}", ledger.revision),
     )
     .await
     .map_err(AppError::storage)?;
-    let store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
+    let store = open_graph_store(graph_dir).map_err(AppError::rdf)?;
     let folds = fold_current_objects(ledger)?;
     let mut current_operations = 0usize;
     let mut expected = BTreeSet::<TripleWire>::new();
@@ -2897,12 +3048,6 @@ async fn rebuild_source_projections(
             .iter()
             .map(|triple| triple.subject.clone()),
     );
-    owned_subjects.extend(ledger.operations.values().filter_map(
-        |record| match &record.operation {
-            SourceOperation::Retraction { subject, .. } => Some(subject.clone()),
-            _ => None,
-        },
-    ));
     let memory = materialize_memory_sources(&store, graph_id, ledger)?;
     let valuation = crate::salience_mcp_valuation::rebuild_value_store_from_source_events(
         app,
@@ -2911,17 +3056,43 @@ async fn rebuild_source_projections(
         ledger.checkpoint.is_none(),
     )
     .map_err(AppError::internal)?;
-    let retractions = materialize_retractions(app, graph_id, ledger).await?;
+    // A retraction may name an object a direct writer made, so the recorded
+    // direct writes are there first. They are applied again below, last.
+    authored::apply_recorded(&store, ledger)?;
+    let without_target = materialize_retractions(app, graph_id, ledger, None).await?;
+    let retracted = ledger
+        .operations
+        .values()
+        .filter_map(|record| match &record.operation {
+            SourceOperation::Retraction { subject, .. } => Some(subject.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let retraction_events = retracted.len();
+    // An object only the live store holds is not in the replay yet. Were it the
+    // ledger's, it would not be adopted, and retracting it would erase it.
+    owned_subjects.extend(
+        retracted
+            .into_iter()
+            .filter(|subject| !without_target.values().any(|missing| missing == subject)),
+    );
     // Direct writes made under source authority (and any live difference the
     // ledger did not see) replay last, over everything the ledger produced.
     let authored_report = authored::replay_and_adopt(
         &store,
-        &graph_dir,
+        graph_dir,
         graph_id,
         ledger,
-        &live_authored,
+        live_authored,
         &owned_subjects,
     )?;
+    let without_target = if without_target.is_empty() {
+        without_target
+    } else {
+        materialize_retractions(app, graph_id, ledger, Some(&without_target)).await?
+    };
+    #[cfg(test)]
+    fail_after_adoption_if_asked(graph_dir)?;
     // The graph record is a durable current-state authority outside Oxigraph.
     // Checkpoint restore intentionally rewinds the projection store, so finish
     // every replay by deriving this face from the current record. Do this last:
@@ -2931,10 +3102,6 @@ async fn rebuild_source_projections(
         crate::rdf_record_materializer::reconcile_graph_record(&store, &graph_record)
             .map_err(AppError::rdf)?;
     crate::cell_durability::mark_rdf_store_written(&store);
-    // Checkpoint replacement invalidated the process marker. Complete the
-    // ordinary canonical seed reconciliation before this replay is successful,
-    // so a fresh process will observe the same complete projection and epoch.
-    seed_replay.finish().map_err(AppError::rdf)?;
     Ok(json!({
         "currentObjects": folds.len(),
         "currentRdfOperations": current_operations,
@@ -2947,7 +3114,10 @@ async fn rebuild_source_projections(
         "ydoc": ydoc,
         "memory": memory,
         "valuation": valuation,
-        "retractions": retractions,
+        "retractions": {
+            "events": retraction_events,
+            "withoutTarget": without_target.keys().collect::<Vec<_>>(),
+        },
         "authored": authored_report,
         "graphRecordRdfOperations": graph_record_diff.op_count(),
         "expectedGenericTripleHash": value_digest(&serde_json::to_value(expected)
@@ -3890,7 +4060,7 @@ pub async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> AppResu
     // Before the replay rebuilds the workspace face from the live room and
     // marks it persisted, give a pending socket frame its ordinary tail
     // (titles swept into document records, the content revision touched).
-    complete_live_workspace_projection(&app, &input.graph_id, &graph_dir).await;
+    complete_live_projections(&app, &input.graph_id, &graph_dir).await;
     // The replay rewinds the store to the checkpoint and re-projects every
     // document and every source operation: its cost (and its write-ahead-log
     // bytes) grows with the graph, on every push (a one-line note cost 1.4 s
@@ -3898,7 +4068,8 @@ pub async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> AppResu
     // and Y.Doc operations has applied each through its own effect above and
     // owes no replay, unless an operation without an individual effect still
     // awaits its projection. Every other push, and every pull and rebuild,
-    // still runs it (the replay is also where direct writes are adopted).
+    // still runs it (the replay is also where direct writes are adopted), and so
+    // does any push that finds an interrupted rebuild: the store is half rewound.
     let document_only = input.operations.iter().all(|operation| {
         matches!(
             operation,
@@ -3908,6 +4079,7 @@ pub async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> AppResu
         )
     });
     let replay_owed = !document_only
+        || authored::RunningRebuild::is_noted(&graph_dir)
         || ledger.operations.values().any(|record| {
             !record.operation.requires_individual_effect()
                 && record.status == ReceiptStatus::Accepted
@@ -3951,13 +4123,16 @@ pub async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> AppResu
             )
         })
         .collect::<Vec<_>>();
+    let projection_error = projection_result.as_ref().err().map(ToString::to_string);
     Ok(json!({
-        "ok": receipts.iter().all(|receipt| receipt.status == ReceiptStatus::Applied),
+        "ok": projection_error.is_none()
+            && receipts.iter().all(|receipt| receipt.status == ReceiptStatus::Applied),
         "graphId": input.graph_id,
         "graphIncarnation": graph_incarnation,
         "revision": ledger.revision,
         "receipts": receipts,
         "projection": projection_result.ok(),
+        "projectionError": projection_error,
         "individualRepair": individual_repair,
     }))
 }
@@ -5297,33 +5472,43 @@ fn collect_document_history_sources(
 ///   it is opened, so this never hydrates one.
 /// - A failure is the queued flush's to retry; the pull serves what is durable,
 ///   as it did before, rather than failing the page's copy.
-async fn complete_live_workspace_projection(app: &AppHandle, graph_id: &str, graph_dir: &Path) {
-    let Some(room) = app
+///
+/// Document rooms are brought up the same way: a page being typed in is ahead of
+/// its record until its queued flush runs, and the replay, which checks each
+/// record against its room, refused the whole rebuild for it.
+async fn complete_live_projections(app: &AppHandle, graph_id: &str, graph_dir: &Path) {
+    let workspace = app
         .state::<RoomRegistry>()
         .peek(&format!("workspace:{graph_id}"))
+        .await;
+    if let Some(room) = workspace {
+        let operation_id = format!("source-pull-{}", Uuid::new_v4().simple());
+        if let Err(error) = crate::crdt_engine::workspace_ops::persist_workspace(
+            app,
+            graph_id,
+            graph_dir,
+            &room,
+            &operation_id,
+        )
         .await
-    else {
-        return;
-    };
-    let operation_id = format!("source-pull-{}", Uuid::new_v4().simple());
-    if let Err(error) = crate::crdt_engine::workspace_ops::persist_workspace(
-        app,
-        graph_id,
-        graph_dir,
-        &room,
-        &operation_id,
-    )
-    .await
-    {
-        log::warn!(
-            "source_pull {graph_id}: workspace projection not brought up to the room: {error}"
-        );
+        {
+            log::warn!(
+                "source_pull {graph_id}: workspace projection not brought up to the room: {error}"
+            );
+        }
     }
+    crate::crdt_engine::flush_ops::complete_live_document_projections(app, graph_id).await;
 }
 
 pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     let input: SourcePullInput = serde_json::from_value(arguments.clone())
         .map_err(|error| AppError::validation(format!("source_pull input: {error}")))?;
+    let offer = transfer::Offer::parse(
+        arguments,
+        &input.graph_id,
+        input.graph_incarnation.as_deref(),
+    )
+    .map_err(AppError::validation)?;
     let _source_gate = acquire_source_gate(&input.graph_id).await;
     let coordinator = app.state::<GraphPersistenceCoordinator>();
     // The hot-write lease, not only the lifecycle one: the seed walk below
@@ -5356,6 +5541,7 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
             ledger.revision,
             true,
         )?);
+        ledger.replay_finished |= ledger.authored.is_none();
     }
     drop(checkpoint_store);
     let imported_memory_events = import_external_memory_events(&app, &input.graph_id, &mut ledger)?;
@@ -5396,12 +5582,13 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
     // The workspace Y.Doc read below and the tree projection dumped further
     // down must agree, and a pending rebuild must not be the step that marks a
     // dirty room persisted: bring the projection up to the live room first.
-    complete_live_workspace_projection(&app, &input.graph_id, &graph_dir).await;
+    complete_live_projections(&app, &input.graph_id, &graph_dir).await;
     let pending = ledger
         .operations
         .values()
         .any(|operation| operation.status == ReceiptStatus::Accepted)
-        || imported_memory_events > 0;
+        || imported_memory_events > 0
+        || authored::RunningRebuild::is_noted(&graph_dir);
     let repair = if pending {
         match rebuild_source_projections(&app, &input.graph_id, &mut ledger).await {
             Ok(report) => {
@@ -5723,7 +5910,7 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
             AppError::serialization(format!("serialize sync conflicts: {error}"))
         })?)?;
     drop(lease);
-    Ok(json!({
+    Ok(offer.transfer(json!({
         "schemaVersion": SOURCE_SYNC_SCHEMA_VERSION,
         "graphId": input.graph_id,
         "graphIncarnation": graph_incarnation,
@@ -5795,10 +5982,11 @@ pub async fn mcp_local_source_pull(app: AppHandle, arguments: &Value) -> AppResu
         "importedLegacyMemoryEvents": imported_memory_events,
         "sourceCapabilities": {
             "typedErrorCodes": 1,
+            "knownSourceParts": 1,
             "candidateAttribution": 1,
             "conflictsDigest": 1,
         },
-    }))
+    })))
 }
 
 pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppResult<Value> {
@@ -5821,7 +6009,7 @@ pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppR
     // does not show yet, and the replay materializes it from the live room, so
     // without this a rebuild reported drift (`ok: false`) that was only the
     // debounce. Before the seed check: the flush moves the content revision.
-    complete_live_workspace_projection(&app, &input.graph_id, &graph_dir).await;
+    complete_live_projections(&app, &input.graph_id, &graph_dir).await;
     let mut ledger = read_ledger(&graph_dir, &input.graph_id, &graph_incarnation)?;
     ensure_graph_store_seeded(&graph_dir).map_err(AppError::rdf)?;
     let checkpoint_store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
@@ -5854,7 +6042,7 @@ pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppR
     active_graph_identity(&app, &input.graph_id, Some(&graph_incarnation))?;
     // A frame that landed during the repairs gets its ordinary tail before the
     // replay marks the room persisted (see `mcp_local_source_push`).
-    complete_live_workspace_projection(&app, &input.graph_id, &graph_dir).await;
+    complete_live_projections(&app, &input.graph_id, &graph_dir).await;
     let before_fold_hash = value_digest(
         &serde_json::to_value(fold_current_objects(&ledger)?).map_err(|error| {
             AppError::serialization(format!("serialize pre-rebuild fold: {error}"))
@@ -5864,6 +6052,10 @@ pub async fn mcp_local_source_rebuild(app: AppHandle, arguments: &Value) -> AppR
     let first_store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
     let projection_after_first = rdf_dataset_identity(&first_store)?;
     drop(first_store);
+    // What the first pass adopted is so far in this ledger only, and the second
+    // pass's note leaves out what the ledger holds: were the process to die in
+    // it, it would be in no file.
+    write_ledger(&graph_dir, &ledger)?;
     let second_report = rebuild_source_projections(&app, &input.graph_id, &mut ledger).await?;
     let second_store = open_graph_store(&graph_dir).map_err(AppError::rdf)?;
     let projection_after_second = rdf_dataset_identity(&second_store)?;

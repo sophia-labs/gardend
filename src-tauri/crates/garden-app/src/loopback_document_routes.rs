@@ -1,5 +1,5 @@
 use crate::{
-    document_service::{list_documents, read_document},
+    document_service::{list_documents_loopback, read_document},
     loopback_document_history_routes::{
         loopback_hosted_copy_document_snapshot, loopback_hosted_create_manual_document_snapshot,
         loopback_hosted_delete_document_snapshot, loopback_hosted_document_snapshot_count,
@@ -27,8 +27,8 @@ use crate::{
 };
 use axum::{
     extract::{Path as AxumPath, State},
-    http::HeaderMap,
-    response::Response,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
     Router,
 };
@@ -146,7 +146,20 @@ pub(super) async fn loopback_list_documents(
     if let Err(response) = require_loopback_scope(&headers, &state, "documents.read") {
         return response;
     }
-    loopback_result(list_documents(state.app.clone(), graph_id))
+    // Full listings carry every Y.Doc history. Admit one materialization
+    // at a time, including serialization and the sequential legacy path.
+    // Moving the permit into the worker also covers client disconnects.
+    static LISTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = LISTING.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let app = state.app.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        loopback_result(list_documents_loopback(app, graph_id))
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub(super) async fn loopback_read_document(

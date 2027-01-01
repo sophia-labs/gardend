@@ -6,13 +6,18 @@ static LOCAL_JOB_DB_LOCK: Mutex<()> = Mutex::new(());
 
 const LOCAL_JOB_DB_FILE: &str = "jobs.turso";
 
+/// Only local_job_store's SQL operations on jobs.turso belong here.
+/// The caller's durability gate covers the worker until the join returns.
+/// No RDF or workspace mutation may be delegated to this worker.
 pub(super) fn with_job_connection<R, Fut, F>(jobs_dir: &Path, operation: F) -> Result<R, String>
 where
     R: Send + 'static,
     Fut: Future<Output = Result<R, String>> + Send + 'static,
     F: FnOnce(Connection) -> Fut + Send + 'static,
 {
-    let _flush_guard = crate::cell_durability::write_guard();
+    let _flush_guard = crate::cell_durability::auxiliary_file_guard(
+        crate::cell_durability::AuxiliaryFile::JobDatabase,
+    );
     let jobs_dir = jobs_dir.to_path_buf();
     std::thread::spawn(move || {
         let _guard = LOCAL_JOB_DB_LOCK

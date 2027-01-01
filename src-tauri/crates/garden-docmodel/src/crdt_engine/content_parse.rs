@@ -308,7 +308,7 @@ fn decode_basic_entities(value: &str) -> String {
 // Markdown (pulldown-cmark standing in for marked.lexer)
 // ---------------------------------------------------------------------------
 
-type MdIter<'a> = pulldown_cmark::OffsetIter<'a>;
+type MdIter<'a> = std::iter::Peekable<pulldown_cmark::OffsetIter<'a>>;
 type Footnotes = HashMap<String, String>;
 
 // TS: /^\s*---\s*\n([\s\S]*?)\n---\s*\n?/ (anchored at string start)
@@ -338,7 +338,9 @@ fn strip_markdown_frontmatter(value: &str) -> String {
 fn markdown_to_tiptap_json(markdown: &str) -> Value {
     let content = strip_markdown_frontmatter(&normalize_newlines(markdown));
     let footnotes = collect_markdown_footnotes(&content);
-    let mut iter = Parser::new_ext(&content, md_options()).into_offset_iter();
+    let mut iter = Parser::new_ext(&content, md_options())
+        .into_offset_iter()
+        .peekable();
     let blocks = md_blocks(&mut iter, &content, &footnotes, None);
     json!({"type": "doc", "content": blocks})
 }
@@ -538,6 +540,13 @@ fn md_list_item(
                 nested.extend(md_list(iter, src, footnotes, start.is_some(), indent + 1.0));
             }
             Event::Start(Tag::Paragraph) => {
+                // GFM loose lists wrap the task marker in a paragraph. Read
+                // it before md_inlines consumes the paragraph as prose.
+                if let Some((Event::TaskListMarker(value), _)) = iter.peek() {
+                    task = true;
+                    checked = *value;
+                    iter.next();
+                }
                 flush_text(&mut buf, &[], &mut inline);
                 inline.extend(md_inlines(iter, src, &[], footnotes, TagEnd::Paragraph));
             }
@@ -1656,6 +1665,37 @@ fn number_to_json(value: f64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_tasks_keep_their_state_in_tight_and_loose_lists() {
+        for gap in ["\n", "\n\n"] {
+            let input = format!("- [ ] Compare covers{gap}- [x] **Count** pages{gap}- Ordinary");
+            let doc = markdown_to_tiptap_json(&input);
+            let items = doc["content"].as_array().unwrap();
+            assert_eq!(items.len(), 3);
+            for (item, checked) in items.iter().zip([false, true]) {
+                assert_eq!(item["attrs"]["listType"], "task");
+                assert_eq!(item["attrs"]["checked"], checked);
+            }
+            assert_eq!(
+                items[0]["content"][0]["content"][0]["text"],
+                "Compare covers"
+            );
+            assert_eq!(items[1]["content"][0]["content"][0]["text"], "Count");
+            assert_eq!(items[2]["attrs"]["listType"], "bullet");
+            assert!(items[2]["attrs"].get("checked").is_none());
+        }
+    }
+
+    #[test]
+    fn markdown_nested_tasks_do_not_change_the_parent() {
+        let doc = markdown_to_tiptap_json("- Exhibit\n  - [X] Index\n\n  - [ ] Compare");
+        let items = doc["content"].as_array().unwrap();
+        assert_eq!(items[0]["attrs"]["listType"], "bullet");
+        assert_eq!(items[1]["attrs"]["indent"], 1);
+        assert_eq!(items[1]["attrs"]["checked"], true);
+        assert_eq!(items[2]["attrs"]["checked"], false);
+    }
 
     #[test]
     fn xml_inline_atoms_preserve_types_attributes_and_literal_text() {

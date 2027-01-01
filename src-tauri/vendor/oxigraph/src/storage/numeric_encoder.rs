@@ -612,6 +612,28 @@ impl From<LiteralRef<'_>> for EncodedTerm {
             }
             _ => None,
         };
+        // Gardend's reader starts each index from the file. Only use
+        // a value encoding if the real decoder returns this RDF term,
+        // including both its lexical form and its datatype. Otherwise
+        // use the ordinary typed literal representation below. Never
+        // change key matching for a store that can open a checkpoint.
+        #[cfg(all(feature = "lexical-memory", not(feature = "rocksdb")))]
+        let native_encoding = native_encoding.filter(|encoded| {
+            // Text and language tags already preserve the RDF term.
+            if datatype == "http://www.w3.org/2001/XMLSchema#string" || literal.language().is_some()
+            {
+                return true;
+            }
+            // All remaining native encodings are self-contained.
+            struct Inline;
+            impl StrLookup for Inline {
+                fn get_str(&self, _: &StrHash) -> Result<Option<String>, StorageError> {
+                    Ok(None)
+                }
+            }
+            matches!(Inline.decode_term(encoded), Ok(Term::Literal(l)) if l.as_ref() == literal)
+        });
+
         match native_encoding {
             Some(term) => term,
             None => {
@@ -731,6 +753,64 @@ impl From<QuadRef<'_>> for EncodedQuad {
             object: quad.object.into(),
             graph_name: quad.graph_name.into(),
         }
+    }
+}
+
+/// Cache short, repeatedly decoded identifiers in one read snapshot only.
+/// A miss checks the store, even on slot collision. Absences and errors
+/// are never remembered. Keep tiny lookups allocation-free.
+#[derive(Default)]
+pub(crate) struct ReadDictionary {
+    requests: std::cell::Cell<u16>,
+    ordered: bool,
+    slots: std::cell::RefCell<Vec<Option<(StrHash, String)>>>,
+}
+
+impl ReadDictionary {
+    pub(crate) fn for_ordering(&mut self) {
+        self.ordered = true;
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        source: &impl StrLookup,
+        key: &StrHash,
+    ) -> Result<Option<String>, StorageError> {
+        let requests = self.requests.get();
+        if requests < 12 {
+            self.requests.set(requests + 1);
+            return source.get_str(key);
+        }
+        // Comparisons revisit many of the same sort keys. Expand only on
+        // a large ORDER BY, with a fixed cap on both slots and string bytes.
+        let hash = key.to_be_bytes();
+        let (i, capacity, max_bytes) = if self.ordered && requests >= 2048 {
+            (
+                usize::from(u16::from_be_bytes([hash[0], hash[1]]) >> 3),
+                8192,
+                128,
+            )
+        } else {
+            if self.ordered {
+                self.requests.set(requests + 1);
+            }
+            (usize::from(hash[0]), 256, 256)
+        };
+        let mut slots = self.slots.borrow_mut();
+        if slots.len() != capacity {
+            slots.clear();
+            slots.resize_with(capacity, || None);
+        }
+        if let Some((known, value)) = &slots[i] {
+            if known == key {
+                return Ok(Some(value.clone()));
+            }
+        }
+        let value = source.get_str(key)?;
+        if let Some(s) = value.as_deref().filter(|s| s.len() <= max_bytes) {
+            slots[i] = Some((*key, s.to_owned()));
+        }
+        Ok(value)
     }
 }
 

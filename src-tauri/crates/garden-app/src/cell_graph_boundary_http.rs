@@ -128,8 +128,25 @@ where
     }
 }
 
-/// The idle clock moves for this request, now and at its end (see `CellLifecycle::admit_request_deferred`).
+/// A bound request marked as background still requires admission,
+/// a verified lease and its normal scopes. Keep the in-flight guard
+/// through EOF or cancellation, but do not restart the idle interval
+/// at either end. Match the hosted GraphCell's exact header value.
+/// Ambiguous or duplicate fields count as foreground activity.
+fn background_request(headers: &axum::http::HeaderMap) -> bool {
+    let mut values = headers.get_all("x-sophia-activity").iter();
+    values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("background"))
+        && values.next().is_none()
+}
+
+/// The idle clock moves for a foreground request at both ends (see `CellLifecycle::admit_request_deferred`).
 fn note_request_activity(state: &LoopbackState, request: &Request) {
+    if background_request(request.headers()) {
+        return;
+    }
     state.lifecycle.note_external_request();
     if let Some(verified) = request
         .extensions()
@@ -148,7 +165,7 @@ pub async fn cell_graph_boundary_middleware(
         return run_with_cell_lease(request, next).await;
     }
     // On a bound cell the activity layer admits a request without moving the idle clock
-    // (`CellLifecycle::admit_request_deferred`): this layer moves it, once the lease is verified. A request whose lease
+    // (`CellLifecycle::admit_request_deferred`): this layer moves it for verified foreground requests. A request whose lease
     // is refused is not activity (2026-12-11: refused requests kept a refusing engine awake).
     // CORS preflight never dispatches a graph operation. Keep it independent
     // of the method-specific ownership catalog even if layer ordering changes.

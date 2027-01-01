@@ -52,11 +52,15 @@ use tower_http::cors::CorsLayer;
 /// 2026-09-17). Same-origin callers (the Vite dev proxy, MCP adapters) never
 /// noticed, which is why the harnesses passed. Keep this list in step with
 /// every `response.headers.get('x-…')` in the frontend.
-pub const EXPOSED_RESPONSE_HEADERS: [&str; 4] = [
+pub const EXPOSED_RESPONSE_HEADERS: [&str; 7] = [
     crate::document_incarnation_store::DOCUMENT_INCARNATION_HEADER,
     crate::graph_record_store::GRAPH_INCARNATION_HEADER,
     "x-next-since",
     "x-user-id",
+    // What a graph archive holds and leaves out, for the page that saves it.
+    crate::loopback_graph_export_routes::ARCHIVE_DOCUMENTS_HEADER,
+    crate::loopback_graph_export_routes::ARCHIVE_STATEMENTS_HEADER,
+    crate::loopback_graph_export_routes::ARCHIVE_FILES_LEFT_OUT_HEADER,
 ];
 
 pub fn loopback_cors_layer() -> CorsLayer {
@@ -124,6 +128,13 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
     let local_door = crate::loopback_door::door_enabled(&state);
     let router = if local_door {
         router.merge(crate::loopback_door::door_router())
+    } else {
+        router
+    };
+    // Hosted reads require a verified cell lease and the cell's private
+    // route marker. The public visitor surface has no protocol access.
+    let router = if local_door || state.cell_graph.is_enabled() {
+        router.merge(crate::loopback_rdf_routes::private_protocol_router())
     } else {
         router
     };
@@ -275,7 +286,7 @@ async fn cell_activity_middleware(
             .into_response();
     }
 
-    // A bound cell's lease layer moves the idle clock once the lease verifies (`cell_graph_boundary_middleware`): a
+    // A bound cell's lease layer moves the idle clock for verified foreground requests (`cell_graph_boundary_middleware`): a
     // request whose lease is refused is not activity.
     let admitted = if state.cell_graph.is_enabled() {
         state.lifecycle.admit_request_deferred()

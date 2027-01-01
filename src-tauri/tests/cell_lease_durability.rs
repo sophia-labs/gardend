@@ -1525,7 +1525,22 @@ async fn terminal_during_bound_but_not_ready_window_refuses_every_api_request() 
         "after loopback bind before readiness completion",
         Duration::from_secs(20),
     ));
+    // The socket is opened by a background task. The main thread may still
+    // be warm-opening the store. Retiring before its next guard can correctly
+    // terminate the process before /health, missing the window under test.
+    // Wait for both sides, in either order, while readiness is still held.
+    assert!(process::wait_for_log(
+        &logs,
+        "bound-not-ready",
+        "stderr",
+        "passed the pre-readiness lease guard",
+        Duration::from_secs(30),
+    ));
     let bound_endpoint = endpoint(&profile);
+    assert!(
+        child.child.try_wait().expect("poll the cell").is_none(),
+        "the held cell exited before retirement"
+    );
     authority.retire(graph);
     assert!(
         wait_for_health_status(&bound_endpoint, "lease_terminal", Duration::from_secs(5),).await,

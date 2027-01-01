@@ -106,6 +106,10 @@ pub mod emporium;
 pub mod files_service;
 pub mod flow_board;
 pub mod flow_board_reconcile;
+/// The memory queue of a graph (`memory/memory-queue.json`): what `remember` appends to and `recall` reads. In this crate
+/// so that the archive import can make a new graph's queue with the queue's own writer.
+pub mod geist_memory_store;
+pub mod graph_archive_export;
 pub mod graph_backup;
 pub mod graph_catalog_store;
 pub mod graph_duplicate_storage;
@@ -193,15 +197,18 @@ pub mod public_request;
 pub use garden_base::rdf;
 #[doc(hidden)]
 pub use garden_base::rdf_authority;
+mod named_graph_algebra;
 pub mod rdf_document_tree;
 pub mod rdf_document_tree_terms;
 pub mod rdf_document_tree_text;
 pub mod rdf_lane_fence;
 pub mod rdf_mcp_inputs;
+mod rdf_pages;
 pub mod rdf_query_service;
 pub mod rdf_record_materializer;
 pub mod rdf_seed_service;
 pub mod rdf_service;
+mod rdf_update_targets;
 #[doc(hidden)]
 pub use garden_store::rdf_store_service;
 pub mod rdf_wire_materializer;
@@ -229,6 +236,7 @@ pub mod semantic_models;
 pub mod semantic_search_projection;
 pub mod sparql_admission;
 pub mod sparql_cursor;
+pub mod sparql_protocol;
 #[doc(hidden)]
 pub use garden_base::storage_atomic;
 #[doc(hidden)]

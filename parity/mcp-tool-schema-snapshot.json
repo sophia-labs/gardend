@@ -421,7 +421,7 @@
     },
     "rdf_load": {
       "required": ["data", "format", "graphId"],
-      "properties": ["baseIri", "data", "format", "graphId", "targetGraphIri"]
+      "properties": ["baseIri", "data", "format", "graphId", "preserveGraphs", "rejectNormalizedLiterals", "targetGraphIri"]
     },
     "rdf_dump": {
       "required": ["format", "graphId"],

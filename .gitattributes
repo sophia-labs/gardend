@@ -1,0 +1,3 @@
+# Keep built service bundles and vendored code out of GitHub's language stats.
+services/** linguist-generated
+src-tauri/vendor/** linguist-vendored

@@ -70,17 +70,23 @@ the graph, a fingerprint of the exact query text and of the caller's dataset,
 the next offset, the page size and the store revision. Send the same query
 with `cursor` (MCP argument, or the `cursor` field of the HTTP query body) for
 the next page, which also reports its `offset`; the last page has no `next`. (The MCP tools `sparql_query` and `query_graph` answer W3C SPARQL JSON and name this key `nextCursor`; the HTTP routes keep `next`.)
-The page size is the cursor's, never above the caller's ceiling (a public
-visitor still gets 1,000 rows a page). A page is evaluated with the query as
-written, skipping the earlier solutions without materializing them; the
-server never injects an `ORDER BY` (sorting would materialize the whole
-answer on every page), so without one pages follow Oxigraph's evaluation
-order, which is deterministic for an unchanged store. Add your own `ORDER BY`
-when the order matters. A cursor that does not verify (edited, made up, or
-issued before the cell restarted) or that belongs to another query is refused
-with 400; one issued before any write to the graph is refused as stale with
-409: re-run the query from the start. Revisions and the signing key live in
-memory, so cursors do not survive a cell restart.
+Without an explicit request the cursor carries forward its page size. The
+current caller's ceiling always applies (by default 1,000 rows per public
+page). The cursor authenticates a position and the visible dataset, never
+a role. A visitor with identical visibility can continue an owner's page
+without reading a private page file or bookmark. A different mask
+invalidates the handoff. The [named graph page reader](rdf-pages.md)
+can seek to a saved physical key for an exact subset of SELECT queries.
+Otherwise Garden skips the earlier solutions. The server does not add a
+sort. Supply a complete `ORDER BY` when the order matters. Queries with
+volatile expressions have no cross-request stability guarantee.
+
+An invalid cursor or one from a different query receives 400. A stale
+revision receives 409. Start again on either response. On disk-backed
+graphs the revision includes commits, bulk ingests and visibility. Garden
+checks it again after a continuation read. The signing key and revision
+are process-local. Cursors expire when the cell restarts. A missing cache
+entry alone never invalidates a cursor.
 
 `ensure_graph_store_seeded` may perform an incidental projection repair before
 a read. It precisely calls `mark_rdf_store_written` after a successful reseed.

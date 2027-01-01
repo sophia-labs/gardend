@@ -150,6 +150,106 @@ function errorResponse(description) {
   }
 }
 
+// W3C SPARQL Protocol §2.1. POST requests carry the query in the body.
+// A form can also supply dataset parameters in the body.
+function describeProtocol(operation, method) {
+  const iriList = { type: 'array', items: { type: 'string', format: 'iri' }, maxItems: 1024 }
+  const dataset = { 'default-graph-uri': iriList, 'named-graph-uri': iriList }
+  const query = { type: 'string', minLength: 1 }
+  operation.description =
+    'Private local SPARQL query on one Garden. The protocol dataset replaces FROM and FROM NAMED. ' +
+    'Use Accept to choose a result format. Results exceeding the server row limit or 16 MiB are refused.'
+  for (const [name, schema] of Object.entries(dataset)) {
+    operation.parameters.push({
+      name, in: 'query', style: 'form', explode: true, schema,
+      description: 'Repeat for each graph. A form may also supply these parameters in its body.',
+    })
+  }
+  if (method === 'get') {
+    operation.description += ' A GET without parameters returns the service description in RDF.'
+    operation.parameters.push({ name: 'query', in: 'query', schema: query })
+  } else {
+    operation.requestBody = {
+      required: true,
+      content: {
+        'application/sparql-query': { schema: query },
+        'application/x-www-form-urlencoded': {
+          schema: { type: 'object', required: ['query'], properties: { query, ...dataset } },
+          encoding: Object.fromEntries(Object.keys(dataset).map(name => [name, { style: 'form', explode: true }])),
+        },
+      },
+    }
+  }
+  const text = { schema: { type: 'string' } }
+  operation.responses[200] = {
+    description: 'Complete solution table or boolean for SELECT or ASK, RDF for CONSTRUCT or DESCRIBE',
+    content: {
+      'application/sparql-results+json': { schema: { type: 'object' } },
+      'application/sparql-results+xml': text,
+      'text/csv': text,
+      'text/tab-separated-values': text,
+      'application/n-triples': text,
+      'text/turtle': text,
+      'application/rdf+xml': text,
+    },
+  }
+  for (const [status, reason] of Object.entries({
+    401: 'Missing authorization',
+    406: 'No acceptable result representation',
+    413: 'Request exceeds 1 MiB',
+    415: 'Unsupported POST media type or charset',
+    422: 'Result exceeds the row or byte limit',
+    503: 'Query capacity exhausted',
+    504: 'Query deadline elapsed',
+  })) {
+    if (method === 'post' || status !== '415') operation.responses[status] = errorResponse(reason)
+  }
+}
+
+function describeGraphRead(operation) {
+  operation.description = 'Read one graph from the local store. Set exactly one of graph or default. HEAD returns the same headers without a body.'
+  operation.parameters.push(
+    { name: 'graph', in: 'query', schema: { type: 'string', format: 'iri' } },
+    { name: 'default', in: 'query', allowEmptyValue: true, schema: { type: 'string', maxLength: 0 } },
+  )
+  const text = { schema: { type: 'string' } }
+  operation.responses[200] = {
+    description: 'A complete graph, possibly empty',
+    content: { 'application/n-triples': text, 'text/turtle': text, 'application/rdf+xml': text },
+  }
+  for (const [status, reason] of Object.entries({
+    401: 'Missing authorization',
+    404: 'No graph by this name',
+    406: 'No acceptable RDF representation',
+    413: 'Request exceeds 1 MiB',
+    422: 'Graph exceeds the row or byte limit',
+    503: 'Query capacity exhausted',
+    504: 'Query deadline elapsed',
+  })) operation.responses[status] = errorResponse(reason)
+}
+
+// One route, two formats: `trig` (the default) answers 202 with a finished job whose result is the TriG text;
+// `archive` answers 200 with the graph archive itself, the .tar.gz that POST /graphs/import reads.
+function describeGraphExport(operation) {
+  operation.description = 'Export one graph. format "trig" (the default) records a finished job whose result holds the graph\'s statements as TriG, for other tools. format "archive" returns the graph archive that POST /graphs/import reads, as the response body: the workspace, every live document, and the graph\'s statements, among them the graph\'s memories (each live memory is a mnemo:Memory row; the import makes the new graph\'s memory queue from the rows, so recall, care and remember work there, with the same numbers). Not in an archive: attached files, images, the contents of documents in the Trash, restore points, document history, archived memories, a document whose content is in its record and in no Y.Doc (the documents that list archived memories are such, and a document saved as a file with no Y.Doc; the response counts them in x-sophia-archive-documents-left-out and the import warns of them by name), the memories of a witness (filed under an observer), and the reserved graphs the import refuses (the memory projection, which backfill_memory_projection rebuilds on the new graph from its queue: run it once after the import, before the first remember there, because run after one it files that memory in the projection a second time; salience, song, agent sessions and every other :projection:* and :ledger:* graph, which nothing rebuilds). The archive\'s manifest.json counts and names what was left out (left_out) and says what travels inside the Y.Docs without being a statement (carried.notes: the titles of documents in the Trash, comments). These archives are for POST /graphs/import, which makes a new graph; they are not an input for graph.restoreArchive, which follows another contract and restores no memory queue. A limit of that import: a care or archive_memories in the new graph while its statements are still being loaded can leave a memory row that the graph\'s memory queue does not agree with; recall stays right and the next remember, care or archive_memories there writes the rows again from the queue, but an archive exported from the new graph before that can lose that memory, or bring back one that was archived, in a copy made of it. One archive export of a graph runs at a time. Both formats need the scopes graphs.export and rdf.dump.'
+  operation.responses[202].description = 'format "trig" (or none): the finished export job; read its result at /graphs/jobs/{job_id}/result'
+  operation.responses[200] = {
+    description: 'format "archive": the graph archive, a gzip-compressed tar named {graph_id}.tar.gz',
+    headers: {
+      'Content-Disposition': { schema: { type: 'string' } },
+      'x-sophia-archive-documents': { schema: { type: 'integer', minimum: 0 }, description: 'Documents in the archive' },
+      'x-sophia-archive-statements': { schema: { type: 'integer', minimum: 0 }, description: 'Statements in the archive' },
+      'x-sophia-archive-files-left-out': { schema: { type: 'integer', minimum: 0 }, description: 'Attached files and images the graph holds that the archive leaves out' },
+      'x-sophia-archive-documents-left-out': { schema: { type: 'integer', minimum: 0 }, description: 'Live documents the archive leaves out because their content is in no Y.Doc; the manifest names them (left_out.documents_without_ydoc)' },
+      'x-sophia-archive-sha256': { schema: { type: 'string' }, description: 'SHA-256 of the archive bytes' },
+    },
+    content: { 'application/gzip': { schema: { type: 'string', format: 'binary' } } },
+  }
+  operation.responses[404] = errorResponse('No graph by this id')
+  operation.responses[409] = errorResponse('format "archive": an archive of this graph is being exported already; nothing was started')
+  operation.responses[422] = errorResponse('format "archive": the graph cannot be an archive that POST /graphs/import reads whole: it is past the import\'s bounds (20,000 files, 500 MiB unpacked, 500 MiB compressed), a live document has an id over 96 characters, or a named graph holds statements the import refuses. The message names the cause; nothing was exported')
+}
+
 function addOperation(paths, route) {
   const method = route.method.toLowerCase()
   const key = routeKey(route)
@@ -231,6 +331,9 @@ function addOperation(paths, route) {
     operation.parameters.push(...queryParametersByRoute[key])
   }
 
+  if (route.path === '/api/rdf/{graph_id}/data') describeGraphRead(operation)
+  if (key === 'POST /graphs/{graph_id}/export') describeGraphExport(operation)
+  if (route.path === '/api/rdf/{graph_id}/sparql') describeProtocol(operation, method)
   paths[route.path][method] = operation
 }
 
@@ -417,6 +520,15 @@ const components = {
         title: { type: 'string' },
         description: { type: ['string', 'null'] },
       },
+    },
+    GraphExportRequest: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['trig', 'archive'], default: 'trig' },
+        include_artifacts: { type: 'boolean', default: false, description: 'Must be false: neither format carries attached files.' },
+        includeArtifacts: { type: 'boolean', default: false },
+      },
+      additionalProperties: true,
     },
     GraphDuplicateRequest: {
       type: 'object',
@@ -1195,6 +1307,19 @@ const components = {
         warnings: { type: 'array', items: { type: 'string' } },
       },
     },
+    RdfLoadReceipt: {
+      type: 'object',
+      required: ['ok', 'quadCount'],
+      properties: {
+        ok: { type: 'boolean' },
+        quadCount: { type: 'integer', description: 'Total quads in the store after the load.' },
+        datasetMode: { type: 'boolean', description: 'Present and true for preserveGraphs.' },
+        checkedLiterals: {
+          type: 'integer', minimum: 0,
+          description: 'Parsed literal occurrences verified before the load. Present for rejectNormalizedLiterals.',
+        },
+      },
+    },
     RdfLoadRequest: {
       type: 'object',
       required: ['graphId', 'data', 'format'],
@@ -1204,6 +1329,14 @@ const components = {
         format: { type: 'string' },
         baseIri: { type: 'string' },
         targetGraphIri: { type: 'string' },
+        preserveGraphs: {
+          type: 'boolean', default: false,
+          description: 'Keep each quad in its supplied graph, including the default. Omit targetGraphIri.',
+        },
+        rejectNormalizedLiterals: {
+          type: 'boolean', default: false,
+          description: 'Refuse the entire load if storage would change a parsed literal.',
+        },
       },
     },
     RdfDumpRequest: {
@@ -1223,6 +1356,14 @@ const components = {
         format: {
           type: ['string', 'null'],
           description: 'Optional RDF MIME type override such as text/turtle or application/trig.',
+        },
+        preserveGraphs: {
+          type: 'boolean', default: false,
+          description: 'Keep each quad in its supplied graph, including the default.',
+        },
+        rejectNormalizedLiterals: {
+          type: 'boolean', default: false,
+          description: 'Refuse the entire load if storage would change a parsed literal.',
         },
       },
       additionalProperties: true,

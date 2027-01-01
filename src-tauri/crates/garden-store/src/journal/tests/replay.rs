@@ -292,6 +292,52 @@ fn hand_batch(first: u64, records: &[Record<'_>]) -> Batch {
 }
 
 #[test]
+fn replayed_markers_occupy_sequences_without_requiring_another_checkpoint() {
+    let dir = temp_dir("replay-clean-marker");
+    let root = temp_dir("replay-clean-marker-profile");
+    let sink = open_sink(&dir);
+    let fence = Fence::new(0, "test-holder");
+    sink.append(&fence, &hand_batch(1, &[Record::remove("old")]))
+        .unwrap();
+    sink.append(
+        &fence,
+        &hand_batch(2, &[Record::Checkpoint { watermark: 1 }]),
+    )
+    .unwrap();
+    let after = JournalSeq(1);
+    let report = replay(&*sink, after, &Appliers::for_profile(&root), 1).unwrap();
+    assert_eq!(report.effect_bytes, 0);
+    assert_eq!(report.applied_through, JournalSeq(2));
+
+    let journal = start(sink.clone(), 0, fast_config());
+    journal.resume_replayed(after, &report).unwrap();
+    let cut = journal.checkpoint_cut().unwrap();
+    assert_eq!(cut.sealed, JournalSeq(2));
+    assert_eq!(cut.effects, after);
+    // An idempotent delete can leave every byte identical. It still
+    // counts as an effect, both in this process and after another boot.
+    assert_eq!(
+        journal.append(&[Record::remove("absent")]).unwrap(),
+        JournalSeq(3)
+    );
+    let cut = journal.checkpoint_cut().unwrap();
+    assert_eq!(cut.effects, JournalSeq(3));
+    journal.seal_and_ship(Duration::from_secs(10)).unwrap();
+    journal.shutdown();
+
+    let report = replay(&*sink, after, &Appliers::for_profile(&root), 1).unwrap();
+    assert!(report.effect_bytes > 0);
+    let next = start(sink.clone(), 0, fast_config());
+    next.resume_replayed(after, &report).unwrap();
+    let cut = next.checkpoint_cut().unwrap();
+    assert_eq!(cut.sealed, JournalSeq(3));
+    assert_eq!(cut.effects, JournalSeq(3));
+    next.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn replay_refuses_to_cross_an_ingest_barrier() {
     let dir = temp_dir("replay-ingest");
     let sink = open_sink(&dir);
