@@ -225,6 +225,10 @@ service lends its curated `cow_*` tools this way:
   not started (`state: "unavailable"`, `reason`). `/self-host.json` carries the
   reason, and the proxy answers its requests with 503
   `{"ok": false, "code": "service_unavailable", "error": "<reason>"}`.
+- **Turned off.** A service that is off for this profile (`gardend service
+  disable`, or `autostart: false` in its manifest) and not running answers 503
+  with the code `service_not_enabled` and no `Retry-After`. One that is on and
+  not up yet answers `service_not_ready` with `Retry-After`.
 - **Stop.** A service runs in a process group of its own. `POST .../stop`, and
   `gardend`'s own exit (SIGTERM, Ctrl-C), send SIGTERM to the whole group and
   SIGKILL to whatever is left 8 s later. `gardend` stops its services first,
