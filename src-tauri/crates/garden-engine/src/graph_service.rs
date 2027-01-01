@@ -61,7 +61,6 @@ pub struct UpdateGraphMetadataInput {
     pub description: Option<String>,
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn list_graphs(app: AppHandle) -> Result<Vec<GraphRecord>, String> {
     list_graphs_service(&app).map_err(AppError::message)
 }
@@ -295,7 +294,6 @@ pub fn repair_published_graph_projections_best_effort(app: &AppHandle, graph: &G
     }
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn create_graph(app: AppHandle, input: CreateGraphInput) -> Result<GraphRecord, String> {
     create_graph_service_async(&app, input)
         .await
@@ -761,11 +759,7 @@ fn soft_delete_graph_service_with_lease(
 /// Controlled test seam: execute the real lifecycle bodies while the test
 /// holds their existing exclusive lease, so waiting public admissions resume
 /// only after an actual hard delete and same-ID recreation.
-#[cfg(all(
-    any(test, feature = "test-support"),
-    feature = "headless",
-    not(feature = "desktop")
-))]
+#[cfg(all(any(test, feature = "test-support"), feature = "headless"))]
 pub fn replace_graph_under_test_lease(
     app: &AppHandle,
     graph_id: &str,
@@ -974,7 +968,7 @@ fn finish_soft_delete_after_canonical_tombstone(
     }))
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod lifecycle_serialization_tests {
     use super::*;
     use crate::app_runtime::Manager;

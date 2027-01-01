@@ -5,16 +5,7 @@ use crate::{
     storage::{read_json, write_secret_json},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-};
-
-/// One-time flag set when `read_and_recover` reverts a pending toggle.
-/// The frontend consumes it at boot via `consume_hosted_mode_recovery_flag`
-/// to display a "setup didn't complete" toast, then it stays cleared for
-/// the lifetime of the process.
-static PENDING_RECOVERY_FLAG: AtomicBool = AtomicBool::new(false);
+use std::path::PathBuf;
 
 const HOSTED_MODE_CONFIG_FILE: &str = "hosted-mode-config.json";
 const SCHEMA_VERSION: u32 = 1;
@@ -100,55 +91,9 @@ pub fn read_and_recover(app: &AppHandle) -> Result<(HostedModeConfig, bool), Str
             updated_at: timestamp(),
         };
         write_secret_json(&path, &recovered)?;
-        PENDING_RECOVERY_FLAG.store(true, Ordering::Release);
         return Ok((recovered, true));
     }
     Ok((config, false))
-}
-
-/// Frontend-facing one-time read of the recovery flag. Returns the
-/// previous value and clears it. After the first call, subsequent calls
-/// return false.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn consume_hosted_mode_recovery_flag() -> bool {
-    PENDING_RECOVERY_FLAG.swap(false, Ordering::AcqRel)
-}
-
-pub fn write_config(
-    app: &AppHandle,
-    mode: RuntimeMode,
-    pending: bool,
-) -> Result<HostedModeConfig, String> {
-    let path = config_path(app)?;
-    let config = HostedModeConfig {
-        schema_version: SCHEMA_VERSION,
-        mode,
-        pending,
-        updated_at: timestamp(),
-    };
-    write_secret_json(&path, &config)?;
-    Ok(config)
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SetHostedModeConfigInput {
-    pub mode: RuntimeMode,
-    #[serde(default)]
-    pub pending: bool,
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn get_hosted_mode_config(app: AppHandle) -> Result<HostedModeConfig, String> {
-    let (config, _) = read_and_recover(&app)?;
-    Ok(config)
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn set_hosted_mode_config(
-    app: AppHandle,
-    input: SetHostedModeConfigInput,
-) -> Result<HostedModeConfig, String> {
-    write_config(&app, input.mode, input.pending)
 }
 
 #[cfg(test)]

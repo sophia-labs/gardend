@@ -5,8 +5,8 @@ warm Rust build for the version of Garden you are working on and does the rest o
 
 ```text
 scripts/buildbox build [--release]   build the headless gardend; stdout is the binary's path, nothing else
-scripts/buildbox check [-p crate] [--desktop] [cargo args...]
-                                     cargo check --keep-going (all errors in one run); --desktop checks the desktop build
+scripts/buildbox check [-p crate] [cargo args...]
+                                     cargo check --keep-going (all errors in one run)
 scripts/buildbox test [filter...]    headless lib tests of every workspace crate; with no filter, the whole battery shaped
                                      like CI. `-p crate` / `--package crate` in the arguments runs that crate alone
 scripts/buildbox gate                cargo fmt --all --check, cargo check, the tripwires, the battery, the build
@@ -49,8 +49,7 @@ as CI does). A test that opens a macOS Keychain prompt (the provider-key tests) 
 
 `buildbox test -p <crate>` (or `--package`) runs that crate's lib tests alone. It does not add `--workspace`, because cargo
 lets `--workspace` silently override `-p`: the whole tree would compile and run while you believed one crate did.
-`buildbox check -p <crate>` is the quick compile loop for one crate; run `buildbox check --desktop` once at the end of a
-change that moves a Tauri command, because only the desktop build compiles the handler list.
+`buildbox check -p <crate>` is the quick compile loop for one crate.
 
 ## Keeping it warm
 

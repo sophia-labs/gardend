@@ -36,7 +36,7 @@ pub fn loopback_manifest_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(profile_dir(app)?.join(LOOPBACK_MANIFEST_FILE))
 }
 
-/// Hashed client tokens (`gardend token ...`, the desktop token commands).
+/// Hashed client tokens (`gardend token ...`).
 pub const LOOPBACK_CLIENT_TOKENS_FILE: &str = "loopback-client-tokens.json";
 pub const LOOPBACK_AUDIT_LOG_FILE: &str = "loopback-audit.jsonl";
 

@@ -26,17 +26,15 @@ Members are internal: `publish = false`, `license.workspace = true`, and the fir
 - A dependency that a member pins more tightly than the workspace keeps its own line, with a comment saying why
   (`garden-ledger` pins `serde_json_canonicalizer = "=0.3.2"`).
 
-## The two features
+## The feature
 
-- Every member declares `desktop` and `headless`, even when both are empty. Then `scripts/buildbox test -p <crate>` works
+- Every member declares `headless`, even when it is empty. Then `scripts/buildbox test -p <crate>` works
   unchanged, because buildbox builds with `--no-default-features --features headless`.
-- Members have **no** `default` features. Only the root has `default = ["desktop"]`.
-- Members **forward** features downward and never hard-code them on a member dependency:
-  `headless = ["garden-store/headless", ...]`, `desktop = ["dep:tauri", "garden-store/desktop", ...]`. A hard-coded
-  `features = ["headless"]` on a member dependency would compile `cfg(not(feature = "desktop"))` code in one crate and
-  `cfg(feature = "desktop")` code in another inside the same desktop binary.
+- Members have **no** `default` features. Only the root has `default = ["headless"]`.
+- Members **forward** the feature downward and never hard-code it on a member dependency:
+  `headless = ["garden-store/headless", ...]`.
 - The root keeps its feature list and forwards it to the member that faces the callers.
-- `app_runtime.rs` keeps its `compile_error!` when neither feature is on; a member built without a feature refuses to compile.
+- `app_runtime.rs` keeps its `compile_error!` when the feature is off; a member built without a feature refuses to compile.
 - `garden-ledger` has no features and is excluded from the workspace-wide lib run (`--exclude garden-ledger`); it has its own
   step in the gate.
 
@@ -79,7 +77,7 @@ known, separate item.)
    compile, unless the build variable `GARDEN_RELEASE_TESTS` is set. Only the two `cargo test --release` steps of `Dockerfile.gardend` set it.
 2. The root's resolved feature graph, dev edges included, never contains `test-support`:
    `cargo tree -p garden --no-default-features --features headless -e features,normal,dev | grep -F '"test-support"'` prints
-   nothing (and the same for `--features desktop`).
+   nothing.
 3. A test in the top crate asserts the fast-fsync constant is on, so it fails loudly if the switch did not reach its test binary.
 
 `scripts/check-test-support.sh` runs 2, and checks for 1 as soon as any member declares a `test-support` feature (it fails if
@@ -119,18 +117,16 @@ that crate lacks the line). `buildbox gate` and CI run it. Tripwire 3 is `fast_f
 
 ```bash
 scripts/buildbox check -p <crate>        # compile one crate, with --keep-going
-scripts/buildbox check --desktop         # once, after moving a Tauri command (only the desktop build compiles the handler list)
 scripts/buildbox test -p <crate>         # that crate's lib tests alone (--workspace would silently override -p)
 scripts/buildbox gate                    # fmt --all, check, tripwires, every crate's lib tests, the build
 ```
 
 ## garden-app: the layer that faces a caller (S3)
 
-`garden-app` holds every module that answers a caller: the loopback routes and server, the MCP services, the Tauri runtime,
+`garden-app` holds every module that answers a caller: the loopback routes and server, the MCP services, the boot (`tauri_runtime`),
 the observatory, `crdt_engine`'s executor side. It depends on `garden-engine` and re-exports every engine module
 (`#[doc(hidden)] pub use garden_engine::x;` in its `lib.rs`), so `crate::x` keeps working for the app's own code. The root
-`garden` package depends on both: the app for the facade, the engine for the 32 `#[tauri::command]`s that still live there
-(`tauri::generate_handler!` needs the command's own path, which a `pub use` does not carry).
+`garden` package depends on both: the app for the facade, the engine for what the facade re-exports from it.
 
 - **Dependency direction.** The engine never names an app module, not even through a re-export facade. `modgraph.py` resolves a
   path through a `pub use` to where the item lives, so it cannot see such an edge; `check -p garden-engine` can.
@@ -162,7 +158,7 @@ ids, clock, errors, paths, runtime config, telemetry, storage format and atomic 
   - Store and base modules keep the same module paths, so test names and the gate's `--skip` and `--exact` filters are unchanged.
 - **Widened visibility.** 116 `pub(super)` items in the moved files are `pub`, because a parent that moved up can no longer
   see them.
-- **Features.** Base and store declare `desktop`, `headless` and `test-support`, each forwarding to the crate below. The engine's
+- **Features.** Base and store declare `headless` and `test-support`, each forwarding to the crate below. The engine's
   `test-support` is the union (`garden-base/test-support`, `garden-store/test-support`, `rsa`), and the engine's and app's
   dev-dependencies turn it on.
 - **Tripwire 1 lives in `garden-base`.** The engine no longer carries it. Two `cargo test --release` steps of

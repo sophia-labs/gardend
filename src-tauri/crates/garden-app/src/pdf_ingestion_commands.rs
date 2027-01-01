@@ -11,13 +11,11 @@ use crate::{
     profile_service::ensure_profile,
 };
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_docling_runtime_status(app: AppHandle) -> Result<DoclingRuntimeStatus, String> {
     ensure_profile(&app)?;
     docling_runtime_status(&app)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_pdf_ingestion_pipeline_status(
     app: AppHandle,
 ) -> Result<PdfIngestionPipelineStatus, String> {
@@ -25,7 +23,6 @@ pub fn get_pdf_ingestion_pipeline_status(
     pdf_ingestion_pipeline_status(&app)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn set_pdf_ingestion_pipeline_config(
     app: AppHandle,
     input: PdfIngestionPipelineConfigInput,
@@ -34,7 +31,6 @@ pub fn set_pdf_ingestion_pipeline_config(
     set_pdf_ingestion_pipeline_config_impl(&app, input)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn list_ingestion_approaches(
     app: AppHandle,
 ) -> Result<Vec<IngestionApproachDescriptor>, String> {
@@ -43,7 +39,6 @@ pub fn list_ingestion_approaches(
     Ok(ingestion_approach_catalog(Some(&docling_status)))
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn prepare_docling_runtime(app: AppHandle) -> Result<DoclingRuntimeStatus, String> {
     ensure_profile(&app)?;
     prepare_docling_runtime_impl(&app)

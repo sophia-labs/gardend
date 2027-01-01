@@ -48,7 +48,6 @@ the family on a Mac from the root of Gardend, use an empty directory.
 dest=$(mktemp -d)
 swift shell/make-icon.swift --family ../shrubbery/design/engraving/impressions "$dest"
 cp "$dest"/shell/* shell/src-tauri/icons/
-cp "$dest"/desktop/* src-tauri/icons/
 ```
 
 The generator also writes the web tiles under `web/`. The Mac image has its

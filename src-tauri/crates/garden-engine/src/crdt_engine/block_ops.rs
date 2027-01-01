@@ -1448,7 +1448,7 @@ async fn document_context(
     // Only gateway-fronted cells (`GARDEN_SELF_HEAL_GRAPHS=1`) get the
     // stricter ghost-vs-typo distinction. See
     // `document_paths::self_heal_missing_document`.
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     if crate::runtime_config::self_heal_graphs_enabled()
         && !crate::document_paths::document_dir(&graph_dir, document_id)?
             .join("document.json")

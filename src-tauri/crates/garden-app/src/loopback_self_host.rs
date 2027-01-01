@@ -90,17 +90,11 @@ fn env_value(name: &str) -> Option<String> {
 
 /// The directory of the running gardend binary, symlinks resolved (a package
 /// manager's `bin/gardend` link points into the folder that carries `ui/`).
-/// Only the headless binary looks here: the desktop app ships its own UI.
 #[cfg(feature = "headless")]
 pub fn binary_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     exe.parent().map(Path::to_path_buf)
-}
-
-#[cfg(not(feature = "headless"))]
-pub fn binary_dir() -> Option<PathBuf> {
-    None
 }
 
 /// Self-host configuration of one loopback server. `Default` is "off".

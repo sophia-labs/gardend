@@ -43,9 +43,9 @@ use tower_http::cors::CorsLayer;
 /// Response headers a cross-origin caller must be able to READ. A browser
 /// hides every non-safelisted response header from script unless the server
 /// names it in `Access-Control-Expose-Headers`; `CorsLayer::very_permissive()`
-/// handles the preflight and credentials but exposes nothing. The packaged
-/// desktop app (origin `tauri://localhost`) fetches the loopback cross-origin,
-/// so without this list `x-document-incarnation` and `x-graph-incarnation`
+/// handles the preflight and credentials but exposes nothing. The old
+/// desktop app (origin `tauri://localhost`) fetched the loopback cross-origin,
+/// and without this list `x-document-incarnation` and `x-graph-incarnation`
 /// were sent and never seen: every live snapshot read as unfenced, the
 /// activation cache filled with fence-less records, and the third click
 /// quarantined the document ("Offline cache cannot be safely fenced",
@@ -84,7 +84,7 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
     // binds 0.0.0.0 (see loopback_server) and sits behind the platform-next
     // gateway, which terminates auth and ACLs upstream. The permissive CORS
     // here is acceptable because access control is enforced by the gateway,
-    // and the local desktop app reaches the same surface over 127.0.0.1.
+    // and a local gardend answers on 127.0.0.1.
     //
     // Self-host (only while a self-host knob is set; never in hosted cells):
     // CORS answers only the origins the server accepts anyway (loopback,
@@ -160,9 +160,7 @@ pub(super) fn loopback_router(state: Arc<LoopbackState>) -> Router {
 
     // Observatory Capture cell spine (Phase 1): normalizes the
     // gateway-forwarded `x-sophia-capture-identity` header into request
-    // scope, ONLY on requests that already pass the loopback token gate. Not
-    // wired in the desktop build — `capture_event`/CaptureIdentity are
-    // headless-only (this cell-shaped testimony has no desktop counterpart).
+    // scope, ONLY on requests that already pass the loopback token gate.
     #[cfg(feature = "headless")]
     let router = router.layer(middleware::from_fn_with_state(
         capture_identity_state,

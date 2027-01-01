@@ -1,37 +1,22 @@
 [package]
 name = "garden"
 version.workspace = true
-description = "Garden — local-first native knowledge-graph desktop"
+description = "gardend, the engine of Sophia: a local-first knowledge-graph server"
 authors = ["Veronica Chambers"]
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
-# `garden` (src/main.rs) is the desktop GUI app and the only [[bin]]. The
-# headless cell is an [[example]] (`examples/gardend.rs`), NOT a [[bin]]:
-# tauri-cli's bundler copies EVERY manifest [[bin]] into the .app, so a second
-# bin that a default desktop build never compiles makes bundling fail with
-# `failed to copy binary ... gardend does not exist`. Examples are invisible to
-# the bundler. default-run pins the GUI for `cargo run`.
-default-run = "garden"
-
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
 name = "garden_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
-# The desktop GUI app — the sole [[bin]], so tauri-cli's bundler bundles only it.
-[[bin]]
-name = "garden"
-path = "src/main.rs"
-
-# The headless gardend cell. An [[example]] (not a [[bin]]) so the desktop
-# bundler ignores it; still a real, named `gardend` binary. Built explicitly:
+# gardend. An [[example]] and not a [[bin]] because the old desktop app was the package's [[bin]]; CI, the releases and
+# scripts/buildbox name it so, and its path is target/<profile>/examples/gardend.
 #   cargo build --release --no-default-features --features headless --example gardend
-# Output: target/release/examples/gardend. required-features keeps `cargo build
-# --examples` (desktop) from compiling it (env_logger is headless-gated).
 [[example]]
 name = "gardend"
 path = "examples/gardend.rs"
@@ -65,7 +50,6 @@ repository = "https://github.com/sophia-labs/gardend"
 # Without this, `cargo test -p <member>` would resolve a smaller feature set than the workspace (serde_json without
 # `preserve_order`, say) and the crate's tests would run on different behaviour than production.
 [workspace.dependencies]
-tauri-build = { version = "2.5.6", features = [] }
 # The object plane (src/durable_plane/object/) names every checkpoint object by
 # its BLAKE3 hash and compresses objects with zstd. Both are already built into
 # gardend (blake3 through garden-ledger, zstd through zip's default features);
@@ -140,9 +124,6 @@ sha2 = "0.10"
 # default features: the keys arrive as JWK (n, e) components, so the PEM
 # parsers are not needed, and the RSA maths is the `ring` already in the tree.
 jsonwebtoken = { version = "9.3.1", default-features = false }
-tauri = { version = "2.10.3", default-features = false, features = [] }
-tauri-plugin-log = "2"
-tauri-plugin-opener = "2"
 env_logger = "0.11"
 ulid = "1.2"
 aws-config = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
@@ -171,21 +152,14 @@ proptest = "1"
 tower = { version = "0.5", features = ["util"] }
 rsa = "0.9"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
-objc2 = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 # macOS Keychain lookup for provider API keys (local_provider_keys::resolve_provider_key).
 # Already in the lock via the TLS stack; declared directly for the passwords API.
 security-framework = "3"
 
 [features]
-default = ["desktop"]
-# Desktop app: real Tauri runtime (wry webview) + desktop-only plugins.
-# The root forwards both features to garden-engine (which has the real dependency lists), so a build of the root and a
-# build of the engine alone resolve the engine identically and compile it once. The root keeps what `run()` and build.rs
-# use itself.
-desktop = ["garden-app/desktop", "dep:tauri", "dep:tauri-build", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
-# Headless cell (gardend): native managed-state/runtime facade; no Tauri or GUI.
-# Build with: cargo build --no-default-features --features headless --example gardend
+# One feature, always on: gardend. It keeps its name because CI, the releases and every build command say it.
+default = ["headless"]
 headless = [
   "garden-app/headless",
   "dep:env_logger",
@@ -195,13 +169,9 @@ headless = [
   "dep:aws-smithy-http-client",
 ]
 
-[build-dependencies]
-tauri-build = { workspace = true, optional = true }
-
 [dependencies]
-# Everything the app is: the root is the thin shell (`run()`, the public facade, the Tauri build). Its features forward to
-# garden-app, which forwards them to the engine. The root names the engine only for the Tauri commands that still live there
-# (a command's `__cmd__` macro is not carried by a re-export).
+# Everything gardend is: the root is a thin shell (the public facade). Its feature forwards to garden-app, which forwards
+# it to the engine.
 garden-app = { path = "crates/garden-app", default-features = false }
 garden-engine = { path = "crates/garden-engine", default-features = false }
 # The pure document model (minimal edits, block contract, markdown and HTML), a leaf crate.
@@ -242,9 +212,6 @@ shacl_ir.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
 jsonwebtoken.workspace = true
-tauri = { workspace = true, optional = true }
-tauri-plugin-log = { workspace = true, optional = true }
-tauri-plugin-opener = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }
 ulid = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
@@ -289,13 +256,6 @@ rsa.workspace = true
 # y-websocket client (already in the lock through axum's ws).
 tokio-tungstenite.workspace = true
 
-# macOS-only: runtime title-bar style tweaks (transparent titlebar / hidden
-# title / full-size content view) for the Minimal window mode, applied live via
-# NSWindow from the desktop-only `window_settings` module. Present transitively
-# through Tauri on macOS; declared directly so window_settings.rs can call it.
-# The headless `gardend` cell does not use it (window_settings is desktop-gated).
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2.workspace = true
 security-framework.workspace = true
 
 # Oxigraph 0.5.9 with the write tap (storage change 9, docs/rdf-journal.md): every batch a

@@ -6,16 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "The bottom of the garden workspace: errors, ids, clocks, paths, runtime configuration, RDF names, the atomic storage primitives, telemetry and the app-runtime seam (Tauri on desktop, a small native facade in gardend)."
+description = "The bottom of the garden workspace: errors, ids, clocks, paths, runtime configuration, RDF names, the atomic storage primitives, telemetry and the app runtime."
 
 [lib]
 name = "garden_base"
 path = "src/lib.rs"
 
-# The same two features every member declares (docs/workspace-crates.md). Only `app_runtime` tells them apart here: the
-# desktop build's runtime is Tauri's (wry), the headless build's the native facade.
+# The feature every member declares (docs/workspace-crates.md).
 [features]
-desktop = ["dep:tauri", "tauri/wry", "tauri/common-controls-v6"]
 headless = []
 # The `cfg(test)` switches that tests of the crates above depend on (telemetry's in-memory span capture, plain fsync
 # instead of F_FULLFSYNC, the sync counters). Dev-dependencies above turn it on; no shipped build does
@@ -32,7 +30,6 @@ opentelemetry_sdk.workspace = true
 oxigraph.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { workspace = true, optional = true }
 tokio.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true

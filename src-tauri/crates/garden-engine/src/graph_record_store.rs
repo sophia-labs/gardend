@@ -160,7 +160,7 @@ pub fn read_graph_record(app: &AppHandle, graph_id: &str) -> AppResult<(PathBuf,
     let graph_dir = graphs_dir(app).map_err(AppError::storage)?.join(graph_id);
     let graph_path = graph_dir.join("graph.json");
     if !graph_path.is_file() {
-        #[cfg(all(feature = "headless", not(feature = "desktop")))]
+        #[cfg(feature = "headless")]
         {
             if crate::runtime_config::self_heal_graphs_enabled() {
                 crate::graph_paths::self_heal_missing_graph(app, graph_id)
@@ -174,8 +174,6 @@ pub fn read_graph_record(app: &AppHandle, graph_id: &str) -> AppResult<(PathBuf,
                 return Err(AppError::not_found(format!("graph not found: {graph_id}")));
             }
         }
-        #[cfg(any(not(feature = "headless"), feature = "desktop"))]
-        return Err(AppError::not_found(format!("graph not found: {graph_id}")));
     }
     let mut graph = read_json::<GraphRecord>(&graph_path).map_err(AppError::storage)?;
     // Reject aliases before populating the catalog. Windows paths can

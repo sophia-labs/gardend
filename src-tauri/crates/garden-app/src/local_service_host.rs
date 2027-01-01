@@ -2314,8 +2314,7 @@ fn resolve_service_manifest(
     }
     // `GARDEN_SERVICES_DIR`, then beside the binary: `resource_dir` is the
     // binary's own folder with symlinks resolved
-    // (`app_runtime::binary_resource_dir`) for gardend, and the bundle's
-    // resources for the desktop app.
+    // (`app_runtime::binary_resource_dir`).
     for dir in services_dirs {
         let path = dir.join(service_id).join("service.json");
         if path.is_file() {

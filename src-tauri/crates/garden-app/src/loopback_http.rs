@@ -33,7 +33,7 @@ pub fn origin_ok(headers: &HeaderMap) -> bool {
     origin == "null" || local_origin(origin)
 }
 
-/// A loopback or Tauri webview origin (the desktop app, the Vite dev server,
+/// A loopback or Tauri webview origin (Sophia.app's window, the Vite dev server,
 /// a same-machine browser). `null` is deliberately not one.
 pub fn local_origin(origin: &str) -> bool {
     origin == format!("http://{LOOPBACK_BIND_HOST}")

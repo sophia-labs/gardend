@@ -6,7 +6,7 @@ use crate::{
     ydoc_paths::document_ydoc_dir,
 };
 use std::path::{Path, PathBuf};
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 use std::sync::{Mutex, OnceLock};
 
 /// This is the raw, non-healing lookup — the F4c-era counterpart on the
@@ -42,15 +42,14 @@ pub fn document_dir(graph_dir: &Path, document_id: &str) -> Result<PathBuf, Stri
     Ok(documents_dir(graph_dir).join(document_id))
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 static DOCUMENT_SELF_HEAL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// Self-heal a missing `document.json` for a genuine ghost document (F8):
 /// one the workspace Y.Doc already lists (a `workspace.createDocument` that
 /// landed, or a block/document write that got as far as mutating the room
 /// but crashed before `save_document` persisted the manifest) but which has
-/// no manifest on disk. Compiled only into a pure headless (cell) binary —
-/// `headless` without `desktop`, same composability rule as F4c — and only
+/// no manifest on disk. It only
 /// acts when the gateway has told us we're a gateway-fronted cell
 /// (`GARDEN_SELF_HEAL_GRAPHS=1`) — see `runtime_config::self_heal_graphs_enabled()`,
 /// the exact same knob F4c gates on. No-op if the document already exists
@@ -65,7 +64,7 @@ static DOCUMENT_SELF_HEAL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 /// the persisted `workspace.json` snapshot (`workspace_snapshot_document_title`
 /// below). A `document_id` the workspace has never heard of — a typo'd read
 /// or mutation — is left to fail not-found, exactly as before F8.
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 pub fn self_heal_missing_document(
     app: &crate::app_runtime::AppHandle,
     graph_dir: &Path,
@@ -87,7 +86,7 @@ pub fn self_heal_missing_document(
 
 /// Non-reentrant F8 healing body for mutation handlers that already own the
 /// graph persistence lease.
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 pub fn self_heal_missing_document_with_lease(
     app: &crate::app_runtime::AppHandle,
     graph_dir: &Path,
@@ -139,7 +138,7 @@ pub fn self_heal_missing_document_with_lease(
 /// title. Returns `None` when the snapshot is missing/unreadable or simply
 /// doesn't list `document_id` — the signal that distinguishes a genuine
 /// ghost from a typo'd id.
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn workspace_snapshot_document_title(graph_dir: &Path, document_id: &str) -> Option<String> {
     let snapshot_path = crate::ydoc_paths::workspace_snapshot_path(graph_dir);
     let snapshot: serde_json::Value = crate::storage::read_json(&snapshot_path).ok()?;
@@ -229,7 +228,7 @@ mod tests {
         let _ = fs::remove_dir_all(graph_dir);
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     mod self_heal {
         use super::*;
         use crate::app_runtime::Manager;

@@ -5,7 +5,7 @@ local files, model caches, and imported artifacts as security-sensitive
 surfaces even though the app binds only to localhost.
 
 For the current loopback/MCP boundary, token-scope contract, parity-drift
-checks, Tauri CSP/capability policy, and threat model, see
+checks, and threat model, see
 [`docs/loopback-security.md`](docs/loopback-security.md) and
 [`docs/loopback-threat-model.md`](docs/loopback-threat-model.md).
 
@@ -24,7 +24,7 @@ disclosure.
 
 Include:
 
-- the affected route, MCP tool, Tauri command, file path, or model/runtime path;
+- the affected route, MCP tool, file path, or model/runtime path;
 - reproduction steps from a fresh local profile when possible;
 - whether the issue affects read access, writes/deletes, token scope bypass,
   SSRF/network fetch, path traversal, local file disclosure, or persistence;

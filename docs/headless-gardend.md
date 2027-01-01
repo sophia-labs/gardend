@@ -2,9 +2,8 @@
 
 `gardend` is the **lightweight, GUI-free** build of the garden core. It boots the
 full local engine — loopback REST/MCP server, storage, CRDT queue, scheduler,
-RDF/oxigraph, semantic index — on Tauri's **MockRuntime**. No webview, no `wry`,
-no windowing (`tao`), no desktop plugins (`tauri-plugin-opener` /
-`tauri-plugin-log`).
+RDF/oxigraph, semantic index. It has no window of its own: Sophia.app
+([`shell/`](../shell/README.md)) is a window around `gardend serve`.
 
 It serves two roles from one binary:
 
@@ -31,9 +30,6 @@ Convenience equivalents (all run the exact command above):
 ./build-gardend-headless.sh --check  # cargo check only (fast, no codegen)
 cargo gardend                        # cargo alias (.cargo/config.toml)
 cargo gardend-check                  # cargo check alias
-
-# from repo root, via pnpm
-pnpm --dir frontend build:gardend
 ```
 
 Output: `src-tauri/target/release/examples/gardend`.
@@ -42,32 +38,16 @@ Output: `src-tauri/target/release/examples/gardend`.
 
 `gardend` lives at `src-tauri/examples/gardend.rs` and is declared as an
 `[[example]]` (with `required-features = ["headless"]`), not a second `[[bin]]`.
-The reason is the **desktop bundler**: `tauri-cli`'s macOS/Windows bundler copies
-*every* manifest `[[bin]]` into the app bundle. A second bin that the default
-(desktop) build never compiles makes `tauri build` fail at the bundle step with
-`failed to copy binary … gardend does not exist`. Examples are invisible to the
-bundler, so the desktop `.app`/`.dmg` builds cleanly while `gardend` stays a
-real, standalone binary — it just lands under `examples/`. Keeping it an example
-also lets it share the garden crate's manifest dir (so `generate_context!()`
-finds `tauri.conf.json` and `build.rs`'s capability swap runs) with no
-dependency duplication.
+The package once had a second program, the old desktop app, as its `[[bin]]`,
+and that app's bundler would have taken `gardend` along. The app is gone; the
+path `target/<profile>/examples/gardend` stays, because CI, the releases and
+`scripts/buildbox` name it.
 
-### Why `--no-default-features`
+### The `headless` feature
 
-The crate's default feature is `desktop`, which turns on `tauri/wry` (the
-webview runtime) plus the desktop-only plugins. `--no-default-features` drops
-those; `--features headless` selects Tauri's `test` (MockRuntime) backend and
-`env_logger`. GUI-only modules — `window_settings` (native title-bar /
-NSWindow), the native invoke-handler, onboarding seed — are `#[cfg(feature =
-"desktop")]` and are compiled out of the headless build entirely.
-
-`build.rs` swaps the Tauri capability set to `capabilities-headless/*.json`
-(no `opener:default` permission) when building headless, so `tauri-build`
-validation passes without the desktop plugins.
-
-> The `desktop` and `headless` features are mutually exclusive in practice:
-> building with both leaves `gardend`'s `main()` as the desktop stub that
-> errors out. Always pass `--no-default-features` for the headless cell.
+`headless` is the package's one feature and its default. The commands here pass
+`--no-default-features --features headless` all the same: that is how CI and the
+releases build, and a member crate has no default features.
 
 ## What `sophia-mcp` expects
 
@@ -131,7 +111,7 @@ Sophia is ready.
   | `default:~/sophia` | otherwise `~/sophia` (the default on a new machine) |
 
   A hosted cell (no verb, `gardend cell`) reads `GARDEN_PROFILE_DIR` only.
-  It is created (owner-only) if missing. It is not the desktop app's profile.
+  It is created (owner-only) if missing. It is not the old desktop app's profile.
   An unpacked "Download my gardens" tar (`graphs/<graph-id>/…`) is a profile.
 - **The key in the link** is the profile's **master key** (every scope), the
   loopback token `serve` runs with. It is minted once and kept owner-only in
@@ -186,8 +166,7 @@ reads.
 
 A running gardend needs no telling: the token store is re-read on every
 request, and writes are atomic renames, so a new token works and a revoked one
-stops on the next request. These are the tokens the desktop app's token
-commands mint, through the same service (`loopback_client_token_service`).
+stops on the next request.
 
 ### `gardend service`
 
@@ -402,19 +381,3 @@ SIGTERM runs the forced final durable flush) and refuses a release whose
 `storageFormat` differs from the running binary's
 (`src-tauri/src/storage_format.rs`).
 
-## Verifying the build is GUI-free
-
-```sh
-# wry / tao / tauri-runtime-wry must be ABSENT from the headless graph:
-cargo tree --no-default-features --features headless -i wry              # errors: no match
-cargo tree --no-default-features --features headless -i tauri-runtime-wry # errors: no match
-
-# the desktop graph, by contrast, DOES pull them:
-cargo tree --no-default-features --features desktop -i wry
-```
-
-Note: on macOS the `tauri` core crate still pulls `objc2-*` type bindings
-(including `objc2-web-kit`) as unconditional platform deps even without `wry`.
-These are bindings, not a running webview — the MockRuntime never instantiates
-one. The headless binary remains free of the actual webview runtime (`wry`),
-the windowing layer (`tao`), and the desktop plugins.

@@ -5,8 +5,8 @@ use crate::{
     clock::{duration_ms, timestamp},
     crdt_operation_audit::audit_crdt_operation,
     crdt_operation_journal::{
-        record_crdt_operation_caller_timeout, record_crdt_operation_completion,
-        record_crdt_operation_queued, recover_pending_crdt_operations,
+        record_crdt_operation_caller_timeout, record_crdt_operation_queued,
+        recover_pending_crdt_operations,
     },
     restore_guard::require_no_active_restore,
 };
@@ -17,8 +17,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-#[cfg(feature = "desktop")]
-use tauri::Emitter;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
@@ -77,38 +75,6 @@ fn local_crdt_operation_timeout_secs() -> u64 {
         .unwrap_or(LOCAL_CRDT_OPERATION_TIMEOUT_SECS)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn poll_crdt_operations(
-    queue: crate::app_runtime::State<'_, CrdtOperationQueue>,
-    limit: Option<usize>,
-) -> Result<Vec<CrdtOperation>, String> {
-    queue.poll(limit)
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn complete_crdt_operation(
-    app: AppHandle,
-    queue: crate::app_runtime::State<'_, CrdtOperationQueue>,
-    input: CompleteCrdtOperationInput,
-) -> Result<(), String> {
-    #[cfg(not(feature = "desktop"))]
-    let operation_id = input.operation_id.clone();
-    if let Err(error) = record_crdt_operation_completion(&app, &input) {
-        log::error!(
-            "failed to append CRDT operation completion for {}: {}",
-            input.operation_id,
-            error
-        );
-    }
-    let result = queue.complete(input);
-    #[cfg(not(feature = "desktop"))]
-    if result.is_ok() {
-        app.state::<Arc<crate::cell_lifecycle::CellLifecycle>>()
-            .job_finished(&operation_id);
-    }
-    result
-}
-
 pub fn recover_crdt_operations(app: AppHandle) -> Result<usize, String> {
     let operations = recover_pending_crdt_operations(&app)?;
     let recovered_count = operations.len();
@@ -144,17 +110,14 @@ pub fn recover_crdt_operations(app: AppHandle) -> Result<usize, String> {
                 }
             }
         }
-        #[cfg(not(feature = "desktop"))]
         let lifecycle = app
             .state::<Arc<crate::cell_lifecycle::CellLifecycle>>()
             .inner()
             .clone();
-        #[cfg(not(feature = "desktop"))]
         lifecycle
             .job_started(&operation.operation_id)
             .map_err(|error| error.to_string())?;
         if let Err(error) = queue.enqueue_detached(operation.clone()) {
-            #[cfg(not(feature = "desktop"))]
             lifecycle.job_finished(&operation.operation_id);
             return Err(error);
         }
@@ -649,12 +612,10 @@ async fn enqueue_crdt_operation_outcome_inner(
     };
 
     record_crdt_operation_queued(&app, &operation)?;
-    #[cfg(not(feature = "desktop"))]
     let lifecycle = app
         .state::<Arc<crate::cell_lifecycle::CellLifecycle>>()
         .inner()
         .clone();
-    #[cfg(not(feature = "desktop"))]
     lifecycle
         .job_started(&operation.operation_id)
         .map_err(|error| error.to_string())?;
@@ -662,7 +623,6 @@ async fn enqueue_crdt_operation_outcome_inner(
     let receiver = match queue.enqueue(operation.clone()) {
         Ok(receiver) => receiver,
         Err(error) => {
-            #[cfg(not(feature = "desktop"))]
             lifecycle.job_finished(&operation.operation_id);
             return Err(error);
         }
@@ -676,7 +636,7 @@ async fn enqueue_crdt_operation_outcome_inner(
     // Deletion may proceed once the incarnation-bearing operation is durable
     // and visible to the queue. The executor reacquires the graph lease and
     // validates the token before dispatch; never hold this root lease while
-    // waiting for that executor or a desktop frontend response.
+    // waiting for that executor.
     drop(enqueue_lease);
     let emit_started = Instant::now();
     if let Err(error) = app.emit("native-crdt-operation", &operation) {
@@ -684,9 +644,8 @@ async fn enqueue_crdt_operation_outcome_inner(
     }
     queue.mark_emitted(&operation.operation_id, duration_ms(emit_started.elapsed()));
 
-    // The Rust cell is the CRDT authority in both gardend and the Shrubbery
-    // desktop shell. Only an explicitly requested legacy frontend build polls
-    // and completes this queue from TypeScript.
+    // The Rust cell is the CRDT authority in gardend: it drains
+    // this queue itself.
     {
         let executor_app = app.clone();
         crate::app_runtime::async_runtime::spawn(
@@ -1011,7 +970,7 @@ mod tests {
         assert!(payload.get("order").is_none());
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn enqueue_cannot_journal_tokenless_operation_across_delete() {
         use crate::app_runtime::Manager;
@@ -1134,7 +1093,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn marked_enqueue_timeout_after_insertion_completes_exactly_once() {
         use crate::app_runtime::Manager;

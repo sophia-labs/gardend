@@ -3012,7 +3012,7 @@ async fn run_projection_flush_inner(
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), not(feature = "desktop")))]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_projection_flush_for_test(
     room: Arc<Room>,
     app: AppHandle,
@@ -4493,7 +4493,6 @@ impl crate::durable_plane::DirtyRooms for RoomRegistry {
 /// The rooms of a running app, for a journaled plane: the registry is looked
 /// up when a checkpoint runs, so this can be registered before the app has
 /// created one (then there is nothing to flush).
-#[cfg_attr(feature = "desktop", allow(dead_code))] // registered by the headless cell only
 pub struct HostedRooms(pub AppHandle);
 
 impl crate::durable_plane::DirtyRooms for HostedRooms {
@@ -5643,7 +5642,7 @@ mod tests {
         });
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn deletion_waits_until_state_bearing_delivery_is_linearized() {
         use crate::graph_service::{
@@ -5840,7 +5839,7 @@ mod tests {
         });
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn real_state_bearing_delivery_does_not_dirty_the_graphs_oxigraph_store() {
         // FIX A end-to-end regression, one level below the primitive.

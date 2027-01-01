@@ -56,14 +56,6 @@ pub struct SaveWorkspaceInput {
     pub(super) trace_operation_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveWorkspaceYDocStateInput {
-    pub(super) graph_id: String,
-    pub(super) ydoc_update_base64: String,
-    pub(super) trace_operation_id: Option<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentRecord {
@@ -172,15 +164,6 @@ pub struct InlineMarkSnapshot {
     pub(super) target_graph_id: Option<String>,
     pub(super) annotation_id: Option<String>,
     pub(super) wire_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveDocumentYDocStateInput {
-    pub(super) graph_id: String,
-    pub(super) document_id: String,
-    pub(super) ydoc_update_base64: String,
-    pub(super) trace_operation_id: Option<String>,
 }
 
 fn default_document_schema_version() -> u32 {

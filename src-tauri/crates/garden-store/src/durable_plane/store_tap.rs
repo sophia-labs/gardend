@@ -14,7 +14,7 @@
 //! whatever wrote it: `sparql_update`, `rdf_load`, the memory, salience, song and semantic
 //! writers, the materializers, the seed walk, the Emporium fold.
 //!
-//! A process that never builds a journaled plane (the desktop app, `gardend serve`, a cell on the
+//! A process that never builds a journaled plane (`gardend serve`, a cell on the
 //! snapshot plane) registers nothing: [`register`] is one atomic load, and the patched store
 //! takes no lock on a write without a tap.
 

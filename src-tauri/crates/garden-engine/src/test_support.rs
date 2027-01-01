@@ -14,14 +14,12 @@ use crate::{
 };
 
 /// One cell's boot readiness: completed once with the result of the headless bootstrap, awaited by `wait`.
-#[cfg(not(feature = "desktop"))]
 #[derive(Default)]
 pub struct HeadlessReadiness {
     pub result: std::sync::Mutex<Option<Result<(), String>>>,
     pub changed: tokio::sync::Notify,
 }
 
-#[cfg(not(feature = "desktop"))]
 impl HeadlessReadiness {
     pub fn complete(&self, result: Result<(), String>) {
         *self
@@ -58,7 +56,6 @@ pub fn register_managed_state(handle: &AppHandle, cell_graph: std::sync::Arc<Cel
     handle.manage(ActiveDocumentRegistry::default());
     handle.manage(std::sync::Arc::new(RestoreGuardState::default()));
     handle.manage(crate::crdt_engine::rooms::RoomRegistry::default());
-    #[cfg(not(feature = "desktop"))]
     handle.manage(std::sync::Arc::new(HeadlessReadiness::default()));
     handle.manage(
         crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator::default(),

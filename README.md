@@ -14,14 +14,11 @@ your own profile directory, with no hosted backend.
 > OSI-approved "open source" license, and Garden is never described as OSS.
 > See [License and notices](#license-and-notices).
 >
-> **Public boundary.** The public tree,
-> [`sophia-labs/gardend`](https://github.com/sophia-labs/gardend), carries the
-> **headless `gardend` engine** — this same Rust core with no Tauri/webview/GUI
-> dependency ([`docs/headless-engine.md`](docs/headless-engine.md)) — and the
-> **desktop app**, whose UI is the public
-> [Shrubbery](https://github.com/sophia-labs/shrubbery) pinned in
-> `shrubbery-ui.lock.json` ([`docs/desktop-from-source.md`](docs/desktop-from-source.md)).
-> Neither needs organization credentials. This is the one canonical repository: there is no private mirror
+> **What is here.** [`sophia-labs/gardend`](https://github.com/sophia-labs/gardend) carries the engine, `gardend`
+> ([`docs/headless-engine.md`](docs/headless-engine.md)), and **Sophia.app**, the Mac app around it
+> ([`shell/README.md`](shell/README.md)). The UI is the public
+> [Shrubbery](https://github.com/sophia-labs/shrubbery).
+> None of it needs organization credentials. This is the one canonical repository: there is no private mirror
 > and no export step. See also
 > [`sophia-mcp`](https://github.com/sophia-labs/sophia-mcp) and the
 > [source-available readiness tracker](docs/oss-readiness.md).
@@ -30,8 +27,6 @@ your own profile directory, with no hosted backend.
 
 - [What Garden is](#what-garden-is)
 - [What Garden is not (yet)](#what-garden-is-not-yet)
-- [Prerequisites](#prerequisites)
-- [Run](#run)
 - [Build](#build)
 - [Current Contract](#current-contract)
 - [Loopback API and MCP](#loopback-api-and-mcp)
@@ -47,17 +42,14 @@ your own profile directory, with no hosted backend.
 
 ## What Garden is
 
-Garden is a Tauri shell with a Lit/TypeScript frontend and a Rust backend.
-The backend runs a local loopback HTTP server and an MCP endpoint bound to
-`127.0.0.1` on an OS-assigned port. The shell intentionally implements a
-narrow local-only slice:
+Garden is a Rust engine, `gardend`. It runs a local loopback HTTP server and an MCP endpoint bound to
+`127.0.0.1`, and serves the UI, [Shrubbery](https://github.com/sophia-labs/shrubbery).
+**Sophia.app** (`shell/`) is the one Mac app: a window around `gardend serve`.
+The engine implements a local-only slice:
 
-- Tauri desktop shell.
 - Rust-owned local profile directory.
-- Product-level graph commands exposed through Tauri invoke.
-- Durable local graph catalog under the app data directory.
+- Durable local graph catalog in the profile.
 - Durable local document records under each graph.
-- Production frontend shell loaded through `frontend/native.html`.
 - Production filesystem Yjs workspace state persisted locally, with a materialized workspace snapshot for Rust/API/MCP reads and hosted-shaped workspace RDF in Oxigraph.
 - TipTap editor state bound to `Y.XmlFragment('content')`.
 - Yjs update bytes persisted as local document state.
@@ -74,73 +66,25 @@ narrow local-only slice:
 
 - It is not a hosted service. There is no cloud backend, no shared workspace
   across users, and no remote sync. Everything lives in the local profile.
-- It is not a published, signed, notarized desktop app yet. Installer,
+- Sophia.app is not signed or notarized yet. Installer,
   signing, notarization, update channels, SBOM, and reproducible-build notes
   are tracked release gates — see [`docs/release-process.md`](docs/release-process.md)
   and [`docs/oss-readiness.md`](docs/oss-readiness.md).
 - It is not a complete clone of the hosted Sophia API. Loopback REST and MCP
   expose a deliberate local-native surface, tracked in
   `parity/surface-contracts.json` and `parity/local-loopback-surface.json`.
-- It is not a self-sufficient frontend checkout. `frontend/` holds Garden's
-  native-shell adapter code (bridge types, provider glue, `native.html`); the
-  authoritative UI is Shrubbery, fetched at the commit pinned in
-  `shrubbery-ui.lock.json` by `scripts/shrubbery-frontend.mjs`. In the public
-  tree that pin is the public Shrubbery repository, so the desktop app builds
-  end to end without credentials ([`docs/desktop-from-source.md`](docs/desktop-from-source.md)).
-
-## Prerequisites
-
-> For the credential-free desktop build, follow
-> [`docs/desktop-from-source.md`](docs/desktop-from-source.md); for the engine
-> alone, [`docs/headless-engine.md`](docs/headless-engine.md).
-
-- **Rust 1.88+** — for the Oxigraph-backed RDF store and the fastembed local
-  embedding dependencies.
-- **pnpm** — managed via `corepack enable && corepack prepare pnpm@latest --activate`.
-- **Tauri CLI** — `pnpm tauri` shells out to `cargo tauri`, which is not
-  bundled with the Rust toolchain. Install once with
-  `cargo install tauri-cli --version '^2.0' --locked`.
-
-A typical first-time clone looks like:
-
-```bash
-mkdir -p sophia-labs && cd sophia-labs
-git clone git@github.com:sophia-labs/gardend.git
-cd garden
-cargo install tauri-cli --version '^2.0' --locked
-```
-
-## Run
-
-```bash
-pnpm tauri dev
-```
-
-The repository's root `package.json` declares only scripts, so there is no
-root install; `pnpm` may warn about a missing root `node_modules` directory,
-which is safe to ignore. `pnpm tauri dev`'s `beforeDevCommand` shells out to
-`node scripts/shrubbery-frontend.mjs dev` (`src-tauri/tauri.conf.json`), which
-fetches the public Shrubbery at the commit `shrubbery-ui.lock.json` names (or
-uses a checkout you point `SHRUBBERY_DIR` at).
-
-If an old Tauri dev window is already running, stop it and restart the Tauri
-dev command; a running Tauri process keeps serving its previous URL until it restarts.
+- It does not hold the UI. That is Shrubbery; a release packages it at the commit
+  `shrubbery-ui.lock.json` names.
 
 ## Build
 
-```bash
-pnpm tauri build
-```
+The Mac app: [`shell/README.md`](shell/README.md). The engine alone needs Rust 1.88+, a C toolchain and `cmake`
+([`docs/headless-engine.md`](docs/headless-engine.md)).
 
-The prototype currently targets the macOS `.app` bundle only. Installer formats such
-as DMG are intentionally left for the packaging hardening slice.
+### The engine (`gardend`)
 
-### Headless cell (`gardend`)
-
-The same engine also builds as a **GUI-free `gardend` cell** — one binary that
-boots the full local engine (loopback REST/MCP, storage, CRDT queue, scheduler,
-Oxigraph, semantic index) on Tauri's `MockRuntime`, with no webview or
-windowing. It serves two roles: the **per-graph cell** for `platform-next` (one
+One binary boots the whole local engine (loopback REST/MCP, storage, CRDT queue, scheduler,
+Oxigraph, semantic index). Besides running inside Sophia.app and as a service of its own, it serves two roles: the **per-graph cell** for `platform-next` (one
 process per graph, fronted by the gateway, durable plane via
 `GARDEN_DURABLE_DIR`), and the **batteries-included backend that `sophia-mcp`
 spawns** (`--backend local`).
@@ -150,7 +94,7 @@ spawns** (`--backend local`).
 ```
 
 See [`docs/headless-gardend.md`](docs/headless-gardend.md) for the cell
-architecture, build modes, and how it relates to the desktop app.
+architecture.
 
 #### Updating `gardend`
 
@@ -556,18 +500,11 @@ The detailed parity story is in
 
 ## Validation
 
-The checks below are the **desktop** validation gate; `pnpm
-frontend:build` and the Shrubbery test commands use the public Shrubbery checkout.
-Neither needs a credential. For the headless build/test
-contract, see [`docs/headless-engine.md`](docs/headless-engine.md).
+The build and test contract is [`docs/headless-engine.md`](docs/headless-engine.md); `scripts/buildbox gate` runs it.
 
 Current smoke checks:
 
 ```bash
-pnpm frontend:build
-export SHRUBBERY_DIR=/path/to/shrubbery # for editable dev/test work
-pnpm --dir "$SHRUBBERY_DIR" --filter @shrubbery/organism typecheck
-pnpm --dir "$SHRUBBERY_DIR" --filter @shrubbery/organism test:run
 cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 pnpm parity:inventory

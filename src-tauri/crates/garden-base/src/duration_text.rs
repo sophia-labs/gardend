@@ -1,4 +1,4 @@
-//! A length of time as a person types it (`30d`, `12h`). Compiled for the desktop app and for
+//! A length of time as a person types it (`30d`, `12h`). Compiled for
 //! gardend alike: the door's `/me/api-keys` reads an expiry this way, and so does `gardend token`.
 
 /// `--expires`: a number and a unit, `s`, `m`, `h` or `d` (a bare number is

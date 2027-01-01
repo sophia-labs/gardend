@@ -7,9 +7,9 @@
 #
 #   scripts/buildbox build [--release]   build the headless gardend; prints the binary's path on stdout (nothing else)
 #   scripts/buildbox browser [test]      build the browser RDF module with wasm-bindgen, or test its native core
-#   scripts/buildbox check [-p crate] [--desktop] [cargo args...]
-#                                        cargo check with --keep-going (every error in one run), headless; --desktop checks the
-#                                        desktop build instead. Extra arguments go to cargo (-p crate, --lib, ...)
+#   scripts/buildbox check [-p crate] [cargo args...]
+#                                        cargo check with --keep-going (every error in one run). Extra arguments go to cargo
+#                                        (-p crate, --lib, ...)
 #   scripts/buildbox test [filter...]    the headless lib tests of every workspace crate (no filter: the whole battery, as CI
 #                                        runs it). With -p/--package in the arguments, only that crate
 #   scripts/buildbox gate                fmt + check + warning budget + lib tests + build: what CONTRIBUTING asks before a PR
@@ -215,21 +215,13 @@ logged_exact() {
   if [[ $n != 1 ]]; then say "$1: expected exactly one test to run, $n ran (is the --exact path still right?); log: $LOG"; return 1; fi
 }
 
-# check_run <label> <desktop|headless> [cargo args...]: the gate's check line, with --keep-going so independent crates
+# cmd_check [cargo args...]: the gate's check line, with --keep-going so independent crates
 # all report in one run, and extra arguments (-p crate, ...) passed through. Default targets are --lib --examples, as the
 # gate has always checked; a caller that names its own target flags gets only those.
-check_run() {
-  local label=$1 mode=$2; shift 2
-  local feat=("${FEATURES[@]}") targets=(--lib --examples) a
-  [[ $mode == desktop ]] && feat=(--features desktop)
-  for a in "$@"; do case $a in --lib|--bin|--bins|--example|--examples|--test|--tests|--bench|--benches|--all-targets) targets=() ;; esac; done
-  logged "$label" "$CARGO" check --locked --keep-going --manifest-path "$MANIFEST" "${feat[@]}" ${targets[@]+"${targets[@]}"} "$@"
-}
-
 cmd_check() {
-  local mode=headless args=() a
-  for a in "$@"; do if [[ $a == --desktop ]]; then mode=desktop; else args+=("$a"); fi; done
-  if [[ $mode == desktop ]]; then check_run check-desktop desktop ${args[@]+"${args[@]}"}; else check_run check headless ${args[@]+"${args[@]}"}; fi
+  local targets=(--lib --examples) a
+  for a in "$@"; do case $a in --lib|--bin|--bins|--example|--examples|--test|--tests|--bench|--benches|--all-targets) targets=() ;; esac; done
+  logged check "$CARGO" check --locked --keep-going --manifest-path "$MANIFEST" "${FEATURES[@]}" ${targets[@]+"${targets[@]}"} "$@"
 }
 
 cmd_browser() {
@@ -272,7 +264,7 @@ cmd_build() {
 }
 
 # The whole battery, shaped like CI (lib, then tests/ and the workspace): the order-dependent suites run in separate processes (docs/headless-engine.md).
-# Every workspace crate's lib tests, except garden-ledger, which has its own step below and no headless/desktop features.
+# Every workspace crate's lib tests, except garden-ledger, which has its own step below and no features.
 # `--workspace` silently overrides `-p`: cargo would compile and run everything while the caller believes one crate ran.
 # So a run that names a crate (-p, --package, before any `--`) selects that crate alone, and --workspace is left out.
 cmd_test() {
@@ -396,13 +388,6 @@ cmd_gate() {
   cmd_warnings
   # test-support must never reach the shipped gardend (docs/workspace-crates.md, Tripwires); cargo tree only, no compile.
   logged tripwires bash scripts/check-test-support.sh
-  # The desktop (tauri) build must keep compiling beside headless. Skip with BUILDBOX_SKIP_DESKTOP_CHECK=1 where the
-  # webview toolchain is unavailable.
-  if [[ ${BUILDBOX_SKIP_DESKTOP_CHECK:-} == 1 ]]; then
-    say "check-desktop skipped (BUILDBOX_SKIP_DESKTOP_CHECK=1)"
-  else
-    cmd_check --desktop
-  fi
   cmd_test
   cmd_build >/dev/null
   say "gate passed in $((SECONDS - t0))s"

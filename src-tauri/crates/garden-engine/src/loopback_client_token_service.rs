@@ -24,7 +24,7 @@ const TAURI_ACTOR: &str = "tauri";
 
 // The store is a file in the profile directory and every request re-reads it
 // (`resolve_loopback_client_token`), so a token created or revoked by any
-// writer (the desktop app, or `gardend token ...` against the profile of a
+// writer (a serving gardend, or `gardend token ...` against the profile of a
 // running gardend) takes effect on the next request with no restart.
 
 pub fn list_client_tokens(app: &AppHandle) -> Result<Vec<LoopbackClientTokenSummary>, String> {

@@ -106,11 +106,10 @@ func family(_ dir: URL, _ output: URL) throws {
     }
     let set = output.appendingPathComponent("Sophia.iconset")
     let shell = output.appendingPathComponent("shell")
-    let desktop = output.appendingPathComponent("desktop")
     let web = output.appendingPathComponent("web")
     try fs.createDirectory(at: output, withIntermediateDirectories: true)
     precondition(tryEmpty(output), "use a fresh destination")
-    for url in [set, shell, desktop, web] {
+    for url in [set, shell, web] {
         try fs.createDirectory(at: url, withIntermediateDirectories: false)
     }
     for scale in [1, 2] {
@@ -121,18 +120,12 @@ func family(_ dir: URL, _ output: URL) throws {
     }
     let bundle = output.appendingPathComponent("icon.icns")
     try pack(set, bundle)
-    for d in [shell, desktop] {
-        try fs.copyItem(at: bundle, to: d.appendingPathComponent("icon.icns"))
-        for (size, name) in [(32, "32x32"), (128, "128x128"), (256, "128x128@2x"), (512, "icon")] {
-            try draw(size).write(to: d.appendingPathComponent(name + ".png"))
-        }
-        let icons = try [16, 24, 32, 48, 64, 128, 256].map { ($0, try draw($0)) }
-        try ico(icons).write(to: d.appendingPathComponent("icon.ico"))
+    try fs.copyItem(at: bundle, to: shell.appendingPathComponent("icon.icns"))
+    for (size, name) in [(32, "32x32"), (128, "128x128"), (256, "128x128@2x"), (512, "icon")] {
+        try draw(size).write(to: shell.appendingPathComponent(name + ".png"))
     }
-    for size in [30, 44, 71, 89, 107, 142, 150, 284, 310] {
-        try draw(size).write(to: desktop.appendingPathComponent("Square\(size)x\(size)Logo.png"))
-    }
-    try draw(50).write(to: desktop.appendingPathComponent("StoreLogo.png"))
+    let icons = try [16, 24, 32, 48, 64, 128, 256].map { ($0, try draw($0)) }
+    try ico(icons).write(to: shell.appendingPathComponent("icon.ico"))
     for size in [16, 32, 48, 64, 128, 192, 512] {
         try draw(size).write(to: web.appendingPathComponent("sophia-\(size).png"))
     }

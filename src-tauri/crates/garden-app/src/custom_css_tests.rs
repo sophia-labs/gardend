@@ -2,7 +2,7 @@ use super::*;
 use crate::cell_graph_boundary::{CellGraphBoundary, CellRole};
 use yrs::{updates::decoder::Decode, Doc, StateVector, Update};
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn route_state(
     app: &AppHandle,
     dir: &std::path::Path,
@@ -152,7 +152,7 @@ fn custom_css_optional_discovery_and_role_boundary() {
     assert!(crate::mcp_dispatch_registry::lookup("read_custom_css").is_some());
     assert!(crate::mcp_dispatch_registry::lookup("write_custom_css").is_some());
 }
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 #[test]
 fn custom_css_real_queue_mcp_cas_workspace_notification_and_cold_read() {
     let _serial = crate::test_support::profile_env_serial()

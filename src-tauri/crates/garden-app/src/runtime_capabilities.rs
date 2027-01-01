@@ -76,7 +76,6 @@ pub fn files_capability() -> FilesCapability {
     }
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_capabilities() -> RuntimeCapabilities {
     RuntimeCapabilities {
         runtime_profile: RUNTIME_PROFILE,

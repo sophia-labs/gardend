@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// The audit actor when no request named one (a hosted cell, an internal
-/// write, the desktop app).
+/// write).
 const RUNTIME_ACTOR: &str = "local-runtime";
 
 pub fn audit_crdt_operation(

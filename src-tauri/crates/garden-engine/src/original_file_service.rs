@@ -29,7 +29,6 @@ pub(super) use crate::original_file_types::{
     OriginalFileRecord, SaveOriginalFileInput,
 };
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_original_file(
     app: AppHandle,
     input: SaveOriginalFileInput,
@@ -78,19 +77,6 @@ pub(super) fn save_original_file_service(
     })
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn save_original_file_manifest(
-    app: AppHandle,
-    input: SaveOriginalFileInput,
-) -> Result<OriginalFileManifestRecord, String> {
-    let _lease =
-        crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(
-            &app,
-            &input.graph_id,
-        )?;
-    save_original_file_manifest_service(&app, input).map_err(AppError::message)
-}
-
 pub(super) fn save_original_file_manifest_service(
     app: &AppHandle,
     input: SaveOriginalFileInput,
@@ -124,26 +110,6 @@ pub(super) fn save_original_file_manifest_service(
         local_path: manifest.local_path,
         updated_at: manifest.updated_at,
     })
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn adopt_pending_original_file(
-    app: AppHandle,
-    input: AdoptPendingOriginalFileInput,
-) -> Result<OriginalFileManifestRecord, String> {
-    let _lease =
-        crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(
-            &app,
-            &input.graph_id,
-        )?;
-    adopt_pending_original_file_service(&app, input).map_err(AppError::message)
-}
-
-pub(super) fn adopt_pending_original_file_service(
-    app: &AppHandle,
-    input: AdoptPendingOriginalFileInput,
-) -> AppResult<OriginalFileManifestRecord> {
-    adopt_pending_original_file_inner(app, input, true)
 }
 
 /// Copy a staged original into its durable document location while retaining
@@ -190,35 +156,6 @@ fn adopt_pending_original_file_inner(
         size_bytes: manifest.size_bytes,
         local_path: manifest.local_path,
         updated_at: manifest.updated_at,
-    })
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn read_original_file(
-    app: AppHandle,
-    graph_id: String,
-    document_id: String,
-) -> Result<OriginalFileRecord, String> {
-    read_original_file_command(&app, graph_id, document_id).map_err(AppError::message)
-}
-
-fn read_original_file_command(
-    app: &AppHandle,
-    graph_id: String,
-    document_id: String,
-) -> AppResult<OriginalFileRecord> {
-    let (manifest, bytes) = read_document_original_file(app, &graph_id, &document_id)?;
-
-    Ok(OriginalFileRecord {
-        graph_id,
-        document_id,
-        filename: manifest.filename,
-        source_filename: manifest.source_filename,
-        mime_type: manifest.mime_type,
-        size_bytes: bytes.len(),
-        local_path: manifest.local_path,
-        updated_at: manifest.updated_at,
-        data_base64: BASE64_STANDARD.encode(bytes),
     })
 }
 
@@ -389,7 +326,7 @@ pub fn read_image_file(
     read_original_file_from_dir(&original_dir).map_err(AppError::storage)
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod tests {
     use super::*;
     use crate::app_runtime::Manager;

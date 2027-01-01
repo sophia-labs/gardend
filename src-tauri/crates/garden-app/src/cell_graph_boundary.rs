@@ -62,7 +62,7 @@ mod read_document_paging_cell_tests;
 #[cfg(all(test, feature = "headless"))]
 #[path = "source_authority_direct_writes_tests.rs"]
 mod source_authority_direct_writes_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 #[path = "upload_ingest_refusal_cell_tests.rs"]
 mod upload_ingest_refusal_cell_tests;
 #[cfg(all(test, feature = "headless"))]

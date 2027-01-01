@@ -14,13 +14,6 @@ use crate::{
 };
 use std::sync::Arc;
 
-pub(super) fn submit_prepare_semantic_model_job(
-    app: AppHandle,
-    jobs: Arc<LocalJobRegistry>,
-) -> AppResult<LocalJobSubmitResponse> {
-    submit_prepare_semantic_model_job_for_graph(app, jobs, None)
-}
-
 /// MCP jobs carry the admitted graph so the existing graph-bound job readers
 /// can authorize polling and cancellation. UI preparation remains unbound.
 pub fn submit_prepare_semantic_model_job_for_graph(

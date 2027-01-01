@@ -6,7 +6,7 @@
 //! (cloud-4 `design/storage.md` section 5; `docs/durable-plane.md` is the
 //! one-page version). Three planes are designed:
 //!
-//! * [`NoPlane`]: the desktop app, `gardend serve`, and a cell started
+//! * [`NoPlane`]: `gardend serve`, and a cell started
 //!   without `GARDEN_DURABLE_DIR`. The local profile is the durable ground;
 //!   every operation is a no-op and nothing is ever checkpointed.
 //! * [`LocalSnapshotPlane`]: today's `CURRENT` pointer and immutable `snap-*`
@@ -108,9 +108,6 @@
 //! [`abandon_checkpoint`]: DurablePlane::abandon_checkpoint
 //! [`seal_and_ship`]: DurablePlane::seal_and_ship
 //! [`ingest_barrier`]: DurablePlane::ingest_barrier
-
-// The desktop build compiles the seam but never selects a plane at boot.
-#![cfg_attr(feature = "desktop", allow(dead_code))]
 
 pub mod checkpoint;
 pub mod classes;

@@ -27,7 +27,6 @@ pub struct ProfileInfo {
     graphs_path: String,
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_profile(app: AppHandle) -> Result<ProfileInfo, String> {
     let profile = ensure_profile(&app)?;
     let profile_dir = profile_dir(&app)?;

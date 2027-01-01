@@ -6,8 +6,8 @@
 //! hot update-v1 write and/or cold projection tail. Inner persistence helpers
 //! must not reacquire it; they use their narrower room projection gates.
 //!
-//! Scope includes queued/WebSocket/lifecycle roots and direct desktop Tauri
-//! mutation commands. Public synchronous commands acquire the blocking form of
+//! Scope includes queued/WebSocket/lifecycle roots and direct
+//! mutation calls. Public synchronous functions acquire the blocking form of
 //! the same lease and delegate to non-reentrant service helpers; queued handlers
 //! that already own the async lease call those helpers directly.
 
@@ -629,9 +629,8 @@ impl GraphPersistenceCoordinator {
     /// routes use the async forms; this path waits on a condvar rather than
     /// nesting a Tokio runtime or holding a runtime mutex guard.
     ///
-    /// The synchronous service roots are reachable in desktop builds. The
-    /// headless library pass reaches them only through test targets, so do not
-    /// report the API itself as dead in that feature projection.
+    /// The library itself reaches it only through test targets, so it is not to
+    /// be reported as dead.
     #[cfg_attr(feature = "headless", allow(dead_code))]
     pub fn acquire_lifecycle_shared_blocking(&self, graph_id: &str) -> Result<SharedLease, String> {
         let gate = self.gate(graph_id)?;
@@ -898,7 +897,7 @@ fn release_lifecycle_writer(gate: &GraphGate) {
 /// Acquire process-local hot-write authority when the runtime manages it.
 ///
 /// A few narrow unit harnesses construct service helpers without installing
-/// Tauri state, so absence remains supported. Every real desktop/headless setup
+/// Tauri state, so absence remains supported. Every real setup
 /// manages the coordinator before exposing mutation entrypoints.
 #[allow(dead_code)]
 pub fn acquire_lifecycle_shared_blocking_if_managed(

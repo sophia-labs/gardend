@@ -2,7 +2,7 @@
 //!
 //! The bottom of the workspace: errors and their codes, ids, clocks and durations, paths, runtime configuration, RDF
 //! names and authority, the atomic storage primitives and the storage format, telemetry, the durability trace, the
-//! cell's lifecycle, and the app-runtime seam (Tauri on desktop, a small native facade in gardend). No other garden
+//! cell's lifecycle, and the app runtime. No other garden
 //! crate.
 #![recursion_limit = "512"]
 

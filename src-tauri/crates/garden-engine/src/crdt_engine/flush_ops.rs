@@ -23,13 +23,7 @@ pub async fn flush_document_background(
     room: Arc<Room>,
     graph_generation: u64,
 ) -> Result<(), PersistenceError> {
-    // Desktop's runtime facade hands back tauri's own JoinHandle type; the pass table wants
-    // tokio's, and every caller is already inside a tokio context.
-    #[cfg(feature = "desktop")]
-    let spawn_blocking = tokio::task::spawn_blocking;
-    #[cfg(not(feature = "desktop"))]
-    let spawn_blocking = crate::app_runtime::async_runtime::spawn_blocking;
-    spawn_blocking(crate::telemetry::blocking(move || {
+    crate::app_runtime::async_runtime::spawn_blocking(crate::telemetry::blocking(move || {
         crate::app_runtime::async_runtime::block_on(async {
             let coordinator =
                 app.state::<super::persistence_coordinator::GraphPersistenceCoordinator>();
@@ -240,13 +234,7 @@ fn spawn_fence_task(
     document_id: Option<String>,
     progress: Option<Arc<Pass>>,
 ) -> tokio::task::JoinHandle<Result<(), String>> {
-    // Desktop's runtime facade hands back tauri's own JoinHandle type; the pass table wants
-    // tokio's, and every caller is already inside a tokio context.
-    #[cfg(feature = "desktop")]
-    let spawn_blocking = tokio::task::spawn_blocking;
-    #[cfg(not(feature = "desktop"))]
-    let spawn_blocking = crate::app_runtime::async_runtime::spawn_blocking;
-    spawn_blocking(crate::telemetry::blocking(move || {
+    crate::app_runtime::async_runtime::spawn_blocking(crate::telemetry::blocking(move || {
         crate::app_runtime::async_runtime::block_on(async {
             // A panic must not leave a pass nobody finishes: every reader would
             // wait out its deadline on it.
@@ -460,7 +448,6 @@ pub async fn await_document_projections_within(
 /// (SPARQL, listings) does the same while any document of its graph is pending: its answer
 /// would otherwise miss that document's faces. Never a stale result.
 pub mod boot_reprojection {
-    #![cfg_attr(feature = "desktop", allow(dead_code))]
     use super::{spawn_fence_task, PROJECTION_PENDING_PREFIX};
     use crate::app_runtime::AppHandle;
     use std::collections::BTreeSet;
@@ -563,7 +550,6 @@ pub mod boot_reprojection {
     /// released as they are, and a read of one then takes the ordinary fence. Each projection
     /// runs on its own blocking task (`spawn_fence_task`), as a document read's fence does.
     /// `on_done` runs after each document.
-    #[cfg(not(feature = "desktop"))]
     pub fn start(
         app: AppHandle,
         documents: Vec<(String, String)>,
@@ -1457,7 +1443,7 @@ fn stored_document_title(graph_dir: &Path, document_id: &str) -> Option<String> 
         .filter(|title| !title.is_empty())
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod tests {
     use super::{
         apply, fail_next_flush_attempts_for_test, flush_attempts_for_test,

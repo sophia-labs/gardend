@@ -135,11 +135,6 @@ pub fn mcp_local_rdf_dump(
         .map_err(|error| AppError::serialization(format!("serialize rdf dump result: {error}")))
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn run_sparql_query(app: AppHandle, input: SparqlInput) -> Result<SparqlQueryResult, String> {
-    run_sparql_query_service(app, input).map_err(AppError::message)
-}
-
 pub fn run_sparql_query_service(
     app: AppHandle,
     input: SparqlInput,
@@ -235,7 +230,6 @@ pub(super) fn evaluate_seeded_query(
     Ok((result, revision))
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn run_sparql_update(
     app: AppHandle,
     input: SparqlUpdateInput,
@@ -258,7 +252,6 @@ pub fn run_sparql_update_service(
 
 pub use crate::rdf_update_targets::default_data_into_user_rdf_graph;
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn load_rdf(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, String> {
     load_rdf_service(app, input).map_err(AppError::message)
 }
@@ -282,7 +275,6 @@ pub fn load_rdf_service(app: AppHandle, input: RdfLoadInput) -> AppResult<Mutati
     Ok(result)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn load_rdf_dataset(app: AppHandle, input: RdfLoadInput) -> Result<MutationResult, String> {
     load_rdf_dataset_service(app, input).map_err(AppError::message)
 }
@@ -323,7 +315,6 @@ pub(super) fn load_rdf_dataset_service(
     Ok(result)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn dump_rdf(app: AppHandle, input: RdfDumpInput) -> Result<RdfDumpResult, String> {
     dump_rdf_service(app, input).map_err(AppError::message)
 }
@@ -425,8 +416,7 @@ mod tests {
     }
 
     /// SERVICE-level (not primitive-level) proof: drives the real
-    /// `#[cfg_attr(feature = "desktop", tauri::command)]`-backing `load_rdf_dataset_service` — the exact
-    /// function the `load_rdf_dataset` command invokes — against a REAL
+    /// `load_rdf_dataset_service` against a REAL
     /// on-disk graph (created via `create_graph_service`, opened via the
     /// real `existing_graph_dir`), with a REAL `RdfLoadInput`. Review r1
     /// findings this pins:

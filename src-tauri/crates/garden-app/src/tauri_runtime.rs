@@ -17,26 +17,10 @@ use crate::{
 use std::{error::Error, time::Duration};
 
 use crate::test_support::register_managed_state;
-#[cfg(not(feature = "desktop"))]
 use crate::test_support::HeadlessReadiness;
 
-#[cfg(feature = "desktop")]
-pub fn setup_native_app(app: &mut App) -> Result<(), Box<dyn Error>> {
-    install_dev_logging(app)?;
-    // Create the main window in code (not statically in tauri.conf.json) so the
-    // persisted title-bar mode can drive the macOS title-bar style without a
-    // first-frame flash. Must run before anything looks up the "main" window
-    // (e.g. the runtime-mode bootstrap below).
-    let title_bar = crate::window_settings::read_window_settings(app.handle())?.title_bar;
-    crate::window_settings::build_main_window(app, title_bar)?;
-    let mode = setup_core(app.handle())?;
-    bootstrap_runtime_mode_globals(app.handle().clone(), mode);
-    Ok(())
-}
-
-/// Runtime-agnostic core setup shared by the desktop app and the headless
-/// `gardend` cell: profile lock, managed state, mode resolution, loopback
-/// server, CRDT recovery/pruning, interval scheduler. No webview anywhere.
+/// Core setup of every `gardend`: profile lock, managed state, mode resolution, loopback
+/// server, CRDT recovery/pruning, interval scheduler.
 pub fn setup_core(handle: &AppHandle) -> Result<RuntimeMode, Box<dyn Error>> {
     // Parse, validate, and install the cell owner before recovery, schedulers,
     // or any graph/profile initialization can select durable graph state.
@@ -65,7 +49,6 @@ pub fn setup_core(handle: &AppHandle) -> Result<RuntimeMode, Box<dyn Error>> {
         recover_local_crdt_operations(handle.clone())?;
         prune_journal_on_startup(handle.clone());
         prune_completion_ledger_on_startup(handle.clone());
-        #[cfg(not(feature = "desktop"))]
         {
             // WS, metadata, and lifecycle routes bypass the CRDT queue but share
             // graph gates. Keep the entire API unexposed until the recovered
@@ -94,21 +77,6 @@ pub fn setup_core(handle: &AppHandle) -> Result<RuntimeMode, Box<dyn Error>> {
                 drop(bootstrap_lease);
             });
         }
-        #[cfg(feature = "desktop")]
-        {
-            // The normal desktop is the same in-process cell authority as
-            // gardend. Shrubbery is a Yjs/API client; it never drains the
-            // durable queue. Desktop has no idle reaper/readiness waiter, so
-            // expose the loopback after recovery on the background runtime and
-            // surface any startup error through the native log.
-            let bootstrap_handle = handle.clone();
-            crate::app_runtime::async_runtime::spawn(async move {
-                if let Err(error) = drain_recovered_then_start_cell_services(bootstrap_handle).await
-                {
-                    log::error!("Failed to start the desktop cell API: {error}");
-                }
-            });
-        }
     } else {
         log::info!(
             "hosted mode active — skipping loopback API, interval scheduler, native runtime drain"
@@ -120,18 +88,6 @@ pub fn setup_core(handle: &AppHandle) -> Result<RuntimeMode, Box<dyn Error>> {
 fn acquire_profile_lock(app: &AppHandle) -> Result<ProfileLock, String> {
     let profile_dir = profile_paths::profile_dir(app)?;
     ProfileLock::acquire(&profile_dir)
-}
-
-#[cfg(feature = "desktop")]
-fn install_dev_logging(app: &mut App) -> Result<(), Box<dyn Error>> {
-    if cfg!(debug_assertions) {
-        app.handle().plugin(
-            tauri_plugin_log::Builder::default()
-                .level(log::LevelFilter::Info)
-                .build(),
-        )?;
-    }
-    Ok(())
 }
 
 fn start_local_loopback(app_handle: AppHandle) -> Result<(), String> {
@@ -154,7 +110,6 @@ fn recover_local_crdt_operations(app_handle: AppHandle) -> Result<usize, String>
 
 async fn drain_recovered_then_start_cell_services(app_handle: AppHandle) -> Result<(), String> {
     crate::crdt_engine::executor::drain_queue(app_handle.clone()).await;
-    #[cfg(not(feature = "desktop"))]
     if let Some(delay_ms) = std::env::var("GARDEN_LEASE_TEST_PRE_LOOPBACK_DELAY_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
@@ -163,7 +118,6 @@ async fn drain_recovered_then_start_cell_services(app_handle: AppHandle) -> Resu
         log::warn!("TEST ONLY: delaying {delay_ms}ms before loopback exposure");
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
     }
-    #[cfg(not(feature = "desktop"))]
     refuse_loopback_exposure_under_invalid_lease()?;
     // Stop the boot-status server BEFORE the API server writes the loopback manifest. The manifest tells clients the
     // API is there; a client that connects the moment it appears must reach the API server, not a boot server that
@@ -172,13 +126,11 @@ async fn drain_recovered_then_start_cell_services(app_handle: AppHandle) -> Resu
     // connection made then waits in the backlog for the API server; none is refused. (Stopping it again from the
     // API server's task, as before, is then a no-op.) Found on 2026-12-09 when the process tests stopped pausing
     // 100 ms after the manifest appeared: 7 of 12 cell_life tests met a reset on their first /health.
-    #[cfg(not(feature = "desktop"))]
     crate::cell_boot::stop_boot_server().await;
     start_local_loopback(app_handle.clone())?;
     // TEST ONLY: hold the cell between loopback bind and readiness until the test creates the named file, so a test
     // can act inside that window for as long as it needs. A fixed delay (8 s) lost the race at a load average of 119
     // (2026-12-10). Bounded so a test that dies without releasing cannot hold a cell forever.
-    #[cfg(not(feature = "desktop"))]
     if let Some(release) = std::env::var_os("GARDEN_LEASE_TEST_POST_LOOPBACK_PRE_READY_HOLD_UNTIL")
     {
         let release = std::path::PathBuf::from(release);
@@ -199,7 +151,6 @@ async fn drain_recovered_then_start_cell_services(app_handle: AppHandle) -> Resu
 /// boot verdict can therefore become stale before this task binds the
 /// loopback socket. Make the lease check part of the service-exposure gate,
 /// not merely a check in the outer Gardend orchestration.
-#[cfg(not(feature = "desktop"))]
 fn refuse_loopback_exposure_under_invalid_lease() -> Result<(), String> {
     use crate::cell_lease::LeaseMode;
 
@@ -221,7 +172,6 @@ fn refuse_loopback_exposure_under_invalid_lease() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(feature = "desktop"))]
 pub async fn wait_for_headless_readiness(handle: &AppHandle) -> Result<(), String> {
     handle
         .state::<std::sync::Arc<HeadlessReadiness>>()
@@ -244,35 +194,6 @@ fn prune_completion_ledger_on_startup(app_handle: AppHandle) {
         Ok(count) => log::info!("Pruned {count} expired completion ledger entry/entries"),
         Err(error) => log::warn!("Completion ledger prune failed (non-fatal): {error}"),
     }
-}
-
-/// Inject the runtime-mode globals into the webview as soon as the main
-/// window exists. Tokens are NEVER injected this way — the frontend
-/// pulls them via the `get_hosted_credentials` Tauri command after boot.
-#[cfg(feature = "desktop")]
-fn bootstrap_runtime_mode_globals(app_handle: AppHandle, mode: RuntimeMode) {
-    crate::app_runtime::async_runtime::spawn(async move {
-        let mode_str = mode.as_str();
-        let native_local = mode.is_local();
-        for attempt in 1..=5 {
-            tokio::time::sleep(Duration::from_millis(750 * attempt)).await;
-            let Some(window) = app_handle.get_webview_window("main") else {
-                continue;
-            };
-            let script = format!(
-                r#"(() => {{
-                  globalThis.__MN_RUNTIME_MODE__ = "{mode_str}";
-                  globalThis.__MN_NATIVE_LOCAL__ = {native_local};
-                }})();"#
-            );
-            if let Err(error) = window.eval(&script) {
-                log::debug!("runtime-mode bootstrap eval attempt {attempt} failed: {error}");
-                continue;
-            }
-            log::debug!("runtime-mode bootstrap injected on attempt {attempt} ({mode_str})");
-            return;
-        }
-    });
 }
 
 #[cfg(test)]

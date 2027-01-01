@@ -267,7 +267,7 @@ fn parse_refuses_bad_arguments() {
 /// Researcher variant, prove the cache, prove staleness on transform change and
 /// on base regeneration, and prove the bytes are ordinary artifact revisions.
 /// Set `AGENT_SELF_IMAGE_DEMO_OUT=<dir>` to keep the SVGs (the demo).
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 #[test]
 fn agent_self_image_real_mcp_generate_variant_cache_and_staleness() {
     let _serial = crate::test_support::profile_env_serial()
@@ -485,7 +485,7 @@ fn agent_self_image_real_mcp_generate_variant_cache_and_staleness() {
 /// set in the environment; otherwise it reports the skip and returns. The cell
 /// resolves the key through its REAL first source (the env var, exactly as a
 /// Sirin cell does); the value is never printed or written anywhere.
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 #[test]
 fn agent_self_image_openrouter_integration_when_credentials_are_present() {
     if std::env::var("SOPHIA_OPENROUTER_API_KEY")

@@ -40,6 +40,8 @@ fixes) confirmed solid pass on the core surface:
 Three gaps emerged that block treating this as a publishable third-party
 API today. None of them block in-app daily use.
 
+> Written when the old desktop app held these commands. That app is gone; `gardend token` and the token routes do this now.
+
 ### Gap 1 — Scoped client tokens are Tauri-IPC-only
 
 `create_loopback_client_token`, `list_loopback_client_tokens`, and

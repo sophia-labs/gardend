@@ -1,6 +1,6 @@
 # Local Native Architecture
 
-This document is the implementation map for the local-native Tauri app. It
+This document is the implementation map for the local engine. It
 describes the shape the code should keep converging toward while the prototype
 is still allowed to move quickly.
 
@@ -15,16 +15,16 @@ materialize outward into the other stores.
 
 ## Runtime Shape
 
-The local app has four layers:
+The local app has three layers:
 
-1. Frontend runtime adapters in `frontend/src/native/`.
-2. Tauri commands in `src-tauri/src/lib.rs` and focused service modules.
-3. Loopback REST and MCP adapters under `src-tauri/src/loopback_*` and
+1. The window and the page: `shell/` (Sophia.app) shows Shrubbery, which the
+   engine serves.
+2. Loopback REST and MCP adapters under `src-tauri/src/loopback_*` and
    `src-tauri/src/mcp_*`.
-4. Local provider services for storage, CRDT operations, RDF, search,
+3. Local provider services for storage, CRDT operations, RDF, search,
    ingestion, jobs, and semantic models.
 
-Tauri, REST, and MCP are adapters. They should call shared service modules and
+REST and MCP are adapters. They should call shared service modules and
 avoid owning storage paths, RDF delete policy, CRDT serialization, or job state
 transitions directly.
 
@@ -32,7 +32,7 @@ transitions directly.
 
 Service modules should expose typed records and `AppResult<T>` at their internal
 boundary. Adapter layers may still collapse errors to strings where existing
-Tauri, MCP, or local job contracts require that shape, but the service should
+MCP or local job contracts require that shape, but the service should
 classify failures before that edge. Direct loopback responses should use typed
 `AppErrorKind` mapping instead of substring tests such as `"not found"`.
 
@@ -41,8 +41,7 @@ The graph catalog path is the first cleaned boundary:
 - `graph_record_store` returns `AppResult` and classifies missing graphs as
   `NotFound`.
 - `graph_service` exposes typed graph service functions for list/create/update
-  and soft delete, with Tauri command wrappers converting only at the command
-  edge.
+  and soft delete.
 - Direct graph loopback handlers use `loopback_app_result`; hosted-shaped job
   submissions keep string job-result errors until the job subsystem receives the
   same typed boundary.
@@ -127,7 +126,7 @@ Further crate splitting is optional until module boundaries stop carrying their
 weight. When members are added to the workspace, the rules for them (features, shared
 dependencies, module paths, visibility, the test-support tripwires) are in
 [`workspace-crates.md`](workspace-crates.md). The important requirement is that new behavior lands in the owning
-service layer first, then gets exposed through Tauri, REST, and MCP.
+service layer first, then gets exposed through REST and MCP.
 
 ## Contributor Module Map
 
@@ -138,8 +137,6 @@ Use this map before adding new files or routes.
 Shared local-provider behavior should live in service modules, not directly in
 adapter handlers. The main adapter families are:
 
-- Tauri commands: `lib.rs` command registrations plus focused command/service
-  modules.
 - Loopback REST: `loopback_router.rs` delegates to `loopback_*_routes.rs`.
 - MCP: `mcp_tool_registry.rs`, `mcp_tool_dispatch.rs`, and focused
   `mcp_*_service.rs` modules.
@@ -251,7 +248,6 @@ local job system when they can run longer than an ordinary request.
 - `parity/local-loopback-surface.json` is the local route/tool registry.
 - `parity/generate-openapi.mjs` produces the local OpenAPI snapshot.
 - `parity/check-surface-inventory.mjs` validates route/MCP/scope coverage.
-- `parity/check-tauri-security.mjs` validates shell/security baseline.
 - `parity/check-storage-discipline.mjs` validates storage and pending-file
   discipline.
 

@@ -6,7 +6,7 @@
 # helpers, plain fsync instead of F_FULLFSYNC, ...) ships inside gardend. Nothing fails loudly when that happens.
 #
 #   1. the root's resolved feature graph, dev edges included, must never contain `test-support`
-#      (checked for the headless and the desktop build; cargo tree only resolves, it compiles nothing);
+#      (cargo tree only resolves, it compiles nothing);
 #   2. the lowest crate that declares `test-support` must refuse to compile it in a release build: `garden-base` once it
 #      exists (S4), until then `garden-engine`. The guard line below must be in that crate's lib.rs.
 #
@@ -31,7 +31,6 @@ check_graph() { # check_graph <label> <cargo args...>
   fi
 }
 check_graph headless --no-default-features --features headless
-check_graph desktop --features desktop
 
 # Tripwire 1: any member that declares a test-support feature obliges the lowest crate that has it to carry the guard.
 declares=$(grep -lE '^test-support[[:space:]]*=' src-tauri/crates/*/Cargo.toml 2>/dev/null || true)

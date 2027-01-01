@@ -1,37 +1,5 @@
-//! Runtime seam for desktop and headless builds.
-//!
-//! Desktop keeps Tauri's real wry runtime. Gardend uses a deliberately small
-//! native facade: typed managed state, path resolution, no-op frontend events,
-//! and a shared Tokio runtime. Keeping that facade in this module lets the core
-//! services compile unchanged without pulling Tauri's GTK/WebKit closure into
-//! the cloud cell.
-
-#[cfg(feature = "desktop")]
-pub type GardenTauriRuntime = tauri::Wry;
-
-#[cfg(all(not(feature = "desktop"), not(feature = "headless")))]
-compile_error!("enable at least one of the `desktop` or `headless` features");
-
-/// The managed-state / path accessor trait. Desktop uses Tauri's own
-/// `Manager`; headless defines an equivalent trait over its native handle, so
-/// call sites import `crate::app_runtime::Manager` unconditionally.
-#[cfg(feature = "desktop")]
-pub use tauri::Manager;
-
-#[cfg(feature = "desktop")]
-pub type AppHandle = tauri::AppHandle<GardenTauriRuntime>;
-
-#[cfg(feature = "desktop")]
-#[allow(dead_code)]
-pub type App = tauri::App<GardenTauriRuntime>;
-
-#[cfg(feature = "desktop")]
-pub type State<'a, T> = tauri::State<'a, T>;
-
-#[cfg(feature = "desktop")]
-pub mod async_runtime {
-    pub use tauri::async_runtime::{block_on, set, spawn, spawn_blocking};
-}
+//! The app runtime: typed managed state, path resolution, no-op frontend events and a shared Tokio runtime. The shape
+//! (`AppHandle`, `Manager`, `State`) is Tauri's, from when the engine ran inside a desktop app as well.
 
 /// The folder a gardend binary's resources sit beside (`services/`, `ui/`):
 /// the binary's own directory with symlinks resolved, so a
@@ -43,7 +11,12 @@ pub fn binary_resource_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> 
     real.parent().map(std::path::Path::to_path_buf)
 }
 
-#[cfg(all(not(feature = "desktop"), feature = "headless"))]
+#[cfg(not(feature = "headless"))]
+compile_error!(
+    "build gardend with --no-default-features --features headless (docs/workspace-crates.md)"
+);
+
+#[cfg(feature = "headless")]
 mod native {
     use serde::Serialize;
     use std::{
@@ -84,8 +57,7 @@ mod native {
         }
     }
 
-    /// Managed-state and path accessors shared with the desktop build, where
-    /// the same names come from `tauri::Manager`.
+    /// Managed-state and path accessors.
     pub trait Manager {
         /// Register one value for a concrete Rust type. As with Tauri's
         /// `Manager::manage`, an existing value wins and returns `false`.
@@ -337,10 +309,10 @@ mod native {
     }
 }
 
-#[cfg(all(not(feature = "desktop"), feature = "headless"))]
+#[cfg(feature = "headless")]
 pub use native::{async_runtime, App, AppHandle, Manager, State};
 
-#[cfg(all(test, not(feature = "desktop"), feature = "headless"))]
+#[cfg(all(test, feature = "headless"))]
 mod tests {
     use super::{async_runtime, App, Manager};
 

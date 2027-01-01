@@ -313,9 +313,9 @@ impl CellGraphBoundaryError {
 
 impl CellGraphBoundary {
     pub fn from_process_env() -> Result<Self, String> {
-        #[cfg(all(feature = "headless", not(feature = "desktop")))]
+        #[cfg(feature = "headless")]
         let binding = crate::cell_registry_authority::verified_binding()?;
-        #[cfg(all(feature = "headless", not(feature = "desktop")))]
+        #[cfg(feature = "headless")]
         let (owner_graph_id, owner_principal, graph_generation, registry_revision) = match binding {
             Some(binding) => (
                 Some(binding.graph_id),
@@ -325,9 +325,6 @@ impl CellGraphBoundary {
             ),
             None => (None, None, None, None),
         };
-        #[cfg(any(not(feature = "headless"), feature = "desktop"))]
-        let (owner_graph_id, owner_principal, graph_generation, registry_revision) =
-            (None, None, None, None);
 
         let lease_secret = match std::env::var("GARDEN_CELL_LEASE_SECRET") {
             Ok(value) if value.as_bytes().len() >= 32 => Some(value.into_bytes()),
@@ -487,7 +484,7 @@ impl CellGraphBoundary {
     /// F4c may repair only the graph this process was bound to at startup.
     /// Keep the public error indistinguishable from an ordinary missing graph:
     /// the configured owner is authority, not response data.
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     pub fn authorize_graph_self_heal(&self, graph_id: &str) -> Result<(), String> {
         self.authorize_graph_id(graph_id)
             .map_err(|_| format!("graph not found: {graph_id}"))
@@ -1961,7 +1958,7 @@ mod tests {
             cell.authorize_graph_id("graph-b"),
             Err(CellGraphBoundaryError::GraphMismatch)
         );
-        #[cfg(all(feature = "headless", not(feature = "desktop")))]
+        #[cfg(feature = "headless")]
         {
             assert!(cell.authorize_graph_self_heal("graph-a").is_ok());
             assert_eq!(

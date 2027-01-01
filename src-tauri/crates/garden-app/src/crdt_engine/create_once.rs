@@ -24,6 +24,6 @@ use std::{
 #[allow(unused_imports)]
 use yrs::{updates::decoder::Decode, Array, Doc, Map, ReadTxn, Transact, Update};
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 #[path = "create_once_tests.rs"]
 mod tests;

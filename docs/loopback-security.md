@@ -1,6 +1,6 @@
 # Local Loopback Security
 
-This document describes the current local-native loopback and MCP security model. It is the implementation contract for the Tauri prototype, not a final public security policy. The public-alpha threat model lives in `docs/loopback-threat-model.md`.
+This document describes the current local-native loopback and MCP security model. It is the implementation contract, not a final public security policy. The public-alpha threat model lives in `docs/loopback-threat-model.md`.
 
 ## Boundary
 
@@ -10,7 +10,7 @@ The native app starts a loopback server bound to `127.0.0.1` on an OS-assigned r
 <app-data>/profiles/default/loopback.json
 ```
 
-The manifest token is per app run. Compatibility mode is still `session-all`: the manifest grants every known local scope to one session bearer token so existing local clients continue to work while route and MCP tool enforcement become explicit. `loopback.json` on disk is the only channel that ever carries the raw token, `pid`, and `manifestPath` — it is written owner-only via `write_secret_json` and is the legitimate local bootstrap read for the app's own frontend and CLI tooling. `GET /manifest` over HTTP returns a secret-free projection of the same data (`LoopbackManifestPublic`: no `token`, `pid`, or `manifestPath`) to every caller, including a request presenting the session-all master token itself — the redaction is per-route, not per-principal, so holding `loopback.manifest.read` (which every read-only client token has by default) can never leak the bearer over the wire. The HTTP response still labels the token's risk posture with `tokenAudience`, `tokenStorage`, and `securityWarning`; third-party clients should receive named scoped tokens instead of reading `loopback.json`. Scope descriptors advertise consent defaults separately: read scopes have `defaultGrant: true`, while write/delete scopes have `defaultGrant: false`. The manifest also includes `grantProfiles` (`read-only`, `authoring`, `member`, `rdf-admin`, `session-all`) for named client-token issuance in the native shell.
+The manifest token is per app run. Compatibility mode is still `session-all`: the manifest grants every known local scope to one session bearer token so existing local clients continue to work while route and MCP tool enforcement become explicit. `loopback.json` on disk is the only channel that ever carries the raw token, `pid`, and `manifestPath` — it is written owner-only via `write_secret_json` and is the legitimate local bootstrap read for the app's own frontend and CLI tooling. `GET /manifest` over HTTP returns a secret-free projection of the same data (`LoopbackManifestPublic`: no `token`, `pid`, or `manifestPath`) to every caller, including a request presenting the session-all master token itself — the redaction is per-route, not per-principal, so holding `loopback.manifest.read` (which every read-only client token has by default) can never leak the bearer over the wire. The HTTP response still labels the token's risk posture with `tokenAudience`, `tokenStorage`, and `securityWarning`; third-party clients should receive named scoped tokens instead of reading `loopback.json`. Scope descriptors advertise consent defaults separately: read scopes have `defaultGrant: true`, while write/delete scopes have `defaultGrant: false`. The manifest also includes `grantProfiles` (`read-only`, `authoring`, `member`, `rdf-admin`, `session-all`) for named client-token issuance (`gardend token`).
 
 Named loopback client tokens are stored in the local profile at:
 
@@ -18,7 +18,7 @@ Named loopback client tokens are stored in the local profile at:
 <app-data>/profiles/default/loopback-client-tokens.json
 ```
 
-The registry is written with secret-file permissions and is greenfield local state; no legacy profile migration is required. Token values are returned only at creation time through Tauri commands, while the registry stores SHA-256 token hashes plus bounded expiry timestamps. REST and MCP bearer authentication accept either the per-run session token or an active named client token, then enforce the effective scope list for that token.
+The registry is written with secret-file permissions and is greenfield local state; no legacy profile migration is required. Token values are returned only at creation time (`gardend token create`), while the registry stores SHA-256 token hashes plus bounded expiry timestamps. REST and MCP bearer authentication accept either the per-run session token or an active named client token, then enforce the effective scope list for that token.
 
 Token creation and revocation also append redacted audit events to:
 
@@ -26,7 +26,7 @@ Token creation and revocation also append redacted audit events to:
 <app-data>/profiles/default/loopback-audit.jsonl
 ```
 
-The audit log records event metadata, target token IDs, scope counts, grant profiles, and expiry/revocation times, but never records bearer token values or token hashes. The central CRDT enqueue path also writes success/failure audit events for REST and MCP CRDT operations with operation IDs, operation kinds, graph/document IDs, and payload shape only; payload values are redacted. The Local AI Loopback Access card reads the recent audit tail through a Tauri command.
+The audit log records event metadata, target token IDs, scope counts, grant profiles, and expiry/revocation times, but never records bearer token values or token hashes. The central CRDT enqueue path also writes success/failure audit events for REST and MCP CRDT operations with operation IDs, operation kinds, graph/document IDs, and payload shape only; payload values are redacted.
 
 ## Request Authentication
 
@@ -112,12 +112,6 @@ The live loopback checker additionally verifies live MCP `tools/list` scope meta
 ```bash
 pnpm parity:loopback
 ```
-
-## Tauri Shell Policy
-
-The Tauri shell has a non-null CSP in `src-tauri/tauri.conf.json`. It allows local loopback/API/image access and Tauri IPC while denying object embedding and external frame ancestors.
-
-The default capability in `src-tauri/capabilities/default.json` allows only event listen/unlisten permissions for the frontend. It does not grant broad `core:default`.
 
 ## Import Fetch Policy
 

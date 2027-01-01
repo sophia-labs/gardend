@@ -8,7 +8,8 @@ intentionally conservative: a checked item must have a file, gate, or
 implementation artifact that makes the claim true today.
 
 **Two boundaries.** This tracker covers the whole repository, including the
-Tauri desktop app and its Shrubbery frontend dependency.
+Mac app (`shell/`). Entries below that speak of a Tauri desktop app, its commands or its
+`tauri.conf.json` record the old app "Garden", which was removed on 2027-01-01.
 The narrower **public** boundary — what Sophia Labs actually intends to
 publish — is the headless `gardend` engine plus `sophia-mcp`; see
 [`headless-engine.md`](headless-engine.md). An item below being "done"
@@ -121,7 +122,7 @@ that narrower boundary.
   (`github.com/sophia-labs/shrubbery`). Root scripts, the Tauri
   `frontendDist`/before commands and the release workflow fetch the exact
   revision `shrubbery-ui.lock.json` names (`scripts/shrubbery-frontend.mjs`);
-  no organization credential is needed. See `desktop-from-source.md`.
+  no organization credential is needed. (Historical: see the note at the top.)
 - **Deferred-surface promotion, two passes** (commits `a7acc75f` and the
   follow-up promotion pass): 18 entries in `parity/surface-contracts.json`
   flipped from `deferred` → `accepted` after audits confirmed each had a

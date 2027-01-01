@@ -1,6 +1,6 @@
 <!--
 Thanks for opening a PR against Garden. Keep CRDT state authoritative, and route new behavior
-through service modules before exposing it via Tauri / loopback REST / MCP.
+through service modules before exposing it via loopback REST / MCP.
 Run the checks below locally first: CI runs the same ones.
 -->
 
@@ -15,7 +15,7 @@ Run the checks below locally first: CI runs the same ones.
 - [ ] Storage layout (`docs/storage-format.md`)
 - [ ] Security boundary (`docs/loopback-security.md`)
 - [ ] Parity inventory / contracts (`parity/`)
-- [ ] Tauri command surface or the desktop shell
+- [ ] The Mac app (`shell/`)
 - [ ] Documentation only
 
 ## What I ran
@@ -24,7 +24,7 @@ Run the checks below locally first: CI runs the same ones.
 
 - [ ] `cargo fmt --all --check --manifest-path src-tauri/Cargo.toml`
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --workspace --exclude garden-ledger --lib` (or `scripts/garden-build-service.py test`)
-- [ ] `pnpm parity:openapi:check && pnpm parity:cell-boundary && pnpm parity:security` (if routes, MCP tools, scopes, storage or security changed)
+- [ ] `pnpm parity:openapi:check && pnpm parity:cell-boundary` (if routes, MCP tools, scopes, storage or security changed)
 - [ ] Added or updated a real test for the change (no mocks)
 
 ## Notes for reviewers

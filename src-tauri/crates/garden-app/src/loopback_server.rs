@@ -26,8 +26,8 @@ pub(super) fn start_loopback_server(app: AppHandle) -> Result<LoopbackManifest, 
     // owner here so ingress, recovered work, and schedulers cannot disagree.
     let cell_graph = app.state::<Arc<CellGraphBoundary>>().inner().clone();
     ensure_profile(&app)?;
-    // Container/headless overrides; defaults preserve desktop behavior
-    // (127.0.0.1, OS-assigned port, per-run random token).
+    // Container/headless overrides; the defaults are
+    // 127.0.0.1, an OS-assigned port and a per-run random token.
     init_self_heal_graphs_from_env();
     // Self-host knobs (GARDEN_UI_DIR, GARDEN_CF_ACCESS_*, GARDEN_ALLOWED_ORIGINS),
     // checked before anything binds or is written. None set: off, and the
@@ -273,14 +273,6 @@ pub fn load_public_mode_for_test(
     hosted_cell: bool,
 ) -> Result<Option<crate::public_mode::PublicMode>, String> {
     load_public_mode(app, hosted_cell)
-}
-
-#[cfg(not(feature = "headless"))]
-fn load_public_mode(
-    _app: &AppHandle,
-    _hosted_cell: bool,
-) -> Result<Option<crate::public_mode::PublicMode>, String> {
-    Ok(None)
 }
 
 fn log_self_host(self_host: &SelfHost) {

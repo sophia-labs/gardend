@@ -40,7 +40,6 @@ pub(super) fn mcp_local_semantic_search(
     .map_err(|error| error.to_string())
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn semantic_search(
     app: AppHandle,
     input: SemanticSearchInput,

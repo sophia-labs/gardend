@@ -14,9 +14,6 @@
 #![allow(dead_code)]
 
 mod app_runtime {
-    #[cfg(feature = "desktop")]
-    pub(crate) type AppHandle = tauri::AppHandle<tauri::Wry>;
-    #[cfg(not(feature = "desktop"))]
     #[derive(Clone)]
     pub(crate) struct AppHandle;
 }

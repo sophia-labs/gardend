@@ -9,7 +9,7 @@
 # scripts/gen-third-party-rust.py when Cargo.lock changes).
 
 # Cargo.lock pins deps (e.g. roaring 0.11) newer than the crate's declared
-# MSRV of 1.88 — build with the same stable the desktop builds use.
+# MSRV of 1.88 — build with a current stable.
 FROM rust:1.95-bookworm AS build-base
 # clang/cmake for oxigraph's rocksdb (oxrocksdb-sys).
 # Gardend's headless feature has no Tauri dependency, so no GTK/WebKit build
