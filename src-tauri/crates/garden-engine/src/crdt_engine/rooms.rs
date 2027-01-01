@@ -443,8 +443,7 @@ struct TombstoneOpenRaceHook {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static TOMBSTONE_OPEN_RACE_HOOK: std::sync::OnceLock<StdMutex<Option<TombstoneOpenRaceHook>>> =
-    std::sync::OnceLock::new();
+static TOMBSTONE_OPEN_RACE_HOOKS: StdMutex<Vec<TombstoneOpenRaceHook>> = StdMutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-support"))]
 fn install_tombstone_open_race_hook(
@@ -452,32 +451,35 @@ fn install_tombstone_open_race_hook(
     reached: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 ) {
-    *TOMBSTONE_OPEN_RACE_HOOK
-        .get_or_init(|| StdMutex::new(None))
+    TOMBSTONE_OPEN_RACE_HOOKS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(TombstoneOpenRaceHook {
-        state_path,
-        reached,
-        release,
-    });
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(TombstoneOpenRaceHook {
+            state_path,
+            reached,
+            release,
+        });
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn clear_tombstone_open_race_hook() {
-    *TOMBSTONE_OPEN_RACE_HOOK
-        .get_or_init(|| StdMutex::new(None))
+fn clear_tombstone_open_race_hook(state_path: &std::path::Path) {
+    TOMBSTONE_OPEN_RACE_HOOKS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|hook| hook.state_path != state_path);
 }
 
 #[cfg(any(test, feature = "test-support"))]
 fn pause_after_tombstone_precheck(state_path: &std::path::Path) {
-    let hook = TOMBSTONE_OPEN_RACE_HOOK
-        .get_or_init(|| StdMutex::new(None))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(hook) = hook.as_ref().filter(|hook| hook.state_path == state_path) else {
-        return;
+    // Tests run side by side: each takes its own hook, and waits without the lock.
+    let hook = {
+        let mut hooks = TOMBSTONE_OPEN_RACE_HOOKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(at) = hooks.iter().position(|hook| hook.state_path == state_path) else {
+            return;
+        };
+        hooks.remove(at)
     };
     let _ = hook.reached.send(());
     let _ = hook.release.recv();
@@ -4578,7 +4580,7 @@ mod tests {
         let guard = registry.begin_disk_restore("restore-race").unwrap();
         release_tx.send(()).unwrap();
         let result = opener.join().expect("opener thread");
-        super::clear_tombstone_open_race_hook();
+        super::clear_tombstone_open_race_hook(&path);
         assert!(result
             .err()
             .unwrap()
@@ -5173,7 +5175,7 @@ mod tests {
         crate::app_runtime::async_runtime::block_on(async {
             assert!(registry.peek(&key).await.is_none());
         });
-        clear_tombstone_open_race_hook();
+        clear_tombstone_open_race_hook(&state_path);
         let _ = std::fs::remove_dir_all(graph_dir);
     }
 
@@ -5238,7 +5240,7 @@ mod tests {
                 "a failed open must never leave its freshly inserted room retained"
             );
         });
-        clear_tombstone_open_race_hook();
+        clear_tombstone_open_race_hook(&state_path);
         let _ = std::fs::remove_dir_all(graph_dir);
     }
 
