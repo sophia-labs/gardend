@@ -356,7 +356,8 @@ mod tests {
         // + prepare_semantic_model and refresh_semantic_index = 130.
         // + the six swarm read tools (swarm_load/query/save_query/query_named/semantic_search/traverse) = 136.
         // + artifact_outline and read_artifact_text (text layers, E2a) = 138.
-        assert_eq!(tools.len(), 138);
+        // + the run tools (workflow_plan_run, workflow_run_follow/results/list/stop) = 143.
+        assert_eq!(tools.len(), 143);
 
         let known_scopes = loopback_scope_keys()
             .into_iter()
@@ -448,6 +449,15 @@ mod tests {
         assert!(names.contains("workflow_authoring_session"));
         assert!(names.contains("workflow_run_start"));
         assert!(names.contains("workflow_run_monitor"));
+        for run_tool in [
+            "workflow_plan_run",
+            "workflow_run_follow",
+            "workflow_run_results",
+            "workflow_run_list",
+            "workflow_run_stop",
+        ] {
+            assert!(names.contains(run_tool), "{run_tool}");
+        }
         assert!(names.contains("source_pull"));
         assert!(names.contains("source_push"));
         assert!(names.contains("source_rebuild"));
@@ -476,8 +486,8 @@ mod tests {
         .expect("desktop tools list serializes");
         let tools = result["tools"].as_array().expect("tools");
 
-        // 138 registered tools minus the two explicitly optional CSS schemas.
-        assert_eq!(tools.len(), 136);
+        // 143 registered tools minus the two explicitly optional CSS schemas.
+        assert_eq!(tools.len(), 141);
         assert!(tools.iter().any(|tool| tool["name"] == "read_document"));
         assert!(tools.iter().any(|tool| tool["name"] == "write_document"));
         assert!(tools
@@ -540,6 +550,11 @@ mod tests {
             "workflow_authoring_session",
             "workflow_run_monitor",
             "workflow_run_start",
+            "workflow_plan_run",
+            "workflow_run_follow",
+            "workflow_run_results",
+            "workflow_run_list",
+            "workflow_run_stop",
             "swarm_load",
             "swarm_query",
             "swarm_save_query",
@@ -748,7 +763,7 @@ mod tests {
             tools.len()
         }
 
-        assert_eq!(audit("catalog", &mcp_tools_list_result()), 138);
+        assert_eq!(audit("catalog", &mcp_tools_list_result()), 143);
         let desktop = crate::cell_graph_boundary::CellGraphBoundary::for_test(None);
         let cell = crate::cell_graph_boundary::CellGraphBoundary::for_test(Some("graph-a"));
         for role in [

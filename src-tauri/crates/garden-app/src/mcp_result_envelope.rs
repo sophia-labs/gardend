@@ -62,6 +62,10 @@ const OPAQUE_KEYS: &[&str] = &[
     "attributes",
     "marks",
     "extra",
+    // What a workflow run handed back (`workflow_run_results`, `latestItems` in a run's view): its keys are the
+    // plan's own schema, so `first_seen` stays `first_seen` and a number stays a number.
+    "item",
+    "latestItems",
 ];
 
 /// Keys, besides those ending in `At`, that hold a point in time.
@@ -388,6 +392,25 @@ mod tests {
         assert_eq!(shaped["properties"]["my_key"], 1);
         assert_eq!(shaped["properties"]["inner"]["a_b"], 2);
         assert_eq!(shaped["results"]["bindings"][0]["my_var"]["value"], "x");
+    }
+
+    #[test]
+    fn what_a_run_handed_back_keeps_its_own_keys_and_values() {
+        let item =
+            json!({"first_seen": 1797034785188u64, "seenAt": 1797034785188u64, "total_docs": 2});
+        let shaped = shape_result(json!({
+            "results": {
+                "run": {"startedAt": 1797034785188u64},
+                "steps": [{"items": [{"item": item, "sitting": "s1"}]}],
+            },
+            "view": {"steps": [{"latestItems": [item]}]},
+        }));
+        assert_eq!(shaped["results"]["steps"][0]["items"][0]["item"], item);
+        assert_eq!(shaped["view"]["steps"][0]["latestItems"][0], item);
+        assert_eq!(
+            shaped["results"]["run"]["startedAt"],
+            "2026-12-12T00:19:45.188Z"
+        );
     }
 
     #[test]
