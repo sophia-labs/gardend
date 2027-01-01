@@ -111,8 +111,8 @@ use crate::{
     },
     workflow_run_mcp::{
         mcp_local_workflow_plan_run, mcp_local_workflow_run_follow, mcp_local_workflow_run_list,
-        mcp_local_workflow_run_monitor, mcp_local_workflow_run_results, mcp_local_workflow_run_start,
-        mcp_local_workflow_run_stop,
+        mcp_local_workflow_run_monitor, mcp_local_workflow_run_results,
+        mcp_local_workflow_run_start, mcp_local_workflow_run_stop,
     },
     workspace_projection_service::mcp_local_get_workspace,
 };

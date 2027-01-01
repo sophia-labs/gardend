@@ -2285,6 +2285,7 @@
       "name": "workflow_run_follow",
       "status": "implemented-workflow-run-service-facade",
       "scopes": [
+        "services.manage",
         "services.proxy"
       ]
     },
@@ -2292,6 +2293,7 @@
       "name": "workflow_run_results",
       "status": "implemented-workflow-run-service-facade",
       "scopes": [
+        "services.manage",
         "services.proxy"
       ]
     },
@@ -2299,6 +2301,7 @@
       "name": "workflow_run_list",
       "status": "implemented-workflow-run-service-facade",
       "scopes": [
+        "services.manage",
         "services.proxy"
       ]
     },

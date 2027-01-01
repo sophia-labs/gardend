@@ -290,8 +290,13 @@ for (const required of [
   'manage_graph',
   'upload_artifact',
   'workflow_authoring_session',
+  'workflow_plan_run',
+  'workflow_run_follow',
+  'workflow_run_list',
   'workflow_run_monitor',
+  'workflow_run_results',
   'workflow_run_start',
+  'workflow_run_stop',
 ]) {
   if (!mcpSets.profileDenied.has(required)) {
     fail(`required MCP profile/effect denial is missing: ${required}`)

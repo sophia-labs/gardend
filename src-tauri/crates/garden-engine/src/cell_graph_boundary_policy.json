@@ -1,7 +1,7 @@
 {
   "restSurfaceSha256": "f74c34a23d85805783fde62a309141a020fa75cfb716159e36c7fedd86839ddd",
   "mcpSurfaceSha256": "c0c72184ac7cc60b694db99ccb5c0d96b0132d71862b333bc8df9820c465328c",
-  "effectRegistrySha256": "36b42abde23245cacb22cdf6d892b26044f83d8ba4bdcd88e22adf69d0b9dd5f",
+  "effectRegistrySha256": "c73c825adfa5d27da006a8c65e9e5c435b9c194bdae506d2803518ab4a876058",
   "restGlobal": [
     "GET /api/artifacts/ingestion/approaches",
     "GET /api/artifacts/ingestion/docling/status",

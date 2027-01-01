@@ -25,6 +25,7 @@ const WF_NS: &str = "http://mnemosyne.dev/workflow#";
 const PROV_NS: &str = "http://www.w3.org/ns/prov#";
 const CHOREOGRAPH_RUN_PATH: &str = "/api/workflows/run";
 const CHOREOGRAPH_GRAPH_PLAN_COMPILE_PATH: &str = "/api/graph-plans/compile";
+const GRAPH_PLAN_COMPILE_TIMEOUT_MS: u64 = 5_000;
 /// Choreograph's built-in runner of workflow documents (graph plans): not a workflow-book entry. Its validation is the
 /// plan compiler and the digest check, and Choreograph writes its run record itself.
 pub(crate) const GRAPH_PLAN_WORKFLOW: &str = "graph-plan-v1";
@@ -37,14 +38,19 @@ pub(crate) async fn compile_graph_plan(app: &AppHandle, sparql: Value) -> Result
     if !matches!(status.state, LocalServiceState::Running) {
         return Err("Choreograph is not running".to_string());
     }
-    let upstream = choreograph_json_request(
-        &state,
-        Method::POST,
-        CHOREOGRAPH_GRAPH_PLAN_COMPILE_PATH,
-        None,
-        Some(json!({ "sparql": sparql })),
+    // Reading or composing a plan asks this each time: a Choreograph that does not answer must not hold the plan.
+    let upstream = tokio::time::timeout(
+        Duration::from_millis(GRAPH_PLAN_COMPILE_TIMEOUT_MS),
+        choreograph_json_request(
+            &state,
+            Method::POST,
+            CHOREOGRAPH_GRAPH_PLAN_COMPILE_PATH,
+            None,
+            Some(json!({ "sparql": sparql })),
+        ),
     )
     .await
+    .map_err(|_| format!("Choreograph did not answer within {GRAPH_PLAN_COMPILE_TIMEOUT_MS} ms"))?
     .map_err(|error| error.to_string())?;
     if !upstream.status.is_success() {
         return Err(format!(
@@ -1121,7 +1127,10 @@ fn view_summary(view: &Value) -> String {
         }
         let produced = step["produced"].as_u64().unwrap_or(0);
         if produced > 0 {
-            line.push_str(&format!(" ({produced} item{})", if produced == 1 { "" } else { "s" }));
+            line.push_str(&format!(
+                " ({produced} item{})",
+                if produced == 1 { "" } else { "s" }
+            ));
         }
         for problem in step["problems"].as_array().into_iter().flatten().take(2) {
             if let Some(problem) = problem.as_str() {
@@ -1257,7 +1266,9 @@ pub async fn mcp_local_workflow_plan_run(app: AppHandle, arguments: &Value) -> A
         }));
     };
     let state = local_loopback_state(&app)?;
-    let view = run_view_of(&state, &run_id, None).await?.unwrap_or(Value::Null);
+    let view = run_view_of(&state, &run_id, None)
+        .await?
+        .unwrap_or(Value::Null);
     let mut answer = follow_answer(KIND, &run_id, view);
     answer["status"] = json!("started");
     answer["graphId"] = json!(graph_id);
@@ -1304,7 +1315,10 @@ pub async fn mcp_local_workflow_run_results(app: AppHandle, arguments: &Value) -
         Ok(state) => state,
         Err(answer) => return Ok(answer),
     };
-    let path = format!("/api/workflows/runs/{}/results", encode_path_segment(&run_id));
+    let path = format!(
+        "/api/workflows/runs/{}/results",
+        encode_path_segment(&run_id)
+    );
     let upstream = choreograph_json_request(&state, Method::GET, &path, None, None).await?;
     if !upstream.status.is_success() {
         return Ok(json!({
@@ -1346,7 +1360,9 @@ pub async fn mcp_local_workflow_run_list(app: AppHandle, arguments: &Value) -> A
         Ok(state) => state,
         Err(answer) => return Ok(answer),
     };
-    let limit = mcp_arg_u64(arguments, &["limit"]).unwrap_or(10).clamp(1, 50);
+    let limit = mcp_arg_u64(arguments, &["limit"])
+        .unwrap_or(10)
+        .clamp(1, 50);
     let graph_id = mcp_arg_string(arguments, &["graphId", "graph_id"]);
     let document_id = mcp_arg_string(arguments, &["documentId", "document_id"]);
     // Filtering by plan happens here, after the list: ask for more so a page still fills.
@@ -1358,9 +1374,14 @@ pub async fn mcp_local_workflow_run_list(app: AppHandle, arguments: &Value) -> A
     if let Some(status) = mcp_arg_string(arguments, &["status"]) {
         query.push_str(&format!("&status={}", encode_path_segment(&status)));
     }
-    let upstream =
-        choreograph_json_request(&state, Method::GET, "/api/workflows/runs", Some(&query), None)
-            .await?;
+    let upstream = choreograph_json_request(
+        &state,
+        Method::GET,
+        "/api/workflows/runs",
+        Some(&query),
+        None,
+    )
+    .await?;
     if !upstream.status.is_success() {
         return Ok(json!({
             "kind": KIND,
@@ -1422,6 +1443,15 @@ pub async fn mcp_local_workflow_run_list(app: AppHandle, arguments: &Value) -> A
     Ok(json!({ "kind": KIND, "status": "ok", "count": runs.len(), "runs": runs }))
 }
 
+/// What a stop came to, as Choreograph says it: `stopped`; `stopping` (202: its driver has not finished yet); or how
+/// a run that had already ended did end (`completed`, `failed`), which the stop left as it was.
+fn stop_status(accepted: bool, body: &Value) -> &str {
+    if !accepted {
+        return "upstream_error";
+    }
+    body["run"]["status"].as_str().unwrap_or("stopping")
+}
+
 /// Stop a run now: its live sittings end, no more start, and it is marked stopped (as the pane's Stop does).
 pub async fn mcp_local_workflow_run_stop(app: AppHandle, arguments: &Value) -> AppResult<Value> {
     const KIND: &str = "workflowRunStop";
@@ -1438,7 +1468,8 @@ pub async fn mcp_local_workflow_run_stop(app: AppHandle, arguments: &Value) -> A
     let upstream = choreograph_json_request(&state, Method::POST, &path, None, Some(body)).await?;
     Ok(json!({
         "kind": KIND,
-        "status": if upstream.status.is_success() { "stopped" } else { "upstream_error" },
+        "status": stop_status(upstream.status.is_success(), &upstream.body),
+        "alreadyEnded": upstream.body["alreadyEnded"],
         "runId": run_id,
         "httpStatus": upstream.status.as_u16(),
         "response": upstream.body,
@@ -1448,6 +1479,41 @@ pub async fn mcp_local_workflow_run_stop(app: AppHandle, arguments: &Value) -> A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_says_what_became_of_the_run() {
+        let answer =
+            |status: &str, ended: bool| json!({"run": {"status": status}, "alreadyEnded": ended});
+        assert_eq!(stop_status(true, &answer("stopped", false)), "stopped");
+        assert_eq!(stop_status(true, &answer("stopping", false)), "stopping");
+        assert_eq!(stop_status(true, &answer("completed", true)), "completed");
+        assert_eq!(
+            stop_status(false, &json!({"error": "Forbidden"})),
+            "upstream_error"
+        );
+    }
+
+    /// These call Choreograph as the profile's owner, so they read every run the owner has: a member, who may use
+    /// chat only (`member_door`), must not reach them through `/mcp`.
+    #[test]
+    fn a_member_reads_and_starts_no_runs_through_mcp() {
+        let member = crate::loopback_token_grants::grant_profile_scopes("member");
+        assert!(member.iter().any(|scope| scope == "services.proxy"));
+        for tool in [
+            "workflow_plan_run",
+            "workflow_run_follow",
+            "workflow_run_results",
+            "workflow_run_list",
+            "workflow_run_stop",
+        ] {
+            assert!(
+                crate::loopback_scopes::mcp_tool_scopes(tool)
+                    .iter()
+                    .any(|needed| !member.iter().any(|held| held == needed)),
+                "{tool}"
+            );
+        }
+    }
 
     #[test]
     fn upstream_urls_and_path_segments_are_stable() {
