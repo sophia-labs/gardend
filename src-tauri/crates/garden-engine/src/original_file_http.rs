@@ -29,12 +29,22 @@ fn disposition_value(manifest: &OriginalFileManifest, disposition: &str) -> Stri
     )
 }
 
+/// A stored original's bytes, whole (document originals, artifact revisions).
+///
+/// The same rules as the streamed download: `inline` is honoured only for a
+/// type that renders without running anything ([`inline_allowed`]), and the
+/// response is `nosniff` with `Content-Security-Policy: sandbox`, so a stored
+/// file is never a live page at the API's own origin.
 pub fn original_file_download_response(
     manifest: &OriginalFileManifest,
     bytes: Vec<u8>,
     inline: bool,
 ) -> Result<Response, String> {
-    let disposition = if inline { "inline" } else { "attachment" };
+    let disposition = if inline && inline_allowed(&manifest.mime_type) {
+        "inline"
+    } else {
+        "attachment"
+    };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, manifest.mime_type.as_str())
@@ -43,6 +53,8 @@ pub fn original_file_download_response(
             header::CONTENT_DISPOSITION,
             disposition_value(manifest, disposition),
         )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox")
         .body(Body::from(bytes))
         .map_err(|error| format!("build original file response: {error}"))
 }
@@ -134,6 +146,10 @@ pub fn image_file_response(
             header::CONTENT_DISPOSITION,
             disposition_value(manifest, "inline"),
         )
+        // An <img> ignores both headers. Opened as a page, an SVG is an
+        // opaque origin that runs no script.
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox")
         .body(Body::from(bytes))
         .map_err(|error| format!("build image file response: {error}"))
 }
@@ -207,6 +223,48 @@ mod tests {
             .unwrap()
             .source_filename
             .is_none());
+    }
+
+    fn manifest_of(filename: &str, mime_type: &str) -> OriginalFileManifest {
+        OriginalFileManifest {
+            source_filename: None,
+            filename: filename.into(),
+            mime_type: mime_type.into(),
+            size_bytes: 1,
+            local_path: format!("/tmp/{filename}"),
+            created_at: "1".into(),
+            updated_at: "1".into(),
+        }
+    }
+
+    #[test]
+    fn a_whole_original_is_never_a_live_page_at_the_api_origin() {
+        for (mime, disposition) in [
+            ("text/html", "attachment;"),
+            ("text/html; charset=utf-8", "attachment;"),
+            ("image/svg+xml", "attachment;"),
+            ("application/xhtml+xml", "attachment;"),
+            ("text/plain", "attachment;"),
+            ("application/pdf", "inline;"),
+            ("image/png", "inline;"),
+        ] {
+            let manifest = manifest_of("original.bin", mime);
+            let response = original_file_download_response(&manifest, vec![1], true).unwrap();
+            let headers = response.headers();
+            let sent = headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+            assert!(sent.starts_with(disposition), "{mime}: {sent}");
+            assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox");
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+    }
+
+    #[test]
+    fn an_image_opened_as_a_page_is_sandboxed() {
+        let manifest = manifest_of("drawing.svg", "image/svg+xml");
+        let response = image_file_response(&manifest, b"<svg/>".to_vec()).unwrap();
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     }
 
     #[test]
