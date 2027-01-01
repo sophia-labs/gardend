@@ -18,8 +18,8 @@
 #   scripts/buildbox app [--install] [--only ui|services]
 #                                        Sophia.app (shell/build-app.sh) around the warm release gardend: the UI, chat and
 #                                        Sophia Compute from --shrubbery/--vehicle/--choreograph <dir>, else
-#                                        BUILDBOX_SHRUBBERY / BUILDBOX_VEHICLE / BUILDBOX_CHOREOGRAPH. --only patches
-#                                        that part into the installed app, no Rust at all
+#                                        BUILDBOX_SHRUBBERY / BUILDBOX_VEHICLE / BUILDBOX_CHOREOGRAPH (Zotero's
+#                                        service is Shrubbery's). --only patches that part into the installed app, no Rust at all
 #   scripts/buildbox status              the key, the warm directory, its size, whether a build holds the lock
 #   scripts/buildbox tidy [--force] [--dry-run]
 #                                        remove every build of our own packages once deps/ holds BUILDBOX_TIDY_AT files
