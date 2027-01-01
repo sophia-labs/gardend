@@ -2977,10 +2977,14 @@ async fn run_projection_flush_inner(
                 // drain. Leave the workspace dirty. Shutdown seals the Y.Doc
                 // and its journal, and a hydrated room requires projection.
                 // Never drop an admitted operation or a retry on a live plane.
-                if room
-                    .upgrade()
-                    .and_then(|room| crate::durable_plane::hooks::plane_for(&room.state_path))
-                    .is_some_and(|plane| plane.is_stopping())
+                // Without a plane the process lifecycle says so: once its sockets are closed a
+                // draining cell refuses this flush every time.
+                if crate::cell_lifecycle::process_lifecycle()
+                    .is_some_and(|lifecycle| lifecycle.is_draining())
+                    || room
+                        .upgrade()
+                        .and_then(|room| crate::durable_plane::hooks::plane_for(&room.state_path))
+                        .is_some_and(|plane| plane.is_stopping())
                 {
                     log::info!(
                         "workspace projection deferred on stopping cell {graph_id}: {error}"

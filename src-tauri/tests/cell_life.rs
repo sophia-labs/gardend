@@ -21,9 +21,13 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as Ws;
 use yrs::sync::{Message, SyncMessage};
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, ReadTxn, StateVector, Text, Transact, XmlFragment, XmlTextPrelim};
+use yrs::{
+    Any, Doc, Map, MapPrelim, ReadTxn, StateVector, Text, Transact, WriteTxn, Xml,
+    XmlElementPrelim, XmlFragment, XmlTextPrelim,
+};
 
 const GRAPH: &str = "cell-life";
+const INCARNATION: &str = "5c0f5b0e-3f0e-4c53-9a55-2f1d7a0c9b11";
 
 /// The cloud side of one graph: objects, pointer and journal, outliving every process.
 fn object_env(cloud: &Path, extra: &[(&str, String)]) -> HashMap<String, String> {
@@ -192,12 +196,13 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn open_room(api: &LoopbackEndpoint, document: &str) -> Socket {
-    let mut request = format!(
-        "ws://127.0.0.1:{}/hocuspocus/docs/{GRAPH}/{document}",
-        api.port
-    )
-    .into_client_request()
-    .unwrap();
+    open_path(api, &format!("docs/{GRAPH}/{document}")).await
+}
+
+async fn open_path(api: &LoopbackEndpoint, room: &str) -> Socket {
+    let mut request = format!("ws://127.0.0.1:{}/hocuspocus/{room}", api.port)
+        .into_client_request()
+        .unwrap();
     request.headers_mut().insert(
         "authorization",
         format!("Bearer {}", api.token).parse().unwrap(),
@@ -772,4 +777,180 @@ fn cell_life_readiness_is_false_through_a_slow_replay() {
     assert_recovered(&runtime, &api, &confirmed);
     process::send_sigterm(&two.child);
     assert_eq!(exit_code(&mut two, Duration::from_secs(120)), Some(Some(0)));
+}
+
+/// A person types a paragraph of their own, as the editor writes one.
+async fn type_paragraph(socket: &mut Socket, id: &str, text: &str) {
+    let person = Doc::new();
+    {
+        let fragment = person.get_or_insert_xml_fragment("content");
+        let mut txn = person.transact_mut();
+        let block = fragment.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        block.insert_attribute(&mut txn, "data-block-id", id);
+        let leaf = block.push_back(&mut txn, XmlTextPrelim::new(""));
+        leaf.insert(&mut txn, 0, text);
+    }
+    let update = person
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    let frame = Message::Sync(SyncMessage::Update(update)).encode_v1();
+    socket.send(Ws::Binary(frame.into())).await.unwrap();
+}
+
+/// Whether the room's own state, as it sends it on opening, holds `text`.
+async fn room_holds(socket: &mut Socket, text: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, socket.next()).await {
+        if let Ws::Binary(data) = frame {
+            if data.windows(text.len()).any(|part| part == text.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A person adds a folder: a change to the workspace room, which owes an index pass afterwards.
+async fn add_folder(socket: &mut Socket, name: &str) {
+    let person = Doc::new();
+    {
+        let mut txn = person.transact_mut();
+        let folders = txn.get_or_insert_map("folders");
+        let row = folders.insert(&mut txn, name, MapPrelim::default());
+        row.insert(&mut txn, "name", name);
+        row.insert(&mut txn, "parentId", Any::Null);
+        row.insert(&mut txn, "section", "documents");
+        row.insert(&mut txn, "order", 1.0);
+    }
+    let update = person
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    let frame = Message::Sync(SyncMessage::Update(update)).encode_v1();
+    socket.send(Ws::Binary(frame.into())).await.unwrap();
+}
+
+/// The same without a durable plane, whose `/health` has no `ready` field: up is a 200.
+fn ready_without_a_plane(
+    root: &ScratchDir,
+    profile: &Path,
+    runtime: &tokio::runtime::Runtime,
+) -> LoopbackEndpoint {
+    let api = LoopbackEndpoint::from_profile(profile, Duration::from_secs(60))
+        .unwrap_or_else(|| panic!("gardend did not come up:\n{}", all_logs(root)));
+    let up = process::wait_until(Duration::from_secs(30), || {
+        runtime.block_on(api.health()).0 == StatusCode::OK
+    });
+    assert!(up, "never up:\n{}", all_logs(root));
+    api
+}
+
+/// Sophia.app on a Mac: no durable plane, and a window that is frozen from the moment it asks
+/// gardend to stop, so its sockets never close from its side. The stop must not run out the
+/// drain's 20 seconds, whether the last edits are this fresh or already settled, and both the
+/// note and the workspace change are there at the next start.
+#[test]
+fn cell_life_a_desktop_quit_does_not_wait_for_its_own_window() {
+    let root = ScratchDir::new("cell-desktop-quit");
+    let cloud = root.child("cloud");
+    let runtime = runtime();
+    let profile = disk(&root, "mac");
+    process::prime_graph(&profile, GRAPH);
+    // The workspace room asks a window which life of the graph it means.
+    let record = profile.join("graphs").join(GRAPH).join("graph.json");
+    let mut graph: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    graph["incarnationId"] = INCARNATION.into();
+    std::fs::write(&record, graph.to_string()).unwrap();
+    let snapshot = profile
+        .join("graphs")
+        .join(GRAPH)
+        .join("ydocs/workspace/workspace.json");
+    let workspace_room = format!("workspace/{GRAPH}?graph_incarnation={INCARNATION}");
+    let local = [("GARDEN_STORAGE", String::new())];
+    // From "typed as it quit" to "typed a while ago": across the persist window and the
+    // projection's debounce. In the last two rounds the window changes
+    // the workspace and is gone before the stop begins: no socket is open when the workspace's
+    // index pass comes due, so the draining cell refuses that pass, which must not be retried
+    // until the drain runs out.
+    let rounds = [
+        (0_u64, false),
+        (150, false),
+        (400, false),
+        (2500, false),
+        (20, true),
+        (20, true),
+    ];
+    for (round, (pause, parting)) in rounds.into_iter().enumerate() {
+        let label = format!("quit-{round}");
+        let mut cell = spawn(&root, &label, &profile, &cloud, &local);
+        let api = ready_without_a_plane(&root, &profile, &runtime);
+        if round == 0 {
+            write_some(&runtime, &api, "note", 1, "The first line.");
+        }
+        let words = format!("typed before quit {round}");
+        let shelf = format!("shelf-{round}");
+        let windows = runtime.block_on(async {
+            let mut note = open_room(&api, "note-0").await;
+            let mut workspace = open_path(&api, &workspace_room).await;
+            type_paragraph(&mut note, &format!("typed-{round}"), &words).await;
+            if parting {
+                // The note's own index pass is done, so only the workspace's is owed.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                note.close(None).await.unwrap();
+            }
+            add_folder(&mut workspace, &shelf).await;
+            if parting {
+                workspace.close(None).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            (note, workspace)
+        });
+        let asked = Instant::now();
+        process::send_sigterm(&cell.child);
+        assert_eq!(
+            exit_code(&mut cell, Duration::from_secs(60)),
+            Some(Some(0)),
+            "{}",
+            logs(&root, &label)
+        );
+        let took = asked.elapsed();
+        eprintln!("round {round}: the quit took {took:?}");
+        drop(windows);
+        assert!(
+            took < Duration::from_secs(8),
+            "round {round}: the quit took {took:?}\n{}",
+            logs(&root, &label)
+        );
+
+        let label = format!("again-{round}");
+        let mut next = spawn(&root, &label, &profile, &cloud, &local);
+        let api = ready_without_a_plane(&root, &profile, &runtime);
+        // Kept: both rooms hold what was sent before the quit.
+        runtime.block_on(async {
+            let mut note = open_room(&api, "note-0").await;
+            assert!(
+                room_holds(&mut note, &words).await,
+                "round {round}: the text"
+            );
+            let mut workspace = open_path(&api, &workspace_room).await;
+            assert!(
+                room_holds(&mut workspace, &shelf).await,
+                "round {round}: the folder"
+            );
+        });
+        // And what was left unindexed is caught up: the page reads whole, the folder is listed.
+        let mut read = serde_json::Value::Null;
+        let caught_up = process::wait_until(Duration::from_secs(15), || {
+            read = runtime.block_on(api.get_document(GRAPH, "note-0")).1;
+            let listed = std::fs::read_to_string(&snapshot).unwrap_or_default();
+            read.to_string().contains(&words) && listed.contains(&shelf)
+        });
+        assert!(
+            caught_up,
+            "round {round}: {read}\n{}",
+            std::fs::read_to_string(&snapshot).unwrap_or_default()
+        );
+        process::send_sigterm(&next.child);
+        assert_eq!(exit_code(&mut next, Duration::from_secs(60)), Some(Some(0)));
+    }
 }
