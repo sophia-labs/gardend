@@ -715,6 +715,11 @@ struct SupervisorRecord {
     #[serde(default)]
     start: Option<String>,
     gardend_pid: u32,
+    /// When that gardend started, as the OS reports it. While that very
+    /// process lives the child is its own and no orphan: a copy of a profile
+    /// carries this record too. Absent in records of older gardends.
+    #[serde(default)]
+    gardend_start: Option<String>,
     started_at: String,
 }
 
@@ -1279,6 +1284,7 @@ impl LocalServiceHost {
             pid,
             start: process_start_signature(pid),
             gardend_pid: std::process::id(),
+            gardend_start: process_start_signature(std::process::id()),
             started_at: timestamp(),
         };
         if let Err(error) = crate::storage::write_secret_json(&record_path, &record) {
@@ -2003,8 +2009,9 @@ pub fn supervisor_record_path(profile_dir: &Path, service_id: &str) -> PathBuf {
 /// End the process group a previous gardend started and could not stop (it
 /// was killed, or crashed). Only a process that is provably that child (the
 /// same pid with the same start time), or the leaderless remains of its group,
-/// is signalled; a recycled pid is left alone. Removes the record. Returns
-/// what was done, for the log.
+/// is signalled; a recycled pid is left alone, and so is the child of a
+/// gardend that still runs (the record came here in a copy of its profile).
+/// Removes the record. Returns what was done, for the log.
 fn end_orphan(record_path: &Path, timing: &SupervisionTiming) -> Option<String> {
     let raw = std::fs::read(record_path).ok()?;
     let _ = std::fs::remove_file(record_path);
@@ -2028,6 +2035,15 @@ fn end_orphan(record_path: &Path, timing: &SupervisionTiming) -> Option<String> 
             }
         } else if !signals::exists(-pid) {
             return None;
+        }
+        if record.gardend_pid != std::process::id()
+            && record.gardend_start.is_some()
+            && record.gardend_start == process_start_signature(record.gardend_pid)
+        {
+            return Some(format!(
+                "pid {} belongs to a gardend that still runs (pid {}); left alone",
+                record.pid, record.gardend_pid
+            ));
         }
         end_process_group(record.pid, timing.stop_grace);
         Some(format!(
@@ -4173,6 +4189,7 @@ mod supervision_tests {
                 pid: orphan.id(),
                 start: process_start_signature(orphan.id()),
                 gardend_pid: 999_999,
+                gardend_start: None,
                 started_at: timestamp(),
             };
             assert!(
@@ -4224,6 +4241,63 @@ mod supervision_tests {
             );
             let _ = bystander.kill();
             let _ = bystander.wait();
+        });
+    }
+
+    /// A copied profile carries the records of the gardend it was copied from.
+    /// While that gardend runs, its services are not orphans; once it is gone,
+    /// or its pid is another process, they are.
+    #[test]
+    fn a_copied_record_does_not_end_the_service_of_a_gardend_that_still_runs() {
+        with_profile("copied", |root, profile| {
+            let beat = |name: &str| {
+                let heartbeat = root.join(name);
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args(child_args())
+                    .env("SOPHIA_TEST_SERVICE_CHILD", "heartbeat")
+                    .env(HEARTBEAT_ENV, &heartbeat)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                place_child_in_new_process_group(&mut command);
+                let child = command.spawn().unwrap();
+                wait_until("a heartbeat", Duration::from_secs(20), || {
+                    heartbeat_age(&heartbeat).is_some_and(|age| age < Duration::from_millis(500))
+                });
+                (child, heartbeat)
+            };
+            // Only its pid and its start time matter of the other gardend.
+            let (mut gardend, _) = beat("other-gardend");
+            let (mut service, heartbeat) = beat("its-service");
+            let record_path = supervisor_record_path(profile, CHOREOGRAPH_SERVICE_ID);
+            let record = SupervisorRecord {
+                service_id: CHOREOGRAPH_SERVICE_ID.into(),
+                pid: service.id(),
+                start: process_start_signature(service.id()),
+                gardend_pid: gardend.id(),
+                gardend_start: process_start_signature(gardend.id()),
+                started_at: timestamp(),
+            };
+            assert!(record.gardend_start.is_some());
+            crate::storage::write_secret_json(&record_path, &record).unwrap();
+            let said = end_orphan(&record_path, &fast_timing()).unwrap();
+            assert!(said.contains("still runs"), "{said}");
+            assert!(!record_path.exists(), "the copy forgets what is not its own");
+            thread::sleep(Duration::from_millis(600));
+            assert!(
+                heartbeat_age(&heartbeat).is_some_and(|age| age < Duration::from_millis(500)),
+                "the other gardend's service still runs"
+            );
+
+            // The same service, when the gardend that started it is gone.
+            let _ = gardend.kill();
+            let _ = gardend.wait();
+            crate::storage::write_secret_json(&record_path, &record).unwrap();
+            let said = end_orphan(&record_path, &fast_timing()).unwrap();
+            assert!(said.contains("ended the"), "{said}");
+            let _ = service.wait();
+            assert_heartbeat_stops(&heartbeat);
         });
     }
 
