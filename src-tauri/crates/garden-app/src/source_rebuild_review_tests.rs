@@ -780,3 +780,89 @@ fn a_failed_first_rebuild_does_not_set_the_mark() {
         assert_eq!(ledger_json(&state)["replayFinished"], true);
     });
 }
+
+/// A workspace change whose index pass is still owed, as a stopping cell leaves
+/// it for the next start, and a rebuild that fails first: the workspace is not
+/// taken for indexed, and the pass still runs.
+#[test]
+fn a_failed_rebuild_leaves_an_owed_workspace_pass_owed() {
+    with_profile("rv-workspace", |profile| async move {
+        let state = state_for(&profile);
+        used_graph_without_a_song(&state).await;
+        let graph_dir = graph_dir_of(&state);
+        let key = format!("workspace:{GRAPH}");
+        let sidecar = crate::ydoc_paths::workspace_ydoc_state_path(&graph_dir);
+        let registry = state.app.state::<crate::crdt_engine::rooms::RoomRegistry>();
+        let open = || registry.get_or_create(&key, sidecar.clone());
+        let shown = "ASK { GRAPH ?g { ?s ?p \"Owed shelf\" } }";
+        let update = {
+            use yrs::{Any, Map, MapPrelim, ReadTxn, StateVector, Transact, WriteTxn};
+            let doc = yrs::Doc::new();
+            let mut txn = doc.transact_mut();
+            let folders = txn.get_or_insert_map("folders");
+            let row = folders.insert(&mut txn, "owed-shelf", MapPrelim::default());
+            row.insert(&mut txn, "name", "Owed shelf");
+            row.insert(&mut txn, "parentId", Any::Null);
+            row.insert(&mut txn, "section", "documents");
+            row.insert(&mut txn, "order", 1.0);
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+        // In the room that the process leaves behind, and in no index. The
+        // first room has no flush target, so nothing is scheduled for it.
+        registry.evict_room(&key);
+        let left = open().await.unwrap();
+        left.apply_client_update(&update).await.unwrap();
+        left.flush_state_if_dirty(true).await.unwrap();
+        drop(left);
+        registry.evict_room(&key);
+        assert!(!ask(&state, shown).await, "premise: the pass is owed");
+
+        // The next start: a ledger write opens the workspace, and fails.
+        let mend = break_a_page(&graph_dir);
+        assert_eq!(bookmark(&state, "bm-fails").await["ok"], false);
+        mend();
+        let room = registry.peek(&key).await.expect("the rebuild opened it");
+        assert!(!ask(&state, shown).await, "premise: its RDF was taken back");
+        assert!(
+            room.needs_projection_flush(),
+            "the workspace is taken for indexed"
+        );
+        // What opening the workspace's socket does.
+        room.configure_projection_flush(GRAPH.into(), None).unwrap();
+        room.schedule_projection_flush(state.app.clone());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ask(&state, shown).await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the owed pass never ran");
+    });
+}
+
+/// A push made only of document operations needs no replay of its own, but it
+/// finishes an interrupted one.
+#[test]
+fn a_document_push_finishes_an_interrupted_rebuild() {
+    with_profile("rv-doc-push", |profile| async move {
+        let state = state_for(&profile);
+        let incarnation = used_graph_without_a_song(&state).await;
+        let before = content(&state);
+        stop_a_rebuild_after_its_rewind(&graph_dir_of(&state), true);
+        assert!(!before.is_subset(&content(&state)), "premise");
+        let pushed = mcp(
+            &state,
+            "source_push",
+            json!({"graphId": GRAPH, "graphIncarnation": incarnation, "operations": [
+                {"kind": "documentLifecycle", "operationId": "rv-create", "action": "create",
+                 "documentId": "doc-pushed", "title": "Pushed",
+                 "newDocumentIncarnation": uuid::Uuid::new_v4().to_string()}
+            ]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pushed["ok"], true, "{pushed}");
+        assert!(!note_of(&state).is_file(), "still interrupted: {pushed}");
+        assert_used_graph_is_whole(&state, &before).await;
+    });
+}

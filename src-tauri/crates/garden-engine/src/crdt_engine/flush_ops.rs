@@ -96,14 +96,23 @@ pub async fn complete_live_document_projections(app: &AppHandle, graph_id: &str)
     }
 }
 
-/// The graph's resident document rooms.
-pub async fn live_document_rooms(app: &AppHandle, graph_id: &str) -> Vec<Arc<Room>> {
+/// The RDF a rebuild wrote was taken back, and every open room it marked
+/// projected is not: the pages, and the workspace, which the rebuild opens
+/// itself. A workspace whose index pass was still owed (a stopping cell leaves
+/// it to the next start) would otherwise count as indexed until it next changes.
+/// Reads repair the pages; the workspace gets its ordinary flush here.
+pub fn distrust_live_projections(app: &AppHandle, graph_id: &str) {
     let registry = app.state::<RoomRegistry>();
-    document_rooms(&registry, &format!("doc:{graph_id}:"), None)
-        .await
-        .into_iter()
-        .map(|(_, room)| room)
-        .collect()
+    for (_, room) in registry.ydoc_rooms_with_prefix(&format!("doc:{graph_id}:")) {
+        room.force_projection_rebuild();
+    }
+    let workspace = format!("workspace:{graph_id}");
+    for (key, room) in registry.ydoc_rooms_with_prefix(&workspace) {
+        if key == workspace {
+            room.force_projection_rebuild();
+            room.schedule_projection_flush(app.clone());
+        }
+    }
 }
 
 /// Rebuild one document's faces. A frame may land at any moment, and a page

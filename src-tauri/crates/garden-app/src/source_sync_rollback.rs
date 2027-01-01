@@ -16,14 +16,15 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use super::{authored, capture_value_store_files, replace_value_store_files};
 use crate::app_error::{AppError, AppResult};
-use crate::crdt_engine::rooms::Room;
+use crate::app_runtime::AppHandle;
 use crate::rdf_service::open_graph_store;
 
 pub(super) struct RebuildRollback {
+    app: AppHandle,
+    graph_id: String,
     graph_dir: PathBuf,
     before: Option<Before>,
     /// The note was already there: an earlier rebuild was interrupted, and
@@ -34,10 +35,9 @@ pub(super) struct RebuildRollback {
 struct Before {
     quads: oxigraph::store::QuadIter<'static>,
     values: BTreeMap<String, String>,
-    /// The pages that were open. The rebuild marks each one projected, and
-    /// stamps the closed ones so on disk: both are untrue once its RDF is taken
-    /// back, and would keep a read from repairing a page that was behind.
-    rooms: Vec<Arc<Room>>,
+    /// The rebuild marks the open rooms projected, and stamps the closed pages
+    /// so on disk, from here on: both are untrue once its RDF is taken back, and
+    /// would keep a page or a workspace that was behind from being repaired.
     since_ms: u64,
 }
 
@@ -45,20 +45,22 @@ impl RebuildRollback {
     /// Nothing may have been changed yet, and the caller holds the graph's
     /// hot-write lease until this is finished, restored or dropped.
     pub(super) fn begin(
+        app: &AppHandle,
+        graph_id: &str,
         graph_dir: &Path,
         store: &oxigraph::store::Store,
         note: &authored::RunningRebuild,
         keep_note: bool,
-        rooms: Vec<Arc<Room>>,
     ) -> AppResult<Self> {
         let before = Before {
-            rooms,
             since_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
             values: capture_value_store_files(graph_dir)?,
             quads: store.iter(),
         };
         note.write(graph_dir)?;
         Ok(Self {
+            app: app.clone(),
+            graph_id: graph_id.to_string(),
             graph_dir: graph_dir.to_path_buf(),
             before: Some(before),
             keep_note,
@@ -101,9 +103,7 @@ impl RebuildRollback {
         .map_err(AppError::rdf)?;
         crate::cell_durability::mark_rdf_store_written(&store);
         crate::crdt_engine::projection_stamp::forget_stamps_since(&self.graph_dir, before.since_ms);
-        for room in &before.rooms {
-            room.force_projection_rebuild();
-        }
+        crate::crdt_engine::flush_ops::distrust_live_projections(&self.app, &self.graph_id);
         replace_value_store_files(&self.graph_dir, &before.values)?;
         if !self.keep_note {
             authored::RunningRebuild::forget(&self.graph_dir);

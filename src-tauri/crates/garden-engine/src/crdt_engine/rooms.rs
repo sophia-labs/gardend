@@ -1384,6 +1384,11 @@ impl RoomRegistry {
     /// graph-wide flush deterministic and avoids holding the registry lock
     /// while filesystem/RDF persistence runs.
     pub async fn rooms_with_prefix(&self, prefix: &str) -> Vec<(String, Arc<Room>)> {
+        self.ydoc_rooms_with_prefix(prefix)
+    }
+
+    /// [`Self::rooms_with_prefix`] for a caller that cannot await (a `Drop`).
+    pub fn ydoc_rooms_with_prefix(&self, prefix: &str) -> Vec<(String, Arc<Room>)> {
         let Ok(rooms) = self.rooms.lock() else {
             return Vec::new();
         };

@@ -2870,11 +2870,12 @@ async fn rebuild_source_projections(
     let seed_replay =
         crate::rdf_seed_service::begin_seed_replay(&graph_dir).map_err(AppError::rdf)?;
     let rollback = rollback::RebuildRollback::begin(
+        app,
+        graph_id,
         &graph_dir,
         &store,
         &note,
         interrupted.is_some(),
-        crate::crdt_engine::flush_ops::live_document_rooms(app, graph_id).await,
     )?;
     drop(store);
     #[cfg(test)]
@@ -4067,7 +4068,8 @@ pub async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> AppResu
     // and Y.Doc operations has applied each through its own effect above and
     // owes no replay, unless an operation without an individual effect still
     // awaits its projection. Every other push, and every pull and rebuild,
-    // still runs it (the replay is also where direct writes are adopted).
+    // still runs it (the replay is also where direct writes are adopted), and so
+    // does any push that finds an interrupted rebuild: the store is half rewound.
     let document_only = input.operations.iter().all(|operation| {
         matches!(
             operation,
@@ -4077,6 +4079,7 @@ pub async fn mcp_local_source_push(app: AppHandle, arguments: &Value) -> AppResu
         )
     });
     let replay_owed = !document_only
+        || authored::RunningRebuild::is_noted(&graph_dir)
         || ledger.operations.values().any(|record| {
             !record.operation.requires_individual_effect()
                 && record.status == ReceiptStatus::Accepted
