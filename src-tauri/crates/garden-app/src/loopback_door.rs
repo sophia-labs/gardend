@@ -24,7 +24,7 @@ use crate::{
     mcp_rpc_protocol::{mcp_error, mcp_error_with_data, mcp_success, McpRpcRequest},
 };
 use axum::{
-    extract::{Extension, MatchedPath, Request, State},
+    extract::{Extension, MatchedPath, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, Uri},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -56,6 +56,12 @@ pub fn door_router() -> Router<Arc<LoopbackState>> {
         .route("/activate", post(activate))
         .route("/control/mcp", post(control_mcp))
         .route("/me/capabilities", get(me_capabilities))
+        .route("/me/conversations", get(old_conversations))
+        .route("/me/conversations/{conversation_id}", get(old_conversation))
+        .route(
+            "/me/conversations/{conversation_id}/revisions/{revision_id}/messages",
+            get(old_conversation_messages),
+        )
         .route("/me/api-keys", get(list_api_keys).post(mint_api_key))
         .route(
             "/me/api-keys/{key_id}",
@@ -293,7 +299,13 @@ fn door_rest(
     }
     if matches!(
         matched,
-        "/control/mcp" | "/me/capabilities" | "/me/api-keys" | "/me/api-keys/{key_id}"
+        "/control/mcp"
+            | "/me/capabilities"
+            | "/me/api-keys"
+            | "/me/api-keys/{key_id}"
+            | "/me/conversations"
+            | "/me/conversations/{conversation_id}"
+            | "/me/conversations/{conversation_id}/revisions/{revision_id}/messages"
     ) {
         return Err(not_found());
     }
@@ -584,6 +596,21 @@ fn control_tools() -> Value {
     #[cfg(not(feature = "desktop"))]
     if let Some(Value::Array(list)) = tools.get_mut("tools") {
         list.extend(crate::loopback_service_settings::tool_schemas());
+        list.extend(crate::model_keys_tools::tool_schemas());
+        list.push(crate::example_graph::tool_schema());
+        list.push(json!({
+            "name": "edit_picture",
+            "description": "Redraw a picture as `prompt` asks, with this Sophia's own model key, which is not answered (needs artifacts.write). Takes and answers a data URL; nothing is saved.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "imageDataUrl": { "type": "string" },
+                    "prompt": { "type": "string" },
+                },
+                "required": ["imageDataUrl", "prompt"],
+                "additionalProperties": false,
+            },
+        }));
     }
     tools
 }
@@ -726,7 +753,9 @@ async fn control_mcp(
             }
             #[cfg(not(feature = "desktop"))]
             Some(name)
-                if crate::loopback_service_settings::TOOL_NAMES.contains(&name)
+                if (crate::loopback_service_settings::TOOL_NAMES.contains(&name)
+                    || crate::model_keys_tools::TOOL_NAMES.contains(&name)
+                    || name == "create_example_graph")
                     && !matches!(caller.principal, LoopbackPrincipal::Owner) =>
             {
                 mcp_error_with_data(
@@ -746,6 +775,57 @@ async fn control_mcp(
                         format!("{name}: {}", error.message),
                         Some(json!({ "reason": error.reason })),
                     ),
+                }
+            }
+            #[cfg(not(feature = "desktop"))]
+            Some(name) if crate::model_keys_tools::TOOL_NAMES.contains(&name) => {
+                match crate::model_keys_tools::call(&state, name, &arguments) {
+                    Ok(result) => mcp_success(id, tool_result(result)),
+                    Err(error) => mcp_error_with_data(
+                        id,
+                        error.code,
+                        format!("{name}: {}", error.message),
+                        Some(json!({ "reason": error.reason })),
+                    ),
+                }
+            }
+            #[cfg(not(feature = "desktop"))]
+            Some("create_example_graph") => {
+                match crate::example_graph::create(&state).await {
+                    Ok((graph_id, title)) => {
+                        mcp_success(id, tool_result(control_row(&caller, &graph_id, &title)))
+                    }
+                    Err(error) => mcp_error_with_data(
+                        id,
+                        error.code,
+                        format!("create_example_graph: {}", error.message),
+                        Some(json!({ "reason": error.reason })),
+                    ),
+                }
+            }
+            // What `edit_artifact_image` asks of a caller, for the picture on the page rather than the stored one.
+            Some("edit_picture") if !caller.holds("artifacts.write") => {
+                mcp_error(id, -32003, "edit_picture needs the artifacts.write scope")
+            }
+            Some("edit_picture") => {
+                let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or_default();
+                match crate::artifact_mcp_service::edit_picture(
+                    &state.app,
+                    text("imageDataUrl"),
+                    text("prompt"),
+                )
+                .await
+                {
+                    Ok(image) => mcp_success(id, tool_result(json!({ "imageDataUrl": image }))),
+                    Err(error) => {
+                        let reason = error.code().unwrap_or("failed");
+                        mcp_error_with_data(
+                            id,
+                            -32000,
+                            error.message(),
+                            Some(json!({ "reason": reason })),
+                        )
+                    }
                 }
             }
             Some("create_graph") if !caller.holds("graphs.write") => {
@@ -776,7 +856,7 @@ async fn control_mcp(
                 id,
                 -32601,
                 format!(
-                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info, backup_graph, duplicate_graph_from_folder and the service_* settings tools",
+                    "unknown control tool {}: a local Sophia has list_graphs, create_graph, graph_info, backup_graph, duplicate_graph_from_folder, edit_picture, create_example_graph, the model_key tools and the service_* settings tools",
                     other.unwrap_or("(none)")
                 ),
             ),
@@ -818,6 +898,96 @@ async fn me_capabilities(State(state): State<Arc<LoopbackState>>, headers: Heade
         })),
     )
         .into_response()
+}
+
+/// `/me/conversations`: the old desktop app's chats, to read, for the owner's key alone (`old_chats`).
+fn old_chat_folders(
+    headers: &HeaderMap,
+    state: &LoopbackState,
+) -> Result<Vec<std::path::PathBuf>, Response> {
+    let caller = authorized_loopback_caller(headers, state, &[])?;
+    if !matches!(caller.principal, LoopbackPrincipal::Owner) {
+        return Err(loopback_error(
+            StatusCode::FORBIDDEN,
+            "the older app's chats are the owner's (the profile key)",
+        ));
+    }
+    crate::profile_paths::profile_dir(&state.app)
+        .map(|dir| crate::old_chats::folders(&dir))
+        .map_err(|error| loopback_error(StatusCode::INTERNAL_SERVER_ERROR, &error))
+}
+
+fn private_json(value: Value) -> Response {
+    (
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(value),
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct OldChatPage {
+    after: Option<String>,
+    cursor: Option<usize>,
+    limit: Option<usize>,
+}
+
+async fn old_conversations(
+    State(state): State<Arc<LoopbackState>>,
+    headers: HeaderMap,
+    Query(page): Query<OldChatPage>,
+) -> Response {
+    let folders = match old_chat_folders(&headers, &state) {
+        Ok(folders) => folders,
+        Err(response) => return response,
+    };
+    let limit = page.limit.unwrap_or(crate::old_chats::MAX_PAGE);
+    match crate::old_chats::catalogue(&folders, page.after.as_deref(), limit) {
+        Ok(list) => private_json(list),
+        // What the gateway says of a cursor that no longer stands, which the page answers by starting again.
+        Err(error) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": error, "code": "conversation_archive_cursor_expired" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn old_conversation(
+    State(state): State<Arc<LoopbackState>>,
+    headers: HeaderMap,
+    Path(conversation_id): Path<String>,
+) -> Response {
+    match old_chat_folders(&headers, &state) {
+        Ok(folders) => {
+            match crate::old_chats::conversation(&folders, &conversation_id, LOCAL_OWNER) {
+                Some(found) => private_json(found),
+                None => not_found(),
+            }
+        }
+        Err(response) => response,
+    }
+}
+
+async fn old_conversation_messages(
+    State(state): State<Arc<LoopbackState>>,
+    headers: HeaderMap,
+    Path((conversation_id, revision_id)): Path<(String, String)>,
+    Query(page): Query<OldChatPage>,
+) -> Response {
+    match old_chat_folders(&headers, &state) {
+        Ok(folders) => match crate::old_chats::messages(
+            &folders,
+            &conversation_id,
+            &revision_id,
+            page.cursor.unwrap_or(0),
+            page.limit.unwrap_or(crate::old_chats::MAX_PAGE),
+        ) {
+            Some(found) => private_json(found),
+            None => not_found(),
+        },
+        Err(response) => response,
+    }
 }
 
 /// `/me/api-keys`: the profile's client tokens (the store `gardend token`

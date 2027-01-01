@@ -706,9 +706,10 @@ async fn generate_bytes_openrouter(
     input: Option<(&str, &[u8])>,
 ) -> AppResult<Generated> {
     let key = crate::local_provider_keys::provider_key(app, "openrouter").ok_or_else(|| {
-        AppError::validation(
-            "No OpenRouter API key: set SOPHIA_OPENROUTER_API_KEY (cells) or the macOS Keychain item dev.sophia.garden/openrouter; or use generator=local-sigil",
-        )
+        AppError::validation(format!(
+            "{} Or use generator=local-sigil.",
+            crate::local_provider_keys::NO_OPENROUTER_KEY
+        ))
         .with_code("agent_self_image_no_provider_key")
     })?;
     let (mime_type, b64) =

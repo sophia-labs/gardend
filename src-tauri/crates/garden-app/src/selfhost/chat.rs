@@ -223,17 +223,35 @@ pub fn list_names(profile_dir: &Path, scope: Option<&Scope>) -> Result<String, S
     Ok(out)
 }
 
-/// `gardend chat key set`: the OpenRouter key, for every service.
+/// `gardend chat key set`: the OpenRouter key, for every service and the engine's own picture tools. The one store of
+/// model keys (`local_provider_keys`), which Settings writes too.
 pub fn set_key(profile_dir: &Path, key: &str) -> Result<String, String> {
-    let key = key.trim();
-    if key.chars().any(char::is_whitespace) {
-        return Err("a key is one word with no spaces; paste just the key".to_string());
-    }
-    set_value(profile_dir, &Scope::Shared, OPENROUTER_API_KEY_ENV, key)
+    require_profile(profile_dir)?;
+    crate::local_provider_keys::store_provider_key(profile_dir, "openrouter", key)?;
+    let mut out = format!(
+        "Saved {OPENROUTER_API_KEY_ENV} for {} in {} (owner-only).\n",
+        Scope::Shared.reaches(),
+        shared_service_env_file(profile_dir).display()
+    );
+    out.push_str(&restart_running_services(profile_dir, &Scope::Shared));
+    Ok(out)
 }
 
 pub fn clear_key(profile_dir: &Path) -> Result<String, String> {
-    unset_value(profile_dir, &Scope::Shared, OPENROUTER_API_KEY_ENV)
+    require_profile(profile_dir)?;
+    let path = shared_service_env_file(profile_dir);
+    if !crate::local_provider_keys::remove_provider_key(profile_dir, "openrouter")? {
+        return Ok(format!(
+            "{OPENROUTER_API_KEY_ENV} was not set in {}.\n",
+            path.display()
+        ));
+    }
+    let mut out = format!(
+        "Removed {OPENROUTER_API_KEY_ENV} from {}.\n",
+        path.display()
+    );
+    out.push_str(&restart_running_services(profile_dir, &Scope::Shared));
+    Ok(out)
 }
 
 /// `gardend service enable|disable <id>`: whether gardend starts the service

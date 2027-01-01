@@ -14,7 +14,7 @@ use crate::{
     artifact_revisions::{
         create_artifact_revision, list_artifact_revisions, restore_artifact_revision,
     },
-    local_provider_keys::provider_key,
+    local_provider_keys::{provider_key, NO_OPENROUTER_KEY},
     mcp_utils::{mcp_arg_string, mcp_required_graph_id},
     original_file_service::read_artifact_original_file,
 };
@@ -134,11 +134,7 @@ pub(super) async fn mcp_local_edit_artifact_image(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::validation("prompt is required"))?;
 
-    let key = provider_key(&app, "openrouter").ok_or_else(|| {
-        AppError::validation(
-            "No OpenRouter API key: set SOPHIA_OPENROUTER_API_KEY, or the macOS Keychain item dev.sophia.garden/openrouter.",
-        )
-    })?;
+    let key = provider_key(&app, "openrouter").ok_or_else(no_openrouter_key)?;
     let (manifest, bytes) = read_artifact_original_file(&app, &graph_id, &artifact_id)?;
     let (out_mime, out_b64) =
         openrouter_image(&key, &prompt, Some((&manifest.mime_type, &bytes))).await?;
@@ -156,6 +152,43 @@ pub(super) async fn mcp_local_edit_artifact_image(
         )),
     )?;
     Ok(json!({ "artifactId": artifact_id, "revision": entry }))
+}
+
+fn no_openrouter_key() -> AppError {
+    AppError::validation(NO_OPENROUTER_KEY).with_code("no_model_key")
+}
+
+/// The picture a person has open, redrawn as they ask: in and out a data URL, nothing saved. The page saves the answer
+/// itself, as it saves any other edit. The model key stays here.
+pub async fn edit_picture(app: &AppHandle, data_url: &str, prompt: &str) -> AppResult<String> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err(AppError::validation("prompt is required"));
+    }
+    let (mime, payload) = parse_data_url(data_url)
+        .filter(|(mime, _)| mime.starts_with("image/"))
+        .ok_or_else(|| AppError::validation("imageDataUrl must be a base64 image data URL"))?;
+    let bytes = BASE64_STANDARD
+        .decode(payload)
+        .map_err(|_| AppError::validation("imageDataUrl must be a base64 image data URL"))?;
+    let key = provider_key(app, "openrouter").ok_or_else(no_openrouter_key)?;
+    let (mime, payload) = openrouter_image(&key, prompt, Some((mime, &bytes))).await?;
+    if !mime.starts_with("image/") {
+        return Err(AppError::internal("image model returned no image"));
+    }
+    Ok(format!("data:{mime};base64,{payload}"))
+}
+
+/// Another address for OpenRouter's API (a proxy, or a test's own listener).
+pub const OPENROUTER_URL_ENV: &str = "GARDEN_OPENROUTER_URL";
+
+fn openrouter_chat_url() -> String {
+    let base = std::env::var(OPENROUTER_URL_ENV)
+        .ok()
+        .map(|url| url.trim().trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "https://openrouter.ai/api/v1".to_string());
+    format!("{base}/chat/completions")
 }
 
 /// One OpenRouter image-model call: a text prompt, optionally with an input
@@ -177,7 +210,7 @@ pub async fn openrouter_image(
         .timeout(IMAGE_REQUEST_TIMEOUT)
         .build()
         .map_err(|error| AppError::internal(format!("image model client: {error}")))?
-        .post("https://openrouter.ai/api/v1/chat/completions")
+        .post(openrouter_chat_url())
         .bearer_auth(key)
         .json(&json!({
             "model": IMAGE_MODEL,

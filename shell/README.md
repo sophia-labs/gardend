@@ -16,8 +16,9 @@ app runs).
 kept). Links to other sites open in your browser; downloads go to ~/Downloads. **Go** has Back, Forward, Home, Reload and
 "Open This Page in Browser". Right-click → Inspect Element opens the Web Inspector.
 
-Chat needs a model key: `gardend chat key set --profile <folder>` (the app's `Contents/MacOS/gardend` will do), or the
-chat panel's own prompt. Sophia Compute is off until you enable it: `gardend service enable choreograph --profile
+Chat and Generate (on a picture) need a model key: Settings, Model keys, or `gardend chat key set --profile <folder>`
+(the app's `Contents/MacOS/gardend` will do). Both write the same store. The chats of the old Garden desktop app are in
+the chat history, read where that app left them; a new, empty Sophia offers an example graph. Sophia Compute is off until you enable it: `gardend service enable choreograph --profile
 <folder>`. Zotero needs nothing here: its service comes with the app and reads the Zotero on this Mac while that is open
 (Settings, Zotero says how it is). Reading scans needs Tesseract on this Mac (`brew install tesseract`); pdfium is in
 the app.

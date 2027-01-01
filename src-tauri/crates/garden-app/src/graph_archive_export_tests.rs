@@ -36,7 +36,7 @@ use yrs::types::ToJson;
 use yrs::updates::decoder::Decode;
 use yrs::{ReadTxn, Transact, Update};
 
-const MASTER: &str = "archive-export-test-master-key";
+pub(crate) const MASTER: &str = "archive-export-test-master-key";
 const SOURCE: &str = "orchard-1224";
 const COPY: &str = "grove-1224";
 const ARTIFACTS_REFUSED: &str =
@@ -82,7 +82,7 @@ fn state(app: crate::app_runtime::AppHandle, dir: &Path) -> Arc<LoopbackState> {
 
 /// A throwaway profile with the source graph, served by the real router. The
 /// second argument is the profile's own scratch directory.
-fn with_gardend(name: &str, test: impl FnOnce(Arc<LoopbackState>, PathBuf)) {
+pub(crate) fn with_gardend(name: &str, test: impl FnOnce(Arc<LoopbackState>, PathBuf)) {
     let _serial = crate::test_support::profile_env_serial()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -119,14 +119,14 @@ fn with_gardend(name: &str, test: impl FnOnce(Arc<LoopbackState>, PathBuf)) {
     }
 }
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
+pub(crate) struct Reply {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Reply {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
@@ -137,12 +137,12 @@ impl Reply {
             .unwrap_or("")
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body[..self.body.len().min(600)]).into_owned()
     }
 }
 
-async fn request(
+pub(crate) async fn request(
     state: &Arc<LoopbackState>,
     method: &str,
     path: &str,
@@ -174,7 +174,12 @@ async fn request(
     }
 }
 
-async fn post(state: &Arc<LoopbackState>, path: &str, token: Option<&str>, body: Value) -> Reply {
+pub(crate) async fn post(
+    state: &Arc<LoopbackState>,
+    path: &str,
+    token: Option<&str>,
+    body: Value,
+) -> Reply {
     request(
         state,
         "POST",
@@ -187,7 +192,7 @@ async fn post(state: &Arc<LoopbackState>, path: &str, token: Option<&str>, body:
 }
 
 /// One MCP `tools/call` as the owner; a tool error fails the test.
-async fn tool(state: &Arc<LoopbackState>, name: &str, arguments: Value) -> Value {
+pub(crate) async fn tool(state: &Arc<LoopbackState>, name: &str, arguments: Value) -> Value {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": name, "arguments": arguments } });
     let reply = post(state, "/mcp", Some(MASTER), body).await;
