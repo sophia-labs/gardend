@@ -211,8 +211,7 @@ service lends its curated `cow_*` tools this way:
   gardend serves the profile, `enable` starts the service at once and
   `disable` stops it, through its API. Status and `/self-host.json` say
   `enabled` for a configured service. Never in a hosted cell. With nothing
-  configured nothing starts, and `gardend` behaves as before. The desktop app
-  does not autostart. gardend's MCP `workflow_run_start` (admins) still
+  configured nothing starts, and `gardend` behaves as before. gardend's MCP `workflow_run_start` (admins) still
   starts Choreograph on demand.
 - **Restart.** A service that crashes (a nonzero exit or a signal) while it is
   wanted is started again after a backoff: 1 s, doubling to at most 60 s. A run
@@ -328,39 +327,10 @@ The release workflow checks both folders (`services/vehicle/`, `services/choreog
 against their locks and packages them into every archive; `scripts/build-vehicle-service.sh`
 and `scripts/build-choreograph-service.sh` rebuild them from the public repositories.
 
-The desktop app's bundled-service path is opt-in. A normal source checkout can carry only
-`service.example.json`; the packaged app becomes out-of-the-box when the
-release process stages concrete service artifacts and writes `service.json`.
-
-```text
-scripts/prepare-choreograph-service-resource.sh /path/to/choreograph-artifact
-scripts/prepare-kg-ultra-service-resource.sh /path/to/kg-ultra-artifact
-pnpm tauri build
-```
-
-That script stages:
-
-```text
-src-tauri/resources/services/choreograph/
-  service.json
-  choreograph/
-    src/orchestrator.ts
-    node_modules/
-    package.json
-    ...
-
-src-tauri/resources/services/kg-ultra/
-  service.json
-  kg-ultra/
-    .venv/
-    kg_ultra_service/
-    pyproject.toml
-    ...
-```
-
-`tauri.conf.json` declares `resources/services/**/*` as bundled resources, so
-the runtime lookup path is the same in development and in the packaged app:
-`services/{service_id}/service.json`.
+A normal source checkout carries only `service.example.json` under
+`src-tauri/resources/services/`. Sophia.app gets its services from
+`scripts/buildbox app` ([`shell/README.md`](../shell/README.md)). The lookup is the
+same everywhere: `services/{service_id}/service.json` beside the binary.
 
 ## Loopback API
 
@@ -592,7 +562,6 @@ turns public mode on with the defaults. The log says what it opened at start
 
 It is **never on in a hosted cell** (`GARDEN_CELL_ID`: the same binary, the
 cells lane): a cell ignores the file and the variables and logs that it did.
-Only the headless `gardend` reads them; the desktop app never does.
 
 | Field | Default | Meaning |
 |---|---|---|

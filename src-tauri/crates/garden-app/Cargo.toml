@@ -6,16 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Everything that faces a caller: the loopback HTTP routes, the MCP tools, self-host, the services behind them, and the Tauri commands and runtime."
+description = "Everything that faces a caller: the loopback HTTP routes, the MCP tools, self-host, the services behind them, and the boot."
 
 [lib]
 name = "garden_app"
 path = "src/lib.rs"
 
-# The same features the engine has, forwarded: a build of the root and a build of this crate alone resolve the engine with
+# The same feature the engine has, forwarded: a build of the root and a build of this crate alone resolve the engine with
 # identical features and compile it once. Nothing here is hard-coded on the engine dependency.
 [features]
-desktop = ["garden-engine/desktop", "dep:tauri", "tauri/wry", "tauri/common-controls-v6", "dep:tauri-plugin-log", "dep:tauri-plugin-opener"]
 headless = [
   "garden-engine/headless",
   "dep:env_logger",
@@ -67,9 +66,6 @@ shacl_ir.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
 jsonwebtoken.workspace = true
-tauri = { workspace = true, optional = true }
-tauri-plugin-log = { workspace = true, optional = true }
-tauri-plugin-opener = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }
 ulid = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
@@ -119,13 +115,6 @@ rsa.workspace = true
 # y-websocket client (already in the lock through axum's ws).
 tokio-tungstenite.workspace = true
 
-# macOS-only: runtime title-bar style tweaks (transparent titlebar / hidden
-# title / full-size content view) for the Minimal window mode, applied live via
-# NSWindow from the desktop-only `window_settings` module. Present transitively
-# through Tauri on macOS; declared directly so window_settings.rs can call it.
-# The headless `gardend` cell does not use it (window_settings is desktop-gated).
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2.workspace = true
 security-framework.workspace = true
 
 [target.'cfg(windows)'.dependencies]

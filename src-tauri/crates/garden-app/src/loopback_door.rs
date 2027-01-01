@@ -593,7 +593,6 @@ fn control_tools() -> Value {
             },
         },
     ] });
-    #[cfg(not(feature = "desktop"))]
     if let Some(Value::Array(list)) = tools.get_mut("tools") {
         list.extend(crate::loopback_service_settings::tool_schemas());
         list.extend(crate::model_keys_tools::tool_schemas());
@@ -751,7 +750,6 @@ async fn control_mcp(
                     ),
                 }
             }
-            #[cfg(not(feature = "desktop"))]
             Some(name)
                 if (crate::loopback_service_settings::TOOL_NAMES.contains(&name)
                     || crate::model_keys_tools::TOOL_NAMES.contains(&name)
@@ -765,7 +763,6 @@ async fn control_mcp(
                     Some(json!({ "reason": "not_owner" })),
                 )
             }
-            #[cfg(not(feature = "desktop"))]
             Some(name) if crate::loopback_service_settings::TOOL_NAMES.contains(&name) => {
                 match crate::loopback_service_settings::call(&state, name, &arguments) {
                     Ok(result) => mcp_success(id, tool_result(result)),
@@ -777,7 +774,6 @@ async fn control_mcp(
                     ),
                 }
             }
-            #[cfg(not(feature = "desktop"))]
             Some(name) if crate::model_keys_tools::TOOL_NAMES.contains(&name) => {
                 match crate::model_keys_tools::call(&state, name, &arguments) {
                     Ok(result) => mcp_success(id, tool_result(result)),
@@ -789,7 +785,6 @@ async fn control_mcp(
                     ),
                 }
             }
-            #[cfg(not(feature = "desktop"))]
             Some("create_example_graph") => {
                 match crate::example_graph::create(&state).await {
                     Ok((graph_id, title)) => {

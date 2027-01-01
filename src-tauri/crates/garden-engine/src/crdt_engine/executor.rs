@@ -388,7 +388,6 @@ fn complete_terminal(app: &AppHandle, operation: &CrdtOperation, outcome: Result
             operation.operation_id
         );
     }
-    #[cfg(not(feature = "desktop"))]
     app.state::<std::sync::Arc<crate::cell_lifecycle::CellLifecycle>>()
         .job_finished(&operation.operation_id);
 }
@@ -650,7 +649,7 @@ async fn apply_operation_dispatch(
     }
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod incarnation_recovery_tests {
     use super::*;
     use crate::app_runtime::Manager;
@@ -911,7 +910,7 @@ mod incarnation_recovery_tests {
     }
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod post_hot_recovery_tests {
     use super::*;
     use crate::app_runtime::Manager;

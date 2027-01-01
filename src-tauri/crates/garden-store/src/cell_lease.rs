@@ -22,12 +22,11 @@
 //! reserved exclusively for this cross-process, DynamoDB-backed bridge lease
 //! (spec §1.3, ambiguity A5).
 //!
-//! # The desktop null path
+//! # The null path outside a cell
 //!
 //! [`handle`] returns `None` unless *both* `GARDEN_DURABLE_DIR` and
-//! `GARDEN_DURABLE_EPOCH` are set. The Tauri desktop app never sets either,
-//! so every downstream gate that consults [`handle`] is a no-op there — the
-//! desktop build is untouched by this module's existence.
+//! `GARDEN_DURABLE_EPOCH` are set. `gardend serve` sets neither,
+//! so every downstream gate that consults [`handle`] is a no-op there.
 //!
 //! # Credential
 //!
@@ -314,7 +313,7 @@ pub struct LeaseConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootDecision {
-    /// `GARDEN_DURABLE_DIR` absent: desktop / non-cell process. `handle()`
+    /// `GARDEN_DURABLE_DIR` absent: not a cell (the name is the old desktop app's). `handle()`
     /// stays `None` forever; nothing else in this module ever runs.
     Desktop,
     /// `GARDEN_DURABLE_DIR` set, `GARDEN_DURABLE_EPOCH` absent: an old
@@ -1268,10 +1267,9 @@ fn build_lease_client() -> Result<reqwest::Client, String> {
 
 static LEASE: OnceLock<Option<WriteLease>> = OnceLock::new();
 
-/// `None` on the desktop app (no `GARDEN_DURABLE_DIR`) and on legacy-unfenced
+/// `None` outside a cell (no `GARDEN_DURABLE_DIR`) and on legacy-unfenced
 /// boots (`GARDEN_DURABLE_DIR` set, `GARDEN_DURABLE_EPOCH` absent) — every
-/// gate downstream must treat `None` as "no lease exists, proceed unfenced",
-/// exactly the desktop app's existing behavior. `None` also before [`init`]
+/// gate downstream must treat `None` as "no lease exists, proceed unfenced". `None` also before [`init`]
 /// has been called at all.
 pub fn handle() -> Option<&'static WriteLease> {
     LEASE.get().and_then(|slot| slot.as_ref())

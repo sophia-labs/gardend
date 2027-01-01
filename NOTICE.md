@@ -32,10 +32,9 @@ unmodified, licensed EPL-2.0 OR GPL-3.0-or-later (`src-tauri/vendor/elkjs/LICENS
 embedded in `gardend` and run on QuickJS (the `rquickjs` crate, MIT) to lay out whiteboards; its
 source is the vendored file itself and the upstream repository.
 
-**Still open, internal-only:** a dependency license review for the desktop
-build (the `--features desktop` Cargo closure, i.e. Tauri/wry/GUI plugins)
-and for the `frontend/`/Shrubbery npm dependency tree, plus attributions for
+**Still open, internal-only:** a dependency license review for the Mac
+app (`shell/src-tauri`, i.e. Tauri/wry) and for the Shrubbery npm dependency tree, plus attributions for
 bundled runtime assets, icons, models, OCR/PDF helpers, and installer
 artifacts. None of those are part of the headless-engine boundary
 today (see `docs/headless-engine.md`), so this remaining review blocks a future
-desktop release, not the current headless-engine publication.
+signed app release, not the current headless-engine publication.

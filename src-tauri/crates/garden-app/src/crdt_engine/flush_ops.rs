@@ -24,7 +24,7 @@ use std::sync::Arc;
 #[allow(unused_imports)]
 use tracing::Instrument;
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod tests {
     use super::{
         apply, fail_next_flush_attempts_for_test, flush_attempts_for_test,

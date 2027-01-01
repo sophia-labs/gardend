@@ -51,7 +51,7 @@ pub(super) fn mcp_local_music(
     Ok(music)
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod music_read_tests {
     use super::*;
     use crate::{

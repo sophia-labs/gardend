@@ -1,5 +1,5 @@
 //! `gardend token create|list|revoke`: scoped, expiring client tokens for a
-//! profile, through the same service the desktop app's token commands use.
+//! profile, through the same service the token routes use.
 //!
 //! No running gardend needs telling: the store is a file in the profile that
 //! every request re-reads (`resolve_loopback_client_token`), and writes are

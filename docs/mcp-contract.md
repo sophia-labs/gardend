@@ -8,7 +8,7 @@ POST /mcp
 
 It is a local Streamable HTTP-style JSON endpoint for `initialize`,
 `tools/list`, and `tools/call`. It is not a separate product backend. MCP tools
-are adapters over the same local provider services used by Tauri commands and
+are adapters over the same local provider services used by the local app and
 REST routes.
 
 ## Contract Source
@@ -112,7 +112,7 @@ MCP tool call
   -> hosted-shaped result envelope
 ```
 
-This keeps MCP, REST, and Tauri behavior aligned and prevents side channels from
+This keeps MCP and REST behavior aligned and prevents side channels from
 creating separate sources of truth.
 
 ## Current Tool Families
@@ -152,7 +152,7 @@ Static contract checks:
 pnpm parity:inventory
 ```
 
-Live MCP checks with the Tauri app running:
+Live MCP checks with gardend running:
 
 ```bash
 pnpm parity:loopback

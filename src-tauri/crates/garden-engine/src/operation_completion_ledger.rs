@@ -269,22 +269,6 @@ fn prune_completion_ledger_at_path(path: &Path, retention_days: u64) -> Result<u
     Ok(removed)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn get_completion_entry(
-    app: AppHandle,
-    operation_id: String,
-) -> Result<Option<OperationCompletionEntry>, String> {
-    completion_entry_for(&app, &operation_id)
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn append_completion_entry_command(
-    app: AppHandle,
-    entry: OperationCompletionEntry,
-) -> Result<(), String> {
-    append_completion_entry(&app, entry)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

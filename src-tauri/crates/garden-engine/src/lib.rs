@@ -167,14 +167,10 @@ pub mod loopback_token_grants;
 pub mod loopback_workspace_scopes;
 #[doc(hidden)]
 pub use garden_base::mcp_arg_utils;
+pub mod graph_incarnation_admission;
 pub mod mcp_block_payloads;
 pub mod mcp_utils;
 pub mod model_setup_paths;
-// First-launch onboarding (welcome-graph seed). Desktop-only: the seed command
-// is wired through the native invoke-handler and the bundled archive
-// (`include_bytes!` of onboarding-v2.tar.gz) has no role in a headless cell,
-// which is seeded by the platform rather than a bundled welcome graph.
-pub mod graph_incarnation_admission;
 pub mod omphalos;
 pub mod operation_completion_ledger;
 pub mod original_file_access_tokens;
@@ -252,9 +248,6 @@ pub mod time_travel_service;
 pub mod time_travel_store;
 pub mod time_travel_types;
 pub mod visitor_fence;
-// Native title-bar appearance (macOS overlay/frameless modes). GUI-only: pulls
-// Tauri webview/window APIs (WebviewWindowBuilder, ns_window, objc2), so it is
-// excluded from the headless cell build.
 pub mod whiteboard;
 pub mod wire_predicates;
 pub mod workspace_entity_projection;
@@ -266,9 +259,7 @@ pub use garden_base::ydoc_paths;
 use document_types::BlockSnapshot;
 use profile_service::get_profile;
 
-#[cfg(not(feature = "desktop"))]
 /// Entry points for the headless `gardend` cell binary.
-#[cfg(not(feature = "desktop"))]
 pub mod headless {
     use crate::app_runtime::Manager;
 

@@ -12,7 +12,7 @@ labels: enhancement
 ## Proposed change
 
 <!--
-- If this touches a surface (route, MCP tool, Tauri command, storage layout,
+- If this touches a surface (route, MCP tool, storage layout,
   security boundary), describe the contract you have in mind.
 - If this is local-only behavior, describe how it interacts with CRDT
   authority, projection flushes, and persistence.

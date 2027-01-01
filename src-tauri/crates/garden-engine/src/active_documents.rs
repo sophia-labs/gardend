@@ -42,36 +42,6 @@ impl ActiveDocumentRegistry {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ActiveDocumentInput {
-    graph_id: String,
-    document_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetActiveDocumentsInput {
-    documents: Vec<ActiveDocumentInput>,
-}
-
-/// Replace the registry of "live" documents currently held in the TS runtime's
-/// channel pool. The TS runtime calls this whenever the pool's keyset changes
-/// (channel attach, eviction, shutdown). Used by the read-side
-/// `try_live_projection` helper to decide whether to route a read through
-/// the in-memory Y.Doc or fall through to disk.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn set_active_documents(app: AppHandle, input: SetActiveDocumentsInput) -> Result<(), String> {
-    let registry = app.state::<ActiveDocumentRegistry>();
-    let documents = input
-        .documents
-        .into_iter()
-        .filter(|entry| !entry.graph_id.is_empty() && !entry.document_id.is_empty())
-        .map(|entry| (entry.graph_id, entry.document_id))
-        .collect();
-    registry.replace(documents)
-}
-
 pub struct LiveProjection {
     pub blocks: Vec<BlockSnapshot>,
     #[allow(dead_code)]

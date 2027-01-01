@@ -14,7 +14,7 @@ labels: bug
 - Garden version / commit:
 - OS and version (macOS 14.5, Windows 11, Ubuntu 24.04, ...):
 - Rust toolchain (`rustc --version`):
-- Node / pnpm versions (if the desktop shell is involved):
+- Sophia.app version (if the Mac app is involved):
 - Built from source, a release, or a `main-latest` prebuilt binary:
 
 ## Steps to reproduce

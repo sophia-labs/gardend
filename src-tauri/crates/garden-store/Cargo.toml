@@ -13,9 +13,8 @@ name = "garden_store"
 path = "src/lib.rs"
 
 # Forwarded, never hard-coded (docs/workspace-crates.md). `headless` brings the ULID the capture writer and the
-# snapshot quarantine names use; desktop compiles neither.
+# snapshot quarantine names use.
 [features]
-desktop = ["garden-base/desktop"]
 headless = ["garden-base/headless", "dep:ulid"]
 test-support = ["garden-base/test-support"]
 

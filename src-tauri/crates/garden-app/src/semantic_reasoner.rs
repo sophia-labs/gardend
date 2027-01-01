@@ -134,7 +134,6 @@ pub(super) fn mcp_local_semantic_reason(
     .map_err(|error| error.to_string())
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn semantic_reason(
     app: AppHandle,
     input: SemanticReasonInput,

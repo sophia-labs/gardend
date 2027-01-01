@@ -333,34 +333,6 @@ pub fn old_file_path(profile_dir: &Path) -> PathBuf {
     profile_dir.join(PROVIDER_KEYS_FILE)
 }
 
-/// The old app's own commands, over the one store. Nothing answers a key any more.
-#[cfg(feature = "desktop")]
-pub mod desktop_commands {
-    use super::{profile_paths::profile_dir, AppHandle, HashMap};
-
-    #[tauri::command]
-    pub fn store_provider_key(
-        app: AppHandle,
-        provider: String,
-        api_key: String,
-    ) -> Result<(), String> {
-        super::store_provider_key(&profile_dir(&app)?, &provider, &api_key)
-    }
-
-    #[tauri::command]
-    pub fn delete_provider_key(app: AppHandle, provider: String) -> Result<(), String> {
-        super::remove_provider_key(&profile_dir(&app)?, &provider).map(|_| ())
-    }
-
-    #[tauri::command]
-    pub fn provider_key_status(app: AppHandle) -> Result<HashMap<String, bool>, String> {
-        Ok(super::provider_key_states(&profile_dir(&app)?)
-            .into_iter()
-            .map(|state| (state.provider.to_string(), state.set))
-            .collect())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

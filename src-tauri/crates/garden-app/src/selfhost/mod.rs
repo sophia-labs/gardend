@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 /// The port `gardend serve` binds when neither `--port` nor
 /// `GARDEN_LOOPBACK_PORT` says otherwise: S-O-P-H on a phone keypad. Hosted
-/// cells and the desktop app keep their OS-assigned ports; 7090 and 7091 are
+/// cells keep their OS-assigned ports; 7090 and 7091 are
 /// left to the gardends people already run by hand.
 pub const DEFAULT_PORT: u16 = 7674;
 
@@ -58,7 +58,7 @@ pub fn process_env(key: &str) -> Option<String> {
 /// - Linux and other Unix: `$XDG_DATA_HOME/sophia`, else `~/.local/share/sophia`
 /// - Windows: `%LOCALAPPDATA%\Sophia`
 ///
-/// Deliberately not the desktop app's profile (`dev.sophia.garden`): the two
+/// Deliberately not the old desktop app's profile (`dev.sophia.garden`): the two
 /// can never hold the same profile lock at once.
 #[cfg(any(test, feature = "test-support"))]
 pub fn default_profile_dir(os: &str, env: Env) -> Result<PathBuf, String> {

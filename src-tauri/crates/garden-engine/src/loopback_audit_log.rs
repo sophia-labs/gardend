@@ -60,7 +60,6 @@ impl LoopbackAuditEvent {
     }
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn list_loopback_audit_events(
     app: AppHandle,
     input: Option<ListLoopbackAuditEventsInput>,

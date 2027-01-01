@@ -228,7 +228,6 @@ pub fn cached_store_path(store: &Store) -> Option<PathBuf> {
 /// Snapshot the currently-open per-graph stores as `(store_path, store)` pairs.
 /// Used by the durable-plane flusher to back up live RocksDB dirs via a
 /// consistent checkpoint rather than copying their files underneath writers.
-#[cfg_attr(feature = "desktop", allow(dead_code))]
 pub fn open_graph_stores() -> Vec<(PathBuf, Arc<Store>)> {
     let Some(stores) = GRAPH_STORES.get() else {
         return Vec::new();

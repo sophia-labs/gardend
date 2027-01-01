@@ -48,7 +48,6 @@ mod tests {
         "files_service.rs:TRASH_SCHEMA_VERSION=1",
         "geist_memory_store.rs:MEMORY_STORE_SCHEMA_VERSION=1",
         "geist_song_store.rs:SONG_STORE_SCHEMA_VERSION=1",
-        "hosted_credentials.rs:SCHEMA_VERSION=1",
         "hosted_mode.rs:SCHEMA_VERSION=1",
         "local_provider_keys.rs:SCHEMA_VERSION=1",
         "operation_completion_ledger.rs:OPERATION_COMPLETION_LEDGER_SCHEMA_VERSION=1",

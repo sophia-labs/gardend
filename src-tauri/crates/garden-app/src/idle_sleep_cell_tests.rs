@@ -2,7 +2,7 @@
 //! time-to-live closes a socket that has carried no document edit for that period (close code
 //! 4408, only awareness and protocol traffic do not count), does not let such a socket (or any
 //! background work) postpone its idle exit, keeps a socket that edits, and reports what happened on
-//! `GET /health`. With no idle time-to-live set (the desktop app, plain `gardend serve`) nothing
+//! `GET /health`. With no idle time-to-live set (plain `gardend serve`) nothing
 //! closes. The room helpers are the Viewer rooms tests'. No mocks.
 use super::viewer_rooms_cell_tests::{
     block_on, connect, create_fixture_graph, fill, paragraph, send_awareness, serve, state_for,
@@ -211,7 +211,7 @@ fn a_socket_that_edits_is_kept_until_it_goes_quiet() {
     });
 }
 
-/// With no idle time-to-live (the desktop app, plain `gardend serve`) nothing closes: a socket
+/// With no idle time-to-live (plain `gardend serve`) nothing closes: a socket
 /// that carries only awareness traffic stays open past any period, and the snapshot says the cell
 /// never idles out.
 #[test]
@@ -273,7 +273,7 @@ fn the_health_snapshot_is_additive_and_a_probe_is_not_activity() {
     });
 }
 
-/// Quitting the desktop app: its window is frozen while it waits for this process, so nobody
+/// Quitting Sophia.app: its window is frozen while it waits for this process, so nobody
 /// answers a close or hangs up. A stopping cell with no idle time-to-live and no journal closes
 /// its sockets itself (4503) well inside the drain's 20 seconds, a chatty one included, and an
 /// edit sent as the stop began is applied and written first.

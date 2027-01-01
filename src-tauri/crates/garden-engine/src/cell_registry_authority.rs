@@ -4,7 +4,7 @@
 //! or otherwise mismatched projection makes startup fail without touching graph
 //! storage. Desktop and unbound local headless mode remain unaffected.
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -52,7 +52,7 @@ static PREFLIGHT: OnceLock<Result<Option<CellRegistryBinding>, String>> = OnceLo
 
 /// Run once, synchronously, before hydrate. Subsequent calls return the same
 /// observation so setup and background work cannot disagree about authority.
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 pub fn preflight_before_storage() -> Result<Option<CellRegistryBinding>, String> {
     PREFLIGHT
         .get_or_init(run_preflight)
@@ -61,16 +61,11 @@ pub fn preflight_before_storage() -> Result<Option<CellRegistryBinding>, String>
         .map_err(Clone::clone)
 }
 
-#[cfg(any(not(feature = "headless"), feature = "desktop"))]
-pub fn preflight_before_storage() -> Result<Option<CellRegistryBinding>, String> {
-    Ok(None)
-}
-
 pub fn verified_binding() -> Result<Option<CellRegistryBinding>, String> {
     preflight_before_storage()
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn run_preflight() -> Result<Option<CellRegistryBinding>, String> {
     // GARDEN_CELL_GRAPH_ID predates the owner-scoped registry and is still set
     // on legacy `/g/{graph_id}` cells. Only the opaque physical cell identity
@@ -117,7 +112,7 @@ fn run_preflight() -> Result<Option<CellRegistryBinding>, String> {
     Ok(Some(observed))
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 async fn read_projection(
     table: &str,
     owner: &str,
@@ -167,7 +162,7 @@ async fn read_projection(
     .validate()
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn attr_s(
     item: &HashMap<String, aws_sdk_dynamodb::types::AttributeValue>,
     key: &str,
@@ -181,7 +176,7 @@ fn attr_s(
     })
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn required_attr(
     item: &HashMap<String, aws_sdk_dynamodb::types::AttributeValue>,
     key: &str,

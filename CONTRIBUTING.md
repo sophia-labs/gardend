@@ -6,29 +6,27 @@ Garden is a local-first knowledge-graph engine from Sophia Labs, licensed
 prototype on 2026-05-08.
 
 **One repository.** This is the canonical repository for Garden: there is no
-private mirror and no export step. The headless engine, the Tauri desktop shell and the
+private mirror and no export step. The engine, the Mac app (`shell/`) and the
 release pipeline live here, and the UI is the public
 [Shrubbery](https://github.com/sophia-labs/shrubbery) pinned in
 `shrubbery-ui.lock.json`. Nothing here needs an organization credential
-(`docs/desktop-from-source.md`, `docs/release-process.md`).
+(`shell/README.md`, `docs/release-process.md`).
 
-Contributions most often target the **headless engine**: the
-`gardend` engine (same Rust core, built with `--no-default-features
---features headless --example gardend`, no Tauri/webview dependency) and
-`sophia-mcp`. See [`docs/headless-engine.md`](docs/headless-engine.md) for
+Contributions most often target the engine, `gardend` (built with `--no-default-features
+--features headless --example gardend`), and `sophia-mcp`. See [`docs/headless-engine.md`](docs/headless-engine.md) for
 the build/test contract — it needs zero organization credentials. See
 [`docs/oss-readiness.md`](docs/oss-readiness.md) for the remaining gates
 between today's state and a first public release of that boundary.
 
-If your change only touches the desktop shell or its Shrubbery integration,
+If your change only touches the Mac app,
 say so in the pull request.
 
 ## Scope
 
 - Keep CRDT state authoritative. Do not add write paths that mutate manifests,
   RDF, search indexes, or workspace projections as independent sources of truth.
-- Put behavior in service modules first, then expose it through Tauri, loopback
-  REST, or MCP adapters.
+- Put behavior in service modules first, then expose it through loopback
+  REST or MCP adapters.
 - Prefer typed request/response structs and `AppResult<T>` service errors over
   loose `serde_json::Value` and `Result<T, String>` surfaces.
 - Keep local execution local-native. Do not add hosted infrastructure shims just
@@ -43,7 +41,7 @@ CI runs the same commands, so a green local run is a green PR. From the reposito
 ```bash
 cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features headless --lib
-pnpm parity:openapi:check && pnpm parity:cell-boundary && pnpm parity:security   # if you touched routes, MCP tools, scopes, storage or security
+pnpm parity:openapi:check && pnpm parity:cell-boundary   # if you touched routes, MCP tools, scopes, storage or security
 ```
 
 The first Rust build is a cold compile of a large dependency tree (tens of minutes). Do not pay it twice: **`scripts/buildbox`**
@@ -88,26 +86,16 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features
 
 This is the gate external contributors can run end to end.
 
-### Desktop gate
-
-The full native/desktop validation gate additionally builds and tests the
-Shrubbery frontend, from the public checkout named in the lock:
+### Parity
 
 ```bash
-pnpm frontend:build   # fetches the locked public Shrubbery and builds its bundle
-cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
-RUSTFLAGS="-D warnings" cargo check --manifest-path src-tauri/Cargo.toml
-cargo test --manifest-path src-tauri/Cargo.toml --lib
 pnpm parity:inventory
 ```
 
-Live loopback parity checks require the native app to be running and are useful
+Live loopback parity checks require a running gardend and are useful
 for route, MCP, ingestion, and persistence behavior changes:
 
 ```bash
 pnpm parity:loopback
 pnpm parity:compare --include-mutations --include-mcp-fidelity --markdown
 ```
-
-Do not broaden the native gate to repo-wide frontend `tsc --noEmit` until the
-known generated-client and unrelated component debt is cleared.

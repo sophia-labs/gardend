@@ -88,21 +88,11 @@
 /// A boot-repair invariant failure is deterministic and needs an operator to
 /// choose authority. It must not share exit(4) with ordinary lease loss,
 /// because the gateway is allowed to replace an exit(4) incarnation.
-#[cfg(not(feature = "desktop"))]
 const BOOT_REPAIR_REQUIRED_EXIT_CODE: i32 = 7;
-
-#[cfg(feature = "desktop")]
-fn main() {
-    eprintln!(
-        "gardend must be built headless: cargo build --no-default-features --features headless --example gardend"
-    );
-    std::process::exit(1);
-}
 
 /// `gardend --version [--json]`, `gardend --check-update`, `gardend update`.
 /// Returns `None` when no such command was given (serve as usual). These
 /// commands never start the engine and never touch a profile.
-#[cfg(not(feature = "desktop"))]
 fn run_command(args: &[String]) -> Option<i32> {
     use garden_lib::self_update::{self as update, UpdateOutcome};
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -174,7 +164,6 @@ fn run_command(args: &[String]) -> Option<i32> {
     }
 }
 
-#[cfg(not(feature = "desktop"))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // cloud4: IMPORT. `gardend import-object`: a profile as an object-plane checkpoint (the move);
@@ -225,7 +214,6 @@ fn main() {
 
 /// `selfhost`: `Some` for `gardend serve` (prints the open link once the API
 /// answers); `None` for a hosted cell, which boots exactly as it always has.
-#[cfg(not(feature = "desktop"))]
 fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     use garden_lib::headless::{
         durability::{
@@ -383,7 +371,6 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
     log::info!("tokio runtime: {worker_threads} workers, max 128 blocking threads");
     // Arm SIGTERM and SIGINT now, before the boot status socket, hydrate, the boot hooks and the loopback manifest: a
     // stop signal that arrives during boot is remembered, and the stop sequence runs when boot reaches its wait.
-    #[cfg(not(feature = "desktop"))]
     garden_lib::headless::async_runtime::block_on(async { arm_shutdown_signals() });
     if object_cell {
         // Process up is not ready: bind the API's address now and answer /health on it
@@ -1366,7 +1353,6 @@ fn serve(selfhost: Option<garden_lib::selfhost::ServePlan>) {
 /// (`garden_lib::headless::cell::stop_cell`). A second SIGTERM or SIGINT during the stop
 /// hurries it (it stops waiting; it never interrupts a write). The exit code it chooses is
 /// stored for `serve`'s exit (`docs/durable-plane.md`, "Exit codes").
-#[cfg(not(feature = "desktop"))]
 async fn run_object_cell(
     plane: &garden_lib::headless::durability::PlaneSelection,
     services: &garden_lib::app_runtime::AppHandle,
@@ -1466,7 +1452,6 @@ async fn run_object_cell(
 /// another reason no retry mends (a batch of one record refused as too large, an answer
 /// only a bug explains). On the object plane, also the code the stop sequence chose (8 when
 /// the journal's tail never reached the sink).
-#[cfg(not(feature = "desktop"))]
 static JOURNAL_STOP_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// The journal stopped for good: every write's reply is already an error and nothing more can
@@ -1477,7 +1462,6 @@ static JOURNAL_STOP_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic:
 /// receive its error (at most 5 s), testifies and exits. No final checkpoint (a fenced
 /// process's would be the zombie write; an unfenced one's journal can no longer be truncated
 /// behind it).
-#[cfg(not(feature = "desktop"))]
 async fn exit_on_journal_stop(
     lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
     testimony: &garden_lib::headless::testimony::CaptureWriter,
@@ -1521,7 +1505,6 @@ async fn exit_on_journal_stop(
 /// Stop the supervised local services first, before the drain and the final
 /// flush: a service's own shutdown may still write to its graphs, and its
 /// open streams (chat events) would otherwise hold the drain open.
-#[cfg(not(feature = "desktop"))]
 async fn stop_local_services(handle: garden_lib::app_runtime::AppHandle) {
     let _ = garden_lib::headless::async_runtime::spawn_blocking(move || {
         garden_lib::headless::stop_local_services(&handle)
@@ -1529,7 +1512,6 @@ async fn stop_local_services(handle: garden_lib::app_runtime::AppHandle) {
     .await;
 }
 
-#[cfg(not(feature = "desktop"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ShutdownReason {
     Signal,
@@ -1547,7 +1529,6 @@ enum ShutdownReason {
     JournalTerminal(garden_lib::headless::durability::JournalStop),
 }
 
-#[cfg(not(feature = "desktop"))]
 impl ShutdownReason {
     fn label(&self) -> &'static str {
         match self {
@@ -1568,7 +1549,6 @@ impl ShutdownReason {
     }
 }
 
-#[cfg(not(feature = "desktop"))]
 fn testify_startup_failure(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     stage: garden_lib::headless::testimony::BootFailureStage,
@@ -1592,7 +1572,6 @@ fn testify_startup_failure(
 /// Renew runs concurrently with hydrate and core setup, so the checks inside
 /// the initial repair dance are not a lasting boot verdict. Recheck at each
 /// boundary before building/exposing the API and before claiming boot-ready.
-#[cfg(not(feature = "desktop"))]
 fn enforce_lease_boot_guard(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     boot_started: std::time::Instant,
@@ -1635,7 +1614,6 @@ fn enforce_lease_boot_guard(
     }
 }
 
-#[cfg(not(feature = "desktop"))]
 fn configured_idle_ttl() -> Option<std::time::Duration> {
     std::env::var("GARDEN_IDLE_TTL_SECONDS")
         .ok()
@@ -1644,7 +1622,6 @@ fn configured_idle_ttl() -> Option<std::time::Duration> {
         .map(std::time::Duration::from_secs)
 }
 
-#[cfg(not(feature = "desktop"))]
 fn configured_quiesce_timeout() -> std::time::Duration {
     std::env::var("GARDEN_QUIESCE_TIMEOUT_SECONDS")
         .ok()
@@ -1654,7 +1631,6 @@ fn configured_quiesce_timeout() -> std::time::Duration {
         .unwrap_or_else(|| std::time::Duration::from_secs(20))
 }
 
-#[cfg(not(feature = "desktop"))]
 async fn wait_for_shutdown(
     lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
     idle_ttl: Option<std::time::Duration>,
@@ -1690,7 +1666,6 @@ async fn wait_for_shutdown(
 /// transition. Consequently this future cannot resolve in observe mode. The
 /// defensive mode check below preserves availability even if that internal
 /// invariant regresses.
-#[cfg(not(feature = "desktop"))]
 async fn wait_for_lease_terminal() -> garden_lib::headless::lease::TerminalReason {
     use garden_lib::headless::lease::LeaseMode;
     let Some(lease) = garden_lib::headless::lease::handle() else {
@@ -1732,7 +1707,6 @@ async fn wait_for_lease_terminal() -> garden_lib::headless::lease::TerminalReaso
 /// operator reading CaptureEvent NDJSON can tell the three terminal causes
 /// apart (spec §3.5's failure-matrix rows 3, 8, and the 300s cap) without
 /// parsing free-text log lines.
-#[cfg(not(feature = "desktop"))]
 fn lease_terminal_error_code(
     reason: &garden_lib::headless::lease::TerminalReason,
 ) -> garden_lib::headless::testimony::ErrorCode {
@@ -1750,7 +1724,6 @@ fn lease_terminal_error_code(
 /// the gateway at spawn). Parsed here, once, rather than inside
 /// `cell_durability::boot_repair` itself, so that function stays testable
 /// against plain integer literals (see its own doc comment).
-#[cfg(not(feature = "desktop"))]
 fn lease_repair_env_from_process() -> (Option<u64>, Option<u64>) {
     let parse = |name: &str| {
         std::env::var(name)
@@ -1771,7 +1744,6 @@ fn lease_repair_env_from_process() -> (Option<u64>, Option<u64>) {
 /// It runs through the selected plane: hydrate, then replay (a no-op on the
 /// snapshot plane), so `boot_write_epoch` is read after both. With no plane,
 /// or no profile dir, nothing is hydrated (`Fresh`), as before.
-#[cfg(not(feature = "desktop"))]
 fn run_hydrate_or_exit(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     boot_started: std::time::Instant,
@@ -1821,7 +1793,6 @@ fn run_hydrate_or_exit(
 /// all, going straight to a dry-run boot repair (still meaningful — the
 /// claim-time `LAST_SNAP`/`PENDING_SNAP` env values it reads do not depend
 /// on any renew ever succeeding) and then hydrate.
-#[cfg(not(feature = "desktop"))]
 async fn boot_lease_dance_and_hydrate(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     boot_started: std::time::Instant,
@@ -2043,7 +2014,6 @@ async fn boot_lease_dance_and_hydrate(
     run_hydrate_or_exit(testimony, boot_started, profile_dir, plane)
 }
 
-#[cfg(not(feature = "desktop"))]
 async fn drain_admitted_work(
     lifecycle: &std::sync::Arc<garden_lib::headless::lifecycle::CellLifecycle>,
     testimony: &garden_lib::headless::testimony::CaptureWriter,
@@ -2087,7 +2057,6 @@ async fn drain_admitted_work(
     reason
 }
 
-#[cfg(not(feature = "desktop"))]
 fn activity_counts(
     snapshot: &garden_lib::headless::lifecycle::CellActivitySnapshot,
 ) -> garden_lib::headless::testimony::ActivityCounts {
@@ -2112,7 +2081,7 @@ fn activity_counts(
 /// process at once with exit code 130, as the default action would have. A boot can take minutes on a large home,
 /// and Ctrl-C must not look dead. SIGTERM, which supervisors send, never does this: a supervisor that gives up
 /// sends SIGKILL.
-#[cfg(all(not(feature = "desktop"), unix))]
+#[cfg(unix)]
 struct ShutdownSignals {
     /// How many stop signals have arrived since process start.
     arrived: tokio::sync::watch::Sender<u64>,
@@ -2122,12 +2091,12 @@ struct ShutdownSignals {
     waited: std::sync::atomic::AtomicBool,
 }
 
-#[cfg(all(not(feature = "desktop"), unix))]
+#[cfg(unix)]
 static SHUTDOWN_SIGNALS: std::sync::OnceLock<ShutdownSignals> = std::sync::OnceLock::new();
 
 /// Start listening for SIGTERM and SIGINT. Must run inside the tokio runtime, once, at process start. A failure is
 /// logged and leaves the operating system's default actions in place.
-#[cfg(all(not(feature = "desktop"), unix))]
+#[cfg(unix)]
 fn arm_shutdown_signals() {
     use std::sync::atomic::Ordering;
     use tokio::signal::unix::{signal, SignalKind};
@@ -2188,13 +2157,13 @@ fn arm_shutdown_signals() {
     });
 }
 
-#[cfg(all(not(feature = "desktop"), not(unix)))]
+#[cfg(not(unix))]
 fn arm_shutdown_signals() {}
 
 /// Wait for one stop signal: SIGTERM (a supervisor's stop) or SIGINT (Ctrl-C). Returns at once for a signal that
 /// arrived since process start and that no earlier wait has returned for (see [`ShutdownSignals`]). Each signal
 /// ends one wait: the wait for the first signal, then the wait for a second one that hurries the stop.
-#[cfg(all(not(feature = "desktop"), unix))]
+#[cfg(unix)]
 async fn wait_for_shutdown_signal() {
     use std::sync::atomic::Ordering;
     let Some(signals) = SHUTDOWN_SIGNALS.get() else {
@@ -2226,7 +2195,7 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-#[cfg(all(not(feature = "desktop"), not(unix)))]
+#[cfg(not(unix))]
 async fn wait_for_shutdown_signal() {
     // The Windows desktop shell has no console for Ctrl-C. Closing its private
     // pipe requests the same drain and flush. Consume EOF once, so the second
@@ -2263,7 +2232,6 @@ async fn wait_for_shutdown_signal() {
 /// filesystem work), preserving the detailed disposition so callers and
 /// CaptureEvent testimony can distinguish a lease fence from an honest clean
 /// no-op.
-#[cfg(not(feature = "desktop"))]
 async fn run_flush_blocking(
     profile_dir: &std::path::Path,
     durable_dir: &std::path::Path,
@@ -2294,7 +2262,6 @@ async fn run_flush_blocking(
 /// design section 4.3): the plane seals and ships its journal, then runs the
 /// forced flush with `FlushTrigger::FinalShutdown`. On the snapshot plane this
 /// is exactly [`run_flush_blocking`] with that trigger.
-#[cfg(not(feature = "desktop"))]
 async fn run_final_checkpoint_blocking(
     plane: &garden_lib::headless::durability::PlaneSelection,
     profile_dir: &std::path::Path,
@@ -2319,7 +2286,6 @@ async fn run_final_checkpoint_blocking(
     result
 }
 
-#[cfg(not(feature = "desktop"))]
 fn log_forced_flush_result(
     result: &Result<
         (
@@ -2352,7 +2318,6 @@ fn log_forced_flush_result(
 /// [`garden_lib::headless::durability::FlushAttemptOutcome`] so the caller can
 /// correctly distinguish a confirmed-clean/published attempt (safe to advance
 /// the scheduler's watermark past) from a deferred one (must not).
-#[cfg(not(feature = "desktop"))]
 async fn run_scheduled_flush_blocking(
     profile_dir: &std::path::Path,
     durable_dir: &std::path::Path,
@@ -2398,7 +2363,6 @@ async fn run_scheduled_flush_blocking(
     result
 }
 
-#[cfg(not(feature = "desktop"))]
 fn testify_flush_result(
     testimony: &garden_lib::headless::testimony::CaptureWriter,
     mode: garden_lib::headless::testimony::FlushMode,

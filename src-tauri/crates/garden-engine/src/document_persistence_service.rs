@@ -13,15 +13,13 @@ use crate::{
         read_workspace_record, write_document_projection_record, write_document_record,
         write_ydoc_update,
     },
-    document_service::{
-        DocumentRecord, SaveDocumentInput, SaveDocumentYDocStateInput, SaveWorkspaceYDocStateInput,
-    },
+    document_service::{DocumentRecord, SaveDocumentInput},
     document_types::{SaveWorkspaceInput, WorkspaceRecord},
     graph_record_store::{touch_graph_content_revision, GraphRecord},
     ids::normalize_stored_title,
     paths::{
-        document_dir, document_ydoc_state_path, ensure_document_dirs, existing_document_dir,
-        existing_graph_dir, workspace_snapshot_path, workspace_ydoc_state_path,
+        document_dir, document_ydoc_state_path, ensure_document_dirs, existing_graph_dir,
+        workspace_snapshot_path, workspace_ydoc_state_path,
     },
     rdf::document_subject,
     rdf_service::{document_tree_triples, open_graph_store, reconcile_workspace_snapshot},
@@ -175,7 +173,6 @@ fn workspace_snapshot_content_unchanged(
         .unwrap_or(false)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_workspace(
     app: AppHandle,
     input: SaveWorkspaceInput,
@@ -283,88 +280,6 @@ pub fn save_workspace_with_lease(
     record.map_err(crate::app_error::PersistenceError::transient)
 }
 
-/// Hot-path workspace persistence: write only the workspace Y.Doc binary state
-/// for crash recovery. Full workspace snapshot/RDF materialization is handled
-/// by the debounced cold flush.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn save_workspace_ydoc_state(
-    app: AppHandle,
-    input: SaveWorkspaceYDocStateInput,
-) -> Result<(), String> {
-    let _lease =
-        crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(
-            &app,
-            &input.graph_id,
-        )?;
-    save_workspace_ydoc_state_with_lease(app, input)
-}
-
-fn save_workspace_ydoc_state_with_lease(
-    app: AppHandle,
-    input: SaveWorkspaceYDocStateInput,
-) -> Result<(), String> {
-    let _flush_guard = crate::cell_durability::write_guard();
-    require_no_active_restore(&app, &input.graph_id)?;
-    let trace_operation_id = input.trace_operation_id.clone();
-    let started = Instant::now();
-    let graph_dir = existing_graph_dir(&app, &input.graph_id)?;
-    write_ydoc_update(
-        &workspace_ydoc_state_path(&graph_dir),
-        &input.ydoc_update_base64,
-    )?;
-    record_crdt_phase(
-        &app,
-        trace_operation_id.as_deref(),
-        "rustWriteWorkspaceYDocStateMs",
-        started.elapsed(),
-    );
-    Ok(())
-}
-
-/// Hot-path persistence: write only the Y.Doc binary state for crash recovery.
-/// Skips document.json updates, projection files, RDF re-materialization, and
-/// the graph touch between debounced full materializations.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn save_document_ydoc_state(
-    app: AppHandle,
-    input: SaveDocumentYDocStateInput,
-) -> Result<(), String> {
-    let _lease =
-        crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(
-            &app,
-            &input.graph_id,
-        )?;
-    save_document_ydoc_state_with_lease(app, input)
-}
-
-fn save_document_ydoc_state_with_lease(
-    app: AppHandle,
-    input: SaveDocumentYDocStateInput,
-) -> Result<(), String> {
-    let _flush_guard = crate::cell_durability::write_guard();
-    require_no_active_restore(&app, &input.graph_id)?;
-    let trace_operation_id = input.trace_operation_id.clone();
-    let started = Instant::now();
-    let graph_dir = existing_graph_dir(&app, &input.graph_id)?;
-    crate::document_tombstone_store::require_document_not_tombstoned(
-        &graph_dir,
-        &input.document_id,
-    )?;
-    let _ = existing_document_dir(&graph_dir, &input.document_id)?;
-    write_ydoc_update(
-        &document_ydoc_state_path(&graph_dir, &input.document_id),
-        &input.ydoc_update_base64,
-    )?;
-    record_crdt_phase(
-        &app,
-        trace_operation_id.as_deref(),
-        "rustWriteYDocStateMs",
-        started.elapsed(),
-    );
-    Ok(())
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_document(app: AppHandle, input: SaveDocumentInput) -> Result<DocumentRecord, String> {
     let _lease =
         crate::crdt_engine::persistence_coordinator::acquire_hot_write_blocking_if_managed(

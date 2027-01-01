@@ -28,8 +28,6 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
-#[cfg(feature = "desktop")]
-use tauri::Emitter;
 
 const RESTORE_JOB_TYPE: &str = "graph.restore";
 const RESTORE_EVENT: &str = "time-travel.graph-restored";

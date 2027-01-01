@@ -137,7 +137,7 @@ pub use garden_engine::graph_backup;
 mod graph_archive_export_tests;
 // What came over from the old desktop app, through the real router.
 pub mod graph_catalog_projection;
-#[cfg(all(test, not(feature = "desktop")))]
+#[cfg(test)]
 mod one_app_tests;
 #[doc(hidden)]
 pub use garden_engine::graph_catalog_store;
@@ -158,7 +158,6 @@ pub use garden_engine::graph_service;
 pub use garden_engine::graph_usage_service;
 #[doc(hidden)]
 pub use garden_engine::hosted_navigation_projection;
-pub mod hosted_oauth;
 #[doc(hidden)]
 pub use garden_engine::ids;
 pub mod ingestion_approach_static;
@@ -217,13 +216,10 @@ pub use garden_engine::loopback_scope_types;
 pub mod loopback_scopes;
 pub mod loopback_self_host;
 // Service settings on the control plane share `gardend service`'s own code, which is gardend's alone.
-#[cfg(not(feature = "desktop"))]
 pub mod example_graph;
-#[cfg(not(feature = "desktop"))]
 pub mod loopback_service_settings;
 pub mod loopback_session_door;
 pub mod loopback_state;
-#[cfg(not(feature = "desktop"))]
 pub mod model_keys_tools;
 pub mod old_app;
 pub mod old_chats;
@@ -248,8 +244,6 @@ pub mod mcp_workspace_raw_payloads;
 pub use garden_engine::model_setup_paths;
 #[doc(hidden)]
 pub use garden_engine::omphalos;
-#[cfg(feature = "desktop")]
-pub mod onboarding_archive;
 #[doc(hidden)]
 pub use garden_engine::operation_completion_ledger;
 #[doc(hidden)]
@@ -349,7 +343,6 @@ pub use garden_engine::scene_wire;
 pub mod search_lexical_projection;
 pub mod self_update;
 /// `gardend serve|url|token|service`: running your own Sophia.
-#[cfg(not(feature = "desktop"))]
 pub mod selfhost;
 pub mod semantic_embedder_backend;
 #[doc(hidden)]
@@ -435,17 +428,16 @@ pub mod agent_status;
 pub mod artifact_ingest_service;
 pub mod artifact_mcp_service;
 pub mod artifact_text_layer;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod artifact_text_layer_tests;
 pub mod artifact_text_service;
 pub mod artifact_upload_service;
 pub mod backlinks_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod backlinks_store_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod block_contract_store_tests;
 pub mod cell_graph_boundary;
-pub mod chat_persistence;
 pub mod conversation_archive;
 pub mod crdt_engine;
 pub mod custom_css;
@@ -455,7 +447,7 @@ pub mod document_create_once_mcp;
 pub mod document_digest_service;
 pub mod document_history_mcp;
 pub mod document_history_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod document_kind_store_tests;
 pub mod document_legacy_history;
 pub mod document_mutation_service;
@@ -467,11 +459,11 @@ pub mod emporium;
 pub mod emporium_mcp_surface;
 pub mod entity_find;
 pub mod entity_index;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod fence_tests;
 pub mod file_search;
 pub mod flow_board_mcp;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod forward_restore_store_tests;
 pub mod geist_memory_backfill;
 pub mod geist_memory_recall_service;
@@ -487,19 +479,18 @@ pub mod graph_intuition_mcp;
 pub mod graph_maintenance_service;
 pub mod graph_projection_service;
 pub mod graph_rdf_terms;
-pub mod hosted_credentials;
 pub mod hosted_entity_payloads;
 pub mod hosted_entity_read_service;
 pub mod hosted_entity_service;
 pub mod hosted_mode;
 pub mod hosted_search_projection;
 pub mod hosted_wire_projection;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod idless_blocks_tests;
 pub mod ingestion_approaches;
 #[cfg(test)]
 mod integrity_mcp_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod json_text_face_store_tests;
 pub mod lme_recall_benchmark;
 pub mod local_crdt_jobs;
@@ -515,7 +506,6 @@ pub mod loopback_backlinks_routes;
 pub mod loopback_batch_routes;
 #[cfg(feature = "headless")]
 pub mod loopback_capture_identity;
-pub mod loopback_client_tokens;
 pub mod loopback_commit_routes;
 pub mod loopback_core_routes;
 pub mod loopback_crdt_routes;
@@ -540,7 +530,6 @@ pub mod loopback_import_routes;
 pub mod loopback_import_uploads;
 pub mod loopback_ingestion_routes;
 pub mod loopback_job_responses;
-pub mod loopback_manifest_command;
 pub mod loopback_mcp_routes;
 pub mod loopback_navigation_read_routes;
 pub mod loopback_navigation_routes;
@@ -559,7 +548,7 @@ pub mod loopback_time_travel_routes;
 pub mod loopback_web_import_routes;
 pub mod loopback_wire_routes;
 pub mod loopback_workspace_document_routes;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod markdown_fidelity_store_tests;
 pub mod mcp_block_mutation_service;
 pub mod mcp_delete_service;
@@ -577,12 +566,10 @@ pub mod mcp_workspace_payloads;
 #[cfg(all(test, feature = "headless"))]
 mod meaningful_objects_fixture;
 pub mod memory_semantic_recall_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod minimal_edit_store_tests;
 pub mod multipart_pending_upload;
 pub mod observatory;
-#[cfg(feature = "desktop")]
-pub mod onboarding_service;
 pub mod orientation_service;
 pub mod pdf_docling_job;
 pub mod pdf_docling_runtime_manifest;
@@ -603,19 +590,19 @@ pub mod pdf_pymupdf_job;
 pub mod pdf_runtimes;
 pub mod public_mode;
 pub mod rdf_import_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod read_cold_paths_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod restore_point_dedupe_store_tests;
 pub mod salience_config_projection;
 pub mod salience_important_blocks;
 pub mod salience_route_service;
 pub mod salience_service;
 pub mod scan_text_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod schema_discipline_tests;
 pub mod search_projection_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod selfhost_sparql_paging_tests;
 pub mod semantic_embedder;
 pub mod semantic_index_progress;
@@ -630,9 +617,9 @@ pub mod semantic_scaffold_rdf;
 pub mod semantic_search_service;
 pub mod semantic_service;
 pub mod service_mcp;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod source_pull_tree_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod sparql_lease_tests;
 pub mod swarm_mcp;
 pub mod swarm_read;
@@ -644,32 +631,29 @@ pub mod tauri_runtime;
 mod test_support_reach_tests;
 pub mod time_travel_interval_scheduler;
 pub mod time_travel_mcp;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod typed_objects_tests;
 pub mod visitor_fence;
 pub mod whiteboard;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod whiteboard_blocks_store_tests;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod whiteboard_lane_store_tests;
-#[cfg(feature = "desktop")]
-pub mod window_settings;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod wire_iri_store_tests;
 pub mod wire_projection_service;
 pub mod wire_traversal_service;
 pub mod workflow_authoring_mcp;
 pub mod workflow_plan_mcp;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod workflow_plan_tests;
 pub mod workspace_document_projection;
 pub mod workspace_projection_service;
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod write_placement_store_tests;
 
 /// Entry points for the headless `gardend` cell binary: the engine's facade, plus what needs the app (runtime mode, core
 /// setup, readiness, the loopback manifest, the supervised local services).
-#[cfg(not(feature = "desktop"))]
 pub mod headless {
     use crate::app_runtime::Manager;
 

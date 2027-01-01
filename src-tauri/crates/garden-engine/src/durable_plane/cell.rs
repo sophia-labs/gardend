@@ -27,7 +27,6 @@ pub use super::checkpoint::{
     add_plane_json, CheckpointLedger, CheckpointPolicy, CheckpointReason,
     CHECKPOINT_JOURNAL_BYTES_ENV, CHECKPOINT_MAX_AGE_ENV, CHECKPOINT_RETRY_ENV,
 };
-#[cfg(not(feature = "desktop"))]
 use super::checkpoint::{env_u64, wall_ms};
 
 /// Exit codes of a gardend on the object plane (`docs/durable-plane.md`, "Exit codes").
@@ -64,10 +63,8 @@ pub const BOOT_PROJECTION_WAIT_ENV: &str = "GARDEN_BOOT_PROJECTION_WAIT_MS";
 
 // ---------------------------------------------------- the cell's own tasks (gardend)
 
-#[cfg(not(feature = "desktop"))]
 pub use tasks::*;
 
-#[cfg(not(feature = "desktop"))]
 mod tasks {
     use std::sync::Arc;
     use std::time::{Duration, Instant};

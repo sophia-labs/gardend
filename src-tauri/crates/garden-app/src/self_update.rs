@@ -599,21 +599,8 @@ pub fn configured_profile_dir() -> Option<PathBuf> {
             return Some(dir.join("profiles").join(crate::runtime_config::PROFILE_ID));
         }
     }
-    // The home rule is gardend's (`selfhost`); the desktop app keeps its data where the shell puts it and
-    // has no gardend profile to name.
-    #[cfg(not(feature = "desktop"))]
-    {
-        crate::selfhost::resolve_profile_dir(
-            None,
-            std::env::consts::OS,
-            &crate::selfhost::process_env,
-        )
+    crate::selfhost::resolve_profile_dir(None, std::env::consts::OS, &crate::selfhost::process_env)
         .ok()
-    }
-    #[cfg(feature = "desktop")]
-    {
-        None
-    }
 }
 
 pub fn pid_alive(pid: u32) -> bool {

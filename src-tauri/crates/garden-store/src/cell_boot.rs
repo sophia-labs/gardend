@@ -14,7 +14,7 @@
 //! backlog, none is refused. `ready` becomes true only once hydrate and replay are done and the
 //! engine serves ([`mark_ready`]).
 //!
-//! Nothing here runs unless gardend [`arm`]s it (the object plane): the desktop app, `gardend
+//! Nothing here runs unless gardend [`arm`]s it (the object plane): `gardend
 //! serve` and a cell on the snapshot plane never bind early and their `/health` is unchanged.
 
 use std::net::{SocketAddr, TcpListener};
@@ -104,11 +104,9 @@ struct Status {
     /// The listening socket bound before hydrate, until the API server takes it.
     prebound: Mutex<Option<TcpListener>>,
     /// Stops the boot-status server; resolved when it has stopped accepting.
-    #[cfg(not(feature = "desktop"))]
     boot_server: Mutex<Option<BootServer>>,
 }
 
-#[cfg(not(feature = "desktop"))]
 struct BootServer {
     stop: tokio::sync::oneshot::Sender<()>,
     done: tokio::task::JoinHandle<()>,
@@ -134,7 +132,6 @@ static STATUS: Status = Status {
     projection_done: AtomicU64::new(0),
     stop_reason: Mutex::new(None),
     prebound: Mutex::new(None),
-    #[cfg(not(feature = "desktop"))]
     boot_server: Mutex::new(None),
 };
 
@@ -301,7 +298,6 @@ pub fn boot_json() -> serde_json::Value {
 /// Bind the API's address now (`GARDEN_LOOPBACK_HOST`, `GARDEN_LOOPBACK_PORT`, as the API server
 /// reads them) and answer `/health` on it with the boot status until the API server takes the
 /// socket over. Needs the tokio runtime. Returns the bound address.
-#[cfg(not(feature = "desktop"))]
 pub fn serve_boot_status() -> Result<SocketAddr, String> {
     let host: std::net::IpAddr = match std::env::var("GARDEN_LOOPBACK_HOST") {
         Ok(host) if !host.trim().is_empty() => host
@@ -354,7 +350,6 @@ pub fn serve_boot_status() -> Result<SocketAddr, String> {
     Ok(address)
 }
 
-#[cfg(not(feature = "desktop"))]
 async fn boot_health() -> axum::response::Response {
     use axum::response::IntoResponse;
     let mut cell = boot_json();
@@ -370,7 +365,6 @@ async fn boot_health() -> axum::response::Response {
         .into_response()
 }
 
-#[cfg(not(feature = "desktop"))]
 async fn boot_refuse() -> axum::response::Response {
     use axum::response::IntoResponse;
     let mut response = (
@@ -398,7 +392,6 @@ pub fn take_prebound_listener() -> Option<TcpListener> {
 
 /// Stop the boot-status server and wait (at most two seconds) until it has stopped accepting,
 /// so every connection from then on reaches the API server. Its in-flight answers finish.
-#[cfg(not(feature = "desktop"))]
 pub async fn stop_boot_server() {
     let server = lock(&STATUS.boot_server).take();
     if let Some(server) = server {
@@ -406,6 +399,3 @@ pub async fn stop_boot_server() {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server.done).await;
     }
 }
-
-#[cfg(feature = "desktop")]
-pub async fn stop_boot_server() {}

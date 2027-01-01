@@ -10,22 +10,17 @@ Everything on this page needs **only** a Rust toolchain and this
 repository's `src-tauri/` tree. It does **not** need:
 
 - a Shrubbery frontend checkout,
-- any organization credential,
-- `pnpm` / Node, or
-- the Tauri CLI.
+- any organization credential, or
+- `pnpm` / Node.
 
-Those are only needed for the internal desktop app (see
-[`docs/release-process.md`](release-process.md) and the "internal desktop
-gate" in [`CONTRIBUTING.md`](../CONTRIBUTING.md)) and are out of scope here.
 The Shrubbery/frontend contract suite is not part of this contract; it lives in
 the Shrubbery repository.
 
 ## What `gardend` is
 
-`gardend` is the same Rust engine that powers the Garden desktop app —
-loopback REST/MCP server, storage, CRDT queue, scheduler, Oxigraph RDF
-store, semantic index — built with **no Tauri, no webview, no windowing, no
-desktop plugins**. See [`headless-gardend.md`](headless-gardend.md) for the
+`gardend` is the whole Rust engine: loopback REST/MCP server, storage, CRDT
+queue, scheduler, Oxigraph RDF store, semantic index. It has no window of its
+own; [`Sophia.app`](../shell/README.md) is a window around it. See [`headless-gardend.md`](headless-gardend.md) for the
 full architecture (why it's a Cargo `[[example]]`, the `--no-default-features`
 feature-flag mechanics, and how `sophia-mcp` spawns it). This page is the
 narrower "how do I build, test, and run it" contract.
@@ -41,7 +36,7 @@ narrower "how do I build, test, and run it" contract.
   ```
   On macOS, Xcode Command Line Tools (`xcode-select --install`) provide
   `clang`; install `cmake` via Homebrew if you don't already have it.
-- No Node/pnpm, no Tauri CLI, no GitHub token of any kind.
+- No Node/pnpm, no GitHub token of any kind.
 
 ## Build
 
@@ -137,8 +132,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --feature
 `scripts/buildbox test` (and therefore `gate`) as two steps: `test-tests` (`cargo test --locked ... -p garden --test <each>`,
 which does not rerun the lib battery that `--tests` would) and `test-ledger` (`-p garden-ledger`, all of its unit,
 property and fixture tests). CI mirrors it (`-p garden --test '*'`, then `-p garden-ledger`).
-The gate also runs `cargo check --locked --keep-going --features desktop --lib --examples`; set `BUILDBOX_SKIP_DESKTOP_CHECK=1` on a
-machine without the desktop toolchain. The `test-tests` run uses the same `--skip` filters as the library run, and the
+The `test-tests` run uses the same `--skip` filters as the library run, and the
 order-dependent tests above still get their isolated runs.
 
 A red integration test is not deleted and not left red: skip it with `BUILDBOX_TEST_SKIP="<name> ..."` and list it
@@ -206,9 +200,7 @@ needed for a local build/test/smoke loop.
 ### What `loopback.json` gives you
 
 On boot, `gardend` writes a manifest to `$GARDEN_PROFILE_DIR/loopback.json`
-(unlike the desktop app, which nests it under
-`<app-data>/profiles/default/loopback.json` — headless mode uses
-`GARDEN_PROFILE_DIR` directly as the profile root). It contains, among other
+(`GARDEN_PROFILE_DIR` itself is the profile root). It contains, among other
 fields:
 
 - `port` — the actual bound port (useful when `GARDEN_LOOPBACK_PORT=0`).
@@ -245,10 +237,10 @@ contract and threat model.
 - The Shrubbery frontend contract suite
   (`pnpm --dir "$SHRUBBERY_DIR" test:run` and friends) — that suite lives in
   the Shrubbery repository and is not part of the engine boundary.
-- Desktop packaging, signing, notarization — see
+- Packaging, signing, notarization — see
   [`release-process.md`](release-process.md).
 - `parity:*` npm scripts that shell out to the frontend toolchain — those
-  need `pnpm`/Node and, for some, a running desktop app; they are part of
+  need `pnpm`/Node and, for some, a running engine; they are part of
   the internal validation gate in `CONTRIBUTING.md`, not this contract.
 
 If you hit a build or test failure that traces back to a file outside

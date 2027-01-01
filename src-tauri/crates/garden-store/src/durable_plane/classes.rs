@@ -14,7 +14,7 @@
 //! process), the loopback audit log (telemetry about operations whose effects are stored
 //! elsewhere), a local service's supervisor record (a pid) and its needs-owner note, staging and
 //! trash directories of operations in flight (a folder duplicate's private copy among them),
-//! uploads being streamed, the model cache, a desktop install's own mode, window and Cognito
+//! uploads being streamed, the model cache, the old desktop app's own mode, window and Cognito
 //! session files, the self-host key and the 24-hour image access tokens. Every writer was read for this list (cloud-4 LEAN lane, 2026-11-12).
 //!
 //! **Local secrets** are plaintext credentials a person configured (`provider-keys.json`,

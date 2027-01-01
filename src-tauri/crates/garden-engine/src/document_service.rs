@@ -1,16 +1,14 @@
 use crate::app_error::PersistenceError;
 use crate::app_runtime::AppHandle;
 pub use crate::document_delete_service::delete_document;
-pub use crate::document_persistence_service::{
-    save_document, save_document_ydoc_state, save_workspace, save_workspace_ydoc_state,
-};
+pub use crate::document_persistence_service::{save_document, save_workspace};
 pub use crate::document_record_store::{
     read_document_record, read_document_record_cold, read_graph_document_summaries,
     read_graph_documents_cold, read_workspace_record, write_document_record,
 };
 pub use crate::document_types::{
     BlockSnapshot, CreateDocumentInput, DocumentRecord, InlineMarkSnapshot, SaveDocumentInput,
-    SaveDocumentYDocStateInput, SaveWorkspaceYDocStateInput, TreeNodeSnapshot, WorkspaceRecord,
+    TreeNodeSnapshot, WorkspaceRecord,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use crate::document_types::{DocumentTreeSnapshot, TreeNodeAttributes};
@@ -30,7 +28,6 @@ use crate::{
 };
 use std::{fs, path::PathBuf};
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn list_documents(app: AppHandle, graph_id: String) -> Result<Vec<DocumentRecord>, String> {
     list_documents_with(app, graph_id, read_document_record)
 }
@@ -210,7 +207,6 @@ fn listing_parts_preserve_payload_order_visibility_and_legacy_backfill() {
     assert_eq!(fs::read(missing).unwrap(), [1, 2]);
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn create_document(
     app: AppHandle,
     input: CreateDocumentInput,
@@ -353,7 +349,6 @@ fn create_document_record_with_lease(
     Ok(document)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn read_document(
     app: AppHandle,
     graph_id: String,
@@ -418,8 +413,6 @@ fn document_read_paths(
     document_id: &str,
     graph_lease_held: bool,
 ) -> Result<(PathBuf, PathBuf), String> {
-    #[cfg(any(not(feature = "headless"), feature = "desktop"))]
-    let _ = graph_lease_held;
     let graph_dir = existing_graph_dir(app, graph_id)?;
     crate::document_tombstone_store::require_document_not_tombstoned(&graph_dir, document_id)?;
     let document_dir = document_dir(&graph_dir, document_id)?;
@@ -428,7 +421,7 @@ fn document_read_paths(
         // missing its manifest) self-heals only in a pure headless cell with
         // self-heal enabled. Select the non-reentrant body when the caller
         // already owns the graph persistence lease.
-        #[cfg(all(feature = "headless", not(feature = "desktop")))]
+        #[cfg(feature = "headless")]
         if graph_lease_held {
             if !crate::runtime_config::self_heal_graphs_enabled() {
                 return Err(format!("document not found: {document_id}"));
@@ -447,15 +440,7 @@ fn document_read_paths(
                 document_id,
             )?;
         }
-        #[cfg(any(not(feature = "headless"), feature = "desktop"))]
-        return Err(format!("document not found: {document_id}"));
     }
     let document_dir = existing_document_dir(&graph_dir, document_id)?;
     Ok((graph_dir, document_dir))
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub fn read_workspace(app: AppHandle, graph_id: String) -> Result<WorkspaceRecord, String> {
-    let graph_dir = existing_graph_dir(&app, &graph_id)?;
-    read_workspace_record(&graph_dir, &graph_id)
 }

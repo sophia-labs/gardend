@@ -1,5 +1,5 @@
 use crate::app_runtime::AppHandle;
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 use crate::app_runtime::Manager;
 use crate::{
     graph_service::GraphRecord,
@@ -11,15 +11,15 @@ use crate::{
     ydoc_paths::workspace_ydoc_dir,
 };
 use std::path::{Path, PathBuf};
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 use std::sync::Arc;
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 static GRAPH_SELF_HEAL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn materialization_event_for_lifecycle(lifecycle: &str) -> &'static str {
     if lifecycle == "provisioning" {
         "graph.initialize"
@@ -28,7 +28,7 @@ fn materialization_event_for_lifecycle(lifecycle: &str) -> &'static str {
     }
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn materialization_event() -> Result<
     (
         &'static str,
@@ -42,7 +42,7 @@ fn materialization_event() -> Result<
     Ok((event, binding))
 }
 
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 fn authorize_cell_self_heal(app: &AppHandle, graph_id: &str) -> Result<(), String> {
     let boundary = app
         .try_state::<Arc<crate::cell_graph_boundary::CellGraphBoundary>>()
@@ -50,10 +50,7 @@ fn authorize_cell_self_heal(app: &AppHandle, graph_id: &str) -> Result<(), Strin
     boundary.authorize_graph_self_heal(graph_id)
 }
 
-/// Self-heal a missing `graph.json` (F4c). Compiled only into a pure headless
-/// (cell) binary — `headless` without `desktop`, since the two are composable
-/// cargo features and a desktop+headless build must never carry self-heal —
-/// and only acts when the gateway has told us we're a gateway-fronted cell
+/// Self-heal a missing `graph.json` (F4c). It only acts when the gateway has told us we're a gateway-fronted cell
 /// (`GARDEN_SELF_HEAL_GRAPHS=1`) — see `runtime_config::self_heal_graphs_enabled()`.
 /// No-op if the graph already exists (including a concurrent racer having
 /// just created it).
@@ -67,7 +64,7 @@ fn authorize_cell_self_heal(app: &AppHandle, graph_id: &str) -> Result<(), Strin
 /// (e.g. the anonymous query-signed image read/validation path) — a missing
 /// graph there must 404, not self-heal. Use `existing_graph_dir_no_heal` for
 /// those. See F4c security review finding 1.
-#[cfg(all(feature = "headless", not(feature = "desktop")))]
+#[cfg(feature = "headless")]
 pub fn self_heal_missing_graph(app: &AppHandle, graph_id: &str) -> Result<(), String> {
     if !crate::runtime_config::self_heal_graphs_enabled() {
         return Err(format!("graph not found: {graph_id}"));
@@ -154,14 +151,10 @@ pub fn existing_graph_dir_reporting_heal(
             "existing_graph_dir: {graph_id} has no graph.json; self_heal_graphs_enabled={}",
             crate::runtime_config::self_heal_graphs_enabled()
         );
-        #[cfg(all(feature = "headless", not(feature = "desktop")))]
+        #[cfg(feature = "headless")]
         {
             self_heal_missing_graph(app, graph_id)?;
             GraphDirOutcome::SelfHealed
-        }
-        #[cfg(any(not(feature = "headless"), feature = "desktop"))]
-        {
-            return Err(format!("graph not found: {graph_id}"));
         }
     };
     let graph = read_json::<GraphRecord>(&graph_path)?;
@@ -232,7 +225,7 @@ pub fn ensure_graph_content_dirs(graph_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod cell_self_heal_tests {
     use super::*;
 

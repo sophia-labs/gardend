@@ -99,7 +99,7 @@ pub(super) fn mcp_local_get_important_blocks(
     }))
 }
 
-#[cfg(all(test, feature = "headless", not(feature = "desktop")))]
+#[cfg(all(test, feature = "headless"))]
 mod tests {
     use super::mcp_local_get_important_blocks;
     use crate::app_runtime::AppHandle;

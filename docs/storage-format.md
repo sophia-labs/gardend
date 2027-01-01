@@ -1,6 +1,6 @@
 # Local Storage Format
 
-The local profile lives under the Tauri app data directory:
+The local profile is a folder (`GARDEN_PROFILE_DIR`; Sophia.app and `gardend serve` name their own). The old desktop app kept its at:
 
 ```text
 <app-data>/profiles/default/

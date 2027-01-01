@@ -65,7 +65,6 @@ pub fn open_profile_metadata_store(app: &AppHandle) -> Result<Arc<Store>, String
 /// Snapshot the currently-open profile-level metadata stores as
 /// `(store_path, store)` pairs. The durable-plane flusher backs these up via a
 /// RocksDB checkpoint instead of plain-copying their files while live.
-#[cfg_attr(feature = "desktop", allow(dead_code))]
 pub fn open_profile_metadata_stores() -> Vec<(PathBuf, Arc<Store>)> {
     let Some(stores) = PROFILE_METADATA_STORES.get() else {
         return Vec::new();
@@ -86,7 +85,6 @@ pub fn open_profile_metadata_stores() -> Vec<(PathBuf, Arc<Store>)> {
 ///
 /// The caller must hold the RDF-store lifecycle gate exclusively; this helper
 /// intentionally does not re-enter it.
-#[cfg_attr(feature = "desktop", allow(dead_code))]
 pub fn open_omphalos_stores() -> Vec<(PathBuf, Arc<Store>)> {
     let Some(stores) = OMPHALOS_STORES.get() else {
         return Vec::new();

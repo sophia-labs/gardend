@@ -23,8 +23,8 @@
 //! profile once it has hydrated and replayed it
 //! (`PlaneSelection::hydrate_and_replay`): from then on every hook whose path
 //! lies under that profile reaches the plane. Routing by path keeps two planes
-//! in one process (the tests) apart. With no plane activated, which is the
-//! desktop app, `gardend serve` and a cell on the snapshot plane, every hook
+//! in one process (the tests) apart. With no plane activated, which is
+//! `gardend serve` and a cell on the snapshot plane, every hook
 //! returns after one atomic load: nothing is allocated, looked up or awaited,
 //! and a reply keeps exactly the verdict it computed before the seam.
 //!

@@ -27,18 +27,15 @@ store; and a client-visible timeout did not prove that engine work had stopped.
 | `POST /graphs/update`, `/api/graphs/update`, `/api/sparql/update` | — | Shared admission, blocking executor, graph lease, inline `200` after the real commit/failure |
 | MCP `sparql_query`, `query_graph` | Same controlled query path; accepts `timeoutMs`/`timeout_ms`, `maxRows`/`max_rows` and `cursor` | — |
 | MCP `sparql_update` | — | Same controlled update path |
-| Tauri IPC `run_sparql_query`, `run_sparql_update` | Legacy synchronous desktop path | Legacy synchronous desktop path |
 | Internal materializers/Emporium/workflow helpers | Deliberately outside external caps; many require full result sets | Deliberately outside external admission |
 
 The generic `/graphs/jobs/{id}` routes remain for job records, but SPARQL no
 longer manufactures a completed job merely to return 202. Other graph
 handlers' job semantics are outside this slice and still need their own sweep.
-The desktop workspace client now awaits the inline update result; latency is
-unchanged because the old handler already finished the update before replying.
 
 ## Admission contract
 
-`SparqlAdmission` is installed with the ordinary Tauri managed state and owns
+`SparqlAdmission` is installed with the ordinary managed state and owns
 one semaphore shared by external reads and writes.
 
 | Setting | Default | Semantics |
@@ -169,8 +166,6 @@ jobs.
 
 ### P0.3 — remaining direct entrypoints
 
-- Convert Tauri IPC query/update commands to async wrappers over the same
-  admission path without routing internal materializers through external caps.
 - Give direct REST/MCP `rdf_load` and `rdf_dump` a separate bulk-I/O admission
   policy, graph lease, input/output byte ceilings, and blocking/streaming
   execution. They remain synchronous and unbounded in this slice; folding them

@@ -2,7 +2,7 @@
 
 Status: public-alpha readiness draft.
 
-This document describes the threat model for the local-native Tauri loopback
+This document describes the threat model for the local loopback
 API and MCP endpoint. It is deliberately conservative: the current prototype is
 safe enough for private technical preview, but the compatibility session token
 is not a final public security posture.
@@ -44,7 +44,7 @@ against a same-user compromise.
 There are two token families.
 
 The per-run session token is written to `loopback.json` on disk only. It
-currently uses `session-all` scope mode for compatibility with the Tauri app
+currently uses `session-all` scope mode for compatibility with the local app
 and local developer clients. It grants every known local loopback and MCP
 scope, including write/delete/RDF/admin surfaces. The manifest now labels
 this explicitly with:
@@ -67,7 +67,7 @@ disclosure required no filesystem access at all. The remaining disk-read
 threat below (same-user process reading `loopback.json` directly) is
 unchanged and still the accepted local-boundary risk.
 
-Named client tokens are created through Tauri commands, returned once to the
+Named client tokens are created with `gardend token create`, returned once to the
 caller, stored only as SHA-256 hashes, have bounded expiry, and can be revoked.
 They should be the public-facing client model for CLI tools, MCP clients, and
 third-party local integrations.

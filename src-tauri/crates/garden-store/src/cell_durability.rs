@@ -4,7 +4,7 @@
 //! periodically persists a consistent snapshot to a slow-but-durable NFS/EFS
 //! mount (`GARDEN_DURABLE_DIR`). On boot it hydrates the profile from the latest
 //! durable snapshot. None of this is active unless `GARDEN_DURABLE_DIR` is set —
-//! desktop builds and durable-less cells behave exactly as before.
+//! `gardend serve` and durable-less cells behave exactly as before.
 //!
 //! Snapshot layout under the durable dir:
 //!   {durable}/CURRENT          text file naming the live snapshot (e.g. "snap-000042")
@@ -44,12 +44,6 @@
 //! Snapshots are also built under a unique `.building-*` name and claimed with
 //! an atomic rename, sequence numbers are never reused, and a completeness
 //! check refuses to publish a snapshot missing top-level profile entries.
-
-// `flush`/`hydrate` and their helpers are only wired up by the headless
-// `gardend` bin. `flush_gate` is exercised by write paths in both flavors, so
-// the desktop build still pulls the module in but never calls the snapshot
-// entry points — silence the resulting dead-code noise there.
-#![cfg_attr(feature = "desktop", allow(dead_code))]
 
 use crate::cell_durability_trace::{
     elapsed_ms, next_store_slot_id, origin_from_location, tracing_enabled, DeferReason,
@@ -518,7 +512,7 @@ pub fn set_durable_dirs(profile_dir: PathBuf, durable_dir: PathBuf) {
 }
 
 /// Publish a strict write before its caller performs an external effect.
-/// Desktop profiles are already the durable ground. A headless cell without
+/// A process without
 /// registered durable dirs must fail closed, including during startup.
 pub fn flush_registered_for_strict_write() -> Result<(), String> {
     let Some(Some((profile_dir, durable_dir))) = DURABLE_DIRS.get() else {
@@ -2110,14 +2104,12 @@ pub fn durability_watermarks() -> DurabilityWatermarks {
 /// published to a durable dir behind the Gate A/B/C lease protocol) rather
 /// than the local profile dir itself.
 ///
-/// Headless builds (gardend cells) always answer `true`: even a cell booted
+/// gardend always answers `true`: even a cell booted
 /// without durable dirs configured, or serving in the window before
 /// [`set_durable_dirs`] runs, must be held to plane semantics — its pod-local
 /// disk is ephemeral, so a "durable" claim there that is not backed by a
 /// published snapshot would be false (fail-closed: such a cell simply never
-/// pays the claim). Desktop builds answer `true` only if something registered
-/// durable dirs; otherwise the local profile dir on the user's disk is the
-/// durable ground and there is no later publication step to await.
+/// pays the claim).
 pub fn durable_plane_semantics() -> bool {
     cfg!(feature = "headless") || DURABLE_DIRS.get().is_some_and(Option::is_some)
 }
@@ -3370,19 +3362,10 @@ pub fn boot_repair(
 }
 
 /// A ULID for the `.orphan-{ulid}/` quarantine directory name (spec §3.6).
-/// The `ulid` crate is an optional dependency pulled in only by the
-/// `headless` feature (`Cargo.toml`); the desktop feature set never touches
-/// this function in practice (durable mode never runs on desktop), but the
-/// non-headless arm must still exist so the crate type-checks under the
-/// default (desktop) feature set.
+/// `ulid` comes with the `headless` feature, which every build has; without it `garden-base` refuses to compile.
 #[cfg(feature = "headless")]
 fn new_orphan_ulid() -> String {
     ulid::Ulid::new().to_string()
-}
-
-#[cfg(not(feature = "headless"))]
-fn new_orphan_ulid() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// Remove the `.building-{seq:06}-e*` orphan left behind by a flush that

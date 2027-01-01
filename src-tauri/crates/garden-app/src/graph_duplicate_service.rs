@@ -109,7 +109,7 @@ async fn duplicate_graph_inner(
         return Err("source_graph_id and new_graph_id must differ".to_string());
     }
 
-    // Desktop and gardend both use the leased Rust room flush below as their
+    // The leased room flush below is the
     // source snapshot boundary.
     let coordinator = app
         .try_state::<crate::crdt_engine::persistence_coordinator::GraphPersistenceCoordinator>()
@@ -963,7 +963,7 @@ mod tests {
         assert!(!rewritten.contains("<urn:mnemosyne:local:graph:source-graph"));
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn concurrent_real_create_list_read_and_connect_observe_one_atomic_publication() {
         use crate::app_runtime::Manager;
@@ -1132,7 +1132,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn direct_document_save_waits_for_duplicate_source_snapshot_lease() {
         use crate::{
@@ -1263,7 +1263,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn reserved_target_directory_is_not_clobbered_by_create_or_duplicate() {
         use crate::graph_service::{create_graph_service, list_graphs_service, CreateGraphInput};
@@ -1342,7 +1342,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn every_staging_failure_is_invisible_even_when_recursive_cleanup_fails() {
         use crate::graph_service::{create_graph_service, list_graphs_service, CreateGraphInput};
@@ -1450,7 +1450,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn duplicate_hydrates_fresh_registry_hot_only_and_stale_cold_sidecars() {
         use crate::app_runtime::Manager;
@@ -1710,7 +1710,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "headless", not(feature = "desktop")))]
+    #[cfg(feature = "headless")]
     #[test]
     fn large_duplicate_blocking_body_allows_current_thread_runtime_progress() {
         use crate::graph_service::{create_graph_service, CreateGraphInput};

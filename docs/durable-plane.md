@@ -29,7 +29,7 @@ and later a journal watermark), and `Capture::stores` gives each backed-up store
 The hook sites in the engine's write paths are listed in `src-tauri/src/durable_plane/hooks.rs`. A journaled plane is
 **activated** for its profile once it has hydrated and replayed it (`PlaneSelection::hydrate_and_replay`); from then on
 every hook whose path lies under that profile reaches it (routing by path keeps several planes in one test process
-apart; the registry holds planes weakly). With no plane activated (the desktop app, `gardend serve`, a cell on the
+apart; the registry holds planes weakly). With no plane activated (`gardend serve`, a cell on the
 snapshot plane) every hook returns after one atomic load: nothing is allocated, looked up or awaited, a broadcast
 happens under the room's lock exactly as before, and a reply keeps the verdict it computed before the seam. What each
 hook does on a journaled plane, and the reply rules, are in [journal.md](journal.md), "What the write path does".
@@ -56,7 +56,7 @@ or secrets; neither hydrate writes them back.
 
 | `GARDEN_STORAGE` | `GARDEN_DURABLE_DIR` | Plane | Promise |
 |---|---|---|---|
-| unset | unset | none (desktop, `gardend serve`) | the local profile is the durable ground; nothing is hydrated, journaled or checkpointed |
+| unset | unset | none (`gardend serve`) | the local profile is the durable ground; nothing is hydrated, journaled or checkpointed |
 | unset | set | snapshot | a `CURRENT` pointer names one immutable `snap-*` directory; a write is durable once a published snapshot covers its epoch; the write lease fences publication (Gates A, B, C) |
 | `object` | unset | joined (object + journal) | a write is durable once the journal batch holding it has committed in the sink ([journal.md](journal.md)); checkpoints are manifests and content-addressed objects committed by a compare-and-set on a pointer ([object-plane.md](object-plane.md)) and only shorten replay. Incomplete configuration, or `GARDEN_DURABLE_DIR` set beside it, refuses to boot (exit code 2). See "The joined plane" below |
 | anything else | any | refused | gardend refuses to boot (exit code 2): a misspelling never runs a cell without a plane |
@@ -293,7 +293,7 @@ What it can rely on: `ready: true` means the graph is hydrated and replayed and 
 `starting` is working (watch `cell.boot` move); once `draining` it admits nothing new and will exit within the stop
 bounds; exit 0 means every acknowledged write is durable (in the journal, the checkpoint, or both), whatever
 `lastOutcome` says; `durable == head` with no `inProgress` checkpoint and `idle: true` is a cell that can be stopped
-with nothing to ship. The desktop app, `gardend serve` and a cell on the snapshot plane bind nothing early and their
+with nothing to ship. `gardend serve` and a cell on the snapshot plane bind nothing early and their
 `/health` is unchanged (plus the additive `activity` object).
 
 ## What a new plane must keep

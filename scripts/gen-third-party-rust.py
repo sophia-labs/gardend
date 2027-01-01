@@ -129,8 +129,8 @@ def render(rows: list) -> str:
         "engine** — the exact dependency closure of "
         "`cargo build --release --no-default-features --features headless "
         "--example gardend`, filtered to the `x86_64-unknown-linux-gnu` target "
-        "used by `Dockerfile.gardend`. It does **not** cover the desktop "
-        "(`--features desktop`) build, the `frontend/` npm dependency tree, or "
+        "used by `Dockerfile.gardend`. It does **not** cover the Mac app's window "
+        "(`shell/src-tauri`) or "
         "any Shrubbery-owned code — those are outside the public source-available "
         "boundary (see `docs/headless-engine.md`)."
     )
