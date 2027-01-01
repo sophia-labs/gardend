@@ -16,10 +16,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::{authored, capture_value_store_files, replace_value_store_files};
 use crate::app_error::{AppError, AppResult};
 use crate::app_runtime::AppHandle;
+use crate::crdt_engine::{flush_ops, rooms::Room};
 use crate::rdf_service::open_graph_store;
 
 pub(super) struct RebuildRollback {
@@ -39,6 +41,7 @@ struct Before {
     /// so on disk, from here on: both are untrue once its RDF is taken back, and
     /// would keep a page or a workspace that was behind from being repaired.
     since_ms: u64,
+    indexed_workspace: Option<(Arc<Room>, u64)>,
 }
 
 impl RebuildRollback {
@@ -56,6 +59,7 @@ impl RebuildRollback {
             since_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
             values: capture_value_store_files(graph_dir)?,
             quads: store.iter(),
+            indexed_workspace: flush_ops::indexed_workspace(app, graph_id),
         };
         note.write(graph_dir)?;
         Ok(Self {
@@ -103,7 +107,11 @@ impl RebuildRollback {
         .map_err(AppError::rdf)?;
         crate::cell_durability::mark_rdf_store_written(&store);
         crate::crdt_engine::projection_stamp::forget_stamps_since(&self.graph_dir, before.since_ms);
-        crate::crdt_engine::flush_ops::distrust_live_projections(&self.app, &self.graph_id);
+        flush_ops::distrust_live_projections(
+            &self.app,
+            &self.graph_id,
+            before.indexed_workspace.as_ref(),
+        );
         replace_value_store_files(&self.graph_dir, &before.values)?;
         if !self.keep_note {
             authored::RunningRebuild::forget(&self.graph_dir);

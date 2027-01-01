@@ -96,19 +96,39 @@ pub async fn complete_live_document_projections(app: &AppHandle, graph_id: &str)
     }
 }
 
+/// The graph's open workspace room and its epoch, if its index is up to date.
+pub fn indexed_workspace(app: &AppHandle, graph_id: &str) -> Option<(Arc<Room>, u64)> {
+    let key = format!("workspace:{graph_id}");
+    let rooms = app.state::<RoomRegistry>().ydoc_rooms_with_prefix(&key);
+    let (_, room) = rooms.into_iter().find(|(found, _)| *found == key)?;
+    let epoch = room.committed_projection_epoch();
+    room.projection_reaches(epoch).then_some((room, epoch))
+}
+
 /// The RDF a rebuild wrote was taken back, and every open room it marked
-/// projected is not: the pages, and the workspace, which the rebuild opens
-/// itself. A workspace whose index pass was still owed (a stopping cell leaves
-/// it to the next start) would otherwise count as indexed until it next changes.
-/// Reads repair the pages; the workspace gets its ordinary flush here.
-pub fn distrust_live_projections(app: &AppHandle, graph_id: &str) {
+/// projected is not. `indexed_before` is [`indexed_workspace`] from before the
+/// rebuild.
+///
+/// Reads repair the pages. The workspace gets its ordinary flush, unless its
+/// index was up to date and only the rebuild's own step has moved its epoch
+/// since: a flush advances the graph's revision. Without it, an index pass that
+/// a stopping cell left to the next start would count as done until the
+/// workspace next changes.
+pub fn distrust_live_projections(
+    app: &AppHandle,
+    graph_id: &str,
+    indexed_before: Option<&(Arc<Room>, u64)>,
+) {
     let registry = app.state::<RoomRegistry>();
     for (_, room) in registry.ydoc_rooms_with_prefix(&format!("doc:{graph_id}:")) {
         room.force_projection_rebuild();
     }
-    let workspace = format!("workspace:{graph_id}");
-    for (key, room) in registry.ydoc_rooms_with_prefix(&workspace) {
-        if key == workspace {
+    let key = format!("workspace:{graph_id}");
+    for (found, room) in registry.ydoc_rooms_with_prefix(&key) {
+        let as_before = indexed_before.is_some_and(|(before, epoch)| {
+            Arc::ptr_eq(before, &room) && room.committed_projection_epoch() <= epoch + 1
+        });
+        if found == key && !as_before {
             room.force_projection_rebuild();
             room.schedule_projection_flush(app.clone());
         }
