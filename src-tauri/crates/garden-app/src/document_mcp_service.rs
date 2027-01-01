@@ -88,12 +88,10 @@ fn finalize_document_list_bytes(
     }
 }
 
+/// The graph a call names, in either spelling and in the order the guards in
+/// front of the tools read them; empty when it names none.
 fn mcp_graph_id_argument(arguments: &serde_json::Value) -> String {
-    arguments
-        .get("graphId")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+    crate::mcp_utils::mcp_arg_string(arguments, &["graphId", "graph_id"]).unwrap_or_default()
 }
 
 /// Validate authored references against the document's actual block inventory.
@@ -441,9 +439,16 @@ mod tests {
     #[test]
     fn mcp_graph_id_argument_preserves_route_defaults() {
         assert_eq!(
-            mcp_graph_id_argument(&serde_json::json!({ "graph_id": "ignored" })),
-            ""
+            mcp_graph_id_argument(&serde_json::json!({ "graph_id": "graph-b" })),
+            "graph-b"
         );
+        assert_eq!(
+            mcp_graph_id_argument(
+                &serde_json::json!({ "graph_id": "graph-b", "graphId": "graph-a" })
+            ),
+            "graph-a"
+        );
+        assert_eq!(mcp_graph_id_argument(&serde_json::json!({})), "");
         assert_eq!(
             mcp_graph_id_argument(&serde_json::json!({ "graphId": "graph-a" })),
             "graph-a"

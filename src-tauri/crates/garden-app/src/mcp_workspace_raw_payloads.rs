@@ -17,12 +17,10 @@ pub fn move_folder_payload(arguments: &serde_json::Value, folder_id: String) -> 
     })
 }
 
+/// The graph a call names, in either spelling and in the order the guards in
+/// front of the tools read them; empty when it names none.
 pub fn mcp_raw_graph_id_argument(arguments: &serde_json::Value) -> String {
-    arguments
-        .get("graphId")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+    crate::mcp_utils::mcp_arg_string(arguments, &["graphId", "graph_id"]).unwrap_or_default()
 }
 
 pub fn create_document_payload(arguments: &serde_json::Value) -> serde_json::Value {
@@ -111,9 +109,16 @@ mod tests {
     #[test]
     fn raw_crdt_payload_helpers_preserve_route_defaults() {
         assert_eq!(
-            mcp_raw_graph_id_argument(&serde_json::json!({ "graph_id": "ignored" })),
-            ""
+            mcp_raw_graph_id_argument(&serde_json::json!({ "graph_id": "graph-b" })),
+            "graph-b"
         );
+        assert_eq!(
+            mcp_raw_graph_id_argument(
+                &serde_json::json!({ "graph_id": "graph-b", "graphId": "graph-a" })
+            ),
+            "graph-a"
+        );
+        assert_eq!(mcp_raw_graph_id_argument(&serde_json::json!({})), "");
         assert_eq!(
             create_document_payload(&serde_json::json!({})),
             serde_json::json!({
