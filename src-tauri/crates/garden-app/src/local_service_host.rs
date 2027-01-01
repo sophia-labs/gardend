@@ -4283,7 +4283,10 @@ mod supervision_tests {
             crate::storage::write_secret_json(&record_path, &record).unwrap();
             let said = end_orphan(&record_path, &fast_timing()).unwrap();
             assert!(said.contains("still runs"), "{said}");
-            assert!(!record_path.exists(), "the copy forgets what is not its own");
+            assert!(
+                !record_path.exists(),
+                "the copy forgets what is not its own"
+            );
             thread::sleep(Duration::from_millis(600));
             assert!(
                 heartbeat_age(&heartbeat).is_some_and(|age| age < Duration::from_millis(500)),
