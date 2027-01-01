@@ -77,6 +77,111 @@ async fn flush_document_under_lifecycle(
     Ok(())
 }
 
+/// Run the ordinary projection flush of every resident document room that is
+/// ahead of its record. A tail that is already running holds the room's flush
+/// lock and is waited for. Client frames do not wait for the caller's hot-write
+/// lease (`acquire_client_frame`), so a page can be ahead again right after
+/// this: the sweep looks again (`rebuild_document_as_it_stands`). A room that
+/// cannot be flushed keeps its queued flush and is only logged.
+pub async fn complete_live_document_projections(app: &AppHandle, graph_id: &str) {
+    let registry = app.state::<RoomRegistry>();
+    for (document_id, room) in document_rooms(&registry, &format!("doc:{graph_id}:"), None).await {
+        if let Err(error) = flush_document_under_lifecycle(app, graph_id, &document_id, &room).await
+        {
+            log::warn!(
+                "{graph_id}/{document_id}: projection not brought up to the room: {}",
+                String::from(error)
+            );
+        }
+    }
+}
+
+/// The graph's open workspace room and its epoch, if its index is up to date.
+pub fn indexed_workspace(app: &AppHandle, graph_id: &str) -> Option<(Arc<Room>, u64)> {
+    let key = format!("workspace:{graph_id}");
+    let rooms = app.state::<RoomRegistry>().ydoc_rooms_with_prefix(&key);
+    let (_, room) = rooms.into_iter().find(|(found, _)| *found == key)?;
+    let epoch = room.committed_projection_epoch();
+    room.projection_reaches(epoch).then_some((room, epoch))
+}
+
+/// The RDF a rebuild wrote was taken back, and every open room it marked
+/// projected is not. `indexed_before` is [`indexed_workspace`] from before the
+/// rebuild.
+///
+/// Reads repair the pages. The workspace gets its ordinary flush, unless its
+/// index was up to date and only the rebuild's own step has moved its epoch
+/// since: a flush advances the graph's revision. Without it, an index pass that
+/// a stopping cell left to the next start would count as done until the
+/// workspace next changes.
+pub fn distrust_live_projections(
+    app: &AppHandle,
+    graph_id: &str,
+    indexed_before: Option<&(Arc<Room>, u64)>,
+) {
+    let registry = app.state::<RoomRegistry>();
+    for (_, room) in registry.ydoc_rooms_with_prefix(&format!("doc:{graph_id}:")) {
+        room.force_projection_rebuild();
+    }
+    let key = format!("workspace:{graph_id}");
+    for (found, room) in registry.ydoc_rooms_with_prefix(&key) {
+        let as_before = indexed_before.is_some_and(|(before, epoch)| {
+            Arc::ptr_eq(before, &room) && room.committed_projection_epoch() <= epoch + 1
+        });
+        if found == key && !as_before {
+            room.force_projection_rebuild();
+            room.schedule_projection_flush(app.clone());
+        }
+    }
+}
+
+/// Rebuild one document's faces. A frame may land at any moment, and a page
+/// that is ahead of its record does not match it: then the page is flushed as
+/// usual and compared again. A record that differs from a page that did NOT
+/// move is still refused.
+async fn rebuild_document_as_it_stands(
+    app: &AppHandle,
+    graph_id: &str,
+    document_id: &str,
+    room: &Room,
+    resident: bool,
+    operation_id: &str,
+) -> Result<bool, String> {
+    const ATTEMPTS: usize = 8;
+    let registry = app.state::<RoomRegistry>();
+    let graph_dir = crate::graph_paths::existing_graph_dir(app, graph_id)?;
+    // A room opened for this sweep starts dirty by design.
+    let mut moved = resident && room.needs_projection_flush();
+    let mut attempt = 1;
+    loop {
+        if moved {
+            flush_document_under_lifecycle(app, graph_id, document_id, room)
+                .await
+                .map_err(String::from)?;
+        }
+        room.force_projection_rebuild();
+        let forced = room.committed_projection_epoch();
+        let title = live_workspace_title(&registry, graph_id, document_id)
+            .await
+            .or_else(|| stored_document_title(&graph_dir, document_id))
+            .unwrap_or_else(|| "Untitled".to_string());
+        let rebuilt = super::document_ops::rebuild_room_document_projection(
+            app,
+            graph_id,
+            document_id,
+            &title,
+            room,
+            operation_id,
+        )
+        .await;
+        moved = room.committed_projection_epoch() > forced;
+        if rebuilt.is_ok() || !moved || attempt == ATTEMPTS {
+            return rebuilt;
+        }
+        attempt += 1;
+    }
+}
+
 /// What one read fence did, counted per call. Cheap plain integers: they are
 /// always kept (the test hook reads them) and only copied onto the `read.fence`
 /// span when telemetry is on.
@@ -1296,20 +1401,8 @@ pub async fn rebuild_all_ydoc_projections(
             registry.evict_room(&format!("{prefix}{document_id}"));
             continue;
         }
-        room.force_projection_rebuild();
-        let title = live_workspace_title(&registry, graph_id, &document_id)
-            .await
-            .or_else(|| stored_document_title(graph_dir, &document_id))
-            .unwrap_or_else(|| "Untitled".to_string());
-        if super::document_ops::rebuild_room_document_projection(
-            app,
-            graph_id,
-            &document_id,
-            &title,
-            &room,
-            operation_id,
-        )
-        .await?
+        if rebuild_document_as_it_stands(app, graph_id, &document_id, &room, true, operation_id)
+            .await?
         {
             documents_rebuilt.push(document_id);
         }
@@ -1326,20 +1419,9 @@ pub async fn rebuild_all_ydoc_projections(
         }
         let room_key = format!("{prefix}{document_id}");
         let room = registry.get_or_create(&room_key, state_path).await?;
-        room.force_projection_rebuild();
-        let title = live_workspace_title(&registry, graph_id, &document_id)
-            .await
-            .or_else(|| stored_document_title(graph_dir, &document_id))
-            .unwrap_or_else(|| "Untitled".to_string());
-        let rebuild_result = super::document_ops::rebuild_room_document_projection(
-            app,
-            graph_id,
-            &document_id,
-            &title,
-            &room,
-            operation_id,
-        )
-        .await;
+        let rebuild_result =
+            rebuild_document_as_it_stands(app, graph_id, &document_id, &room, false, operation_id)
+                .await;
         drop(room);
         registry.evict_room(&room_key);
         if rebuild_result? {

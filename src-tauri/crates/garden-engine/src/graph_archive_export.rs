@@ -902,7 +902,7 @@ fn inline_ydoc(record: &DocumentRecord) -> Result<Vec<u8>, GraphArchiveExportErr
 /// Whether a record holds content of its own: text, blocks, markup, or a
 /// tree with anything under its root. (A page that came from an archive
 /// empty has a tree, with an empty root: that is no content.)
-fn record_has_content(record: &DocumentRecord) -> bool {
+pub(crate) fn record_has_content(record: &DocumentRecord) -> bool {
     !record.blocks.is_empty()
         || !record.body.trim().is_empty()
         || !record.tiptap_xml.trim().is_empty()
