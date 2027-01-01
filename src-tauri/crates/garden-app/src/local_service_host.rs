@@ -1146,6 +1146,9 @@ impl LocalServiceHost {
         std::fs::create_dir_all(&data_dir)
             .map_err(|error| format!("create {service_id} service data dir: {error}"))?;
         let mut secrets = read_service_env_file(&shared_service_env_file(&profile))?;
+        crate::local_provider_keys::add_keys_for_service(&profile, &mut secrets, |name| {
+            manifest.env.iter().any(|(entry, _)| entry == name) || std::env::var_os(name).is_some()
+        });
         secrets.extend(read_service_env_file(&service_env_file(
             &profile, service_id,
         ))?);

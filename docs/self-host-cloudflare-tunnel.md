@@ -445,7 +445,7 @@ gardend chat key set --profile ~/sophia
 ```
 
 It asks for the key, keeps it in `~/sophia/services.env` (readable only by you) and restarts chat. To remove it:
-`gardend chat key clear --profile ~/sophia`.
+`gardend chat key clear --profile ~/sophia`. Settings, Model keys does both too.
 
 Open Sophia: the chat panel is on the right.
 

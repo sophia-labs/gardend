@@ -293,6 +293,15 @@ gardend chat key set < key.txt                    = service env set OPENROUTER_A
 gardend chat key clear
 ```
 
+The owner can do the same for a provider's key in Settings, Model keys (the
+tools `model_keys`, `model_key_set` and `model_key_remove` on `/control/mcp`,
+for the owner's key alone; they say whether a key is set and where from, never
+the key). gardend's own calls read a key from `SOPHIA_<PROVIDER>_API_KEY` in
+its environment, then `services.env`, then the macOS Keychain (service
+`dev.sophia.garden`; `GARDEN_KEYCHAIN_SERVICE` names another, or `off`), then
+the old desktop app's `provider-keys.json`. A service gets it by the same order
+without the Keychain.
+
 Values come from standard input (or are pasted when asked), never from the
 command line. When a gardend serves the profile, the running services the
 change reaches are restarted through its API so it takes effect at once.

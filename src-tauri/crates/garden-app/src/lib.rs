@@ -135,7 +135,10 @@ pub use garden_engine::graph_archive_export;
 pub use garden_engine::graph_backup;
 #[cfg(test)]
 mod graph_archive_export_tests;
+// What came over from the old desktop app, through the real router.
 pub mod graph_catalog_projection;
+#[cfg(all(test, not(feature = "desktop")))]
+mod one_app_tests;
 #[doc(hidden)]
 pub use garden_engine::graph_catalog_store;
 pub mod graph_duplicate_service;
@@ -215,9 +218,15 @@ pub mod loopback_scopes;
 pub mod loopback_self_host;
 // Service settings on the control plane share `gardend service`'s own code, which is gardend's alone.
 #[cfg(not(feature = "desktop"))]
+pub mod example_graph;
+#[cfg(not(feature = "desktop"))]
 pub mod loopback_service_settings;
 pub mod loopback_session_door;
 pub mod loopback_state;
+#[cfg(not(feature = "desktop"))]
+pub mod model_keys_tools;
+pub mod old_app;
+pub mod old_chats;
 #[doc(hidden)]
 pub use garden_engine::loopback_system_scopes;
 #[doc(hidden)]

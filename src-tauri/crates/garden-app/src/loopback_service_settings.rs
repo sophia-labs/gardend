@@ -25,7 +25,7 @@ pub struct SettingsError {
     pub message: String,
 }
 
-fn refuse(reason: &'static str, message: impl Into<String>) -> SettingsError {
+pub fn refuse(reason: &'static str, message: impl Into<String>) -> SettingsError {
     SettingsError {
         code: -32602,
         reason,
@@ -196,7 +196,10 @@ fn is_running(state: &LoopbackState, service_id: &str) -> bool {
 }
 
 /// Stop and start each running service named, so it reads what changed.
-fn restart_running(state: &LoopbackState, ids: impl IntoIterator<Item = String>) -> Vec<String> {
+pub fn restart_running(
+    state: &LoopbackState,
+    ids: impl IntoIterator<Item = String>,
+) -> Vec<String> {
     let mut restarted = Vec::new();
     for id in ids {
         if !is_running(state, &id) {
