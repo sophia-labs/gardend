@@ -2,20 +2,23 @@
 # build-app.sh: build Sophia.app, self-hosted Sophia in a native window, with everything it runs inside it.
 #
 #   shell/build-app.sh --gardend <bin> --shrubbery <dir> --vehicle <dir> --choreograph <dir> [--install]
-#   shell/build-app.sh --only ui|services --shrubbery <dir> | --vehicle <dir> --choreograph <dir>
+#   shell/build-app.sh --only ui --shrubbery <dir>
+#   shell/build-app.sh --only services --vehicle <dir> --choreograph <dir> [--shrubbery <dir>]
 #
 # What goes in (Contents/Resources unless said):
 #   MacOS/gardend      the engine (`--gardend`; `scripts/buildbox app` builds it warm and passes it)
 #   ui/                Shrubbery's self-host build (`pnpm build:selfhost` in --shrubbery)
 #   services/vehicle/  chat (vehicle's ts/scripts/build-service.mjs in --vehicle)
 #   services/choreograph/  Sophia Compute (deploy/build-gardend-service.mjs in --choreograph, this Mac's libSQL only)
-#   node/bin/node      the Node.js both run on, 22.19 or later and self-contained (an official build, not Homebrew's):
+#   services/zotero/   reads the Zotero on this Mac (apps/organism/services/zotero in --shrubbery; nothing to build)
+#   node/bin/node      the Node.js they run on, 22.19 or later and self-contained (an official build, not Homebrew's):
 #                      `--node`, else the `node` on PATH, else the newest from mise or nvm
 #   lib/libpdfium.dylib  pdfium for reading scans: `--pdfium`, else GARDEN_PDFIUM_LIB, else pypdfium2's, if found
 #
 # --install puts the app in ~/Applications (quitting a running Sophia first, so its gardend flushes and stops), keeping
 # the one before as ~/.cache/gardend-buildbox/Sophia.prev.app. --only ui|services rebuilds that part into the INSTALLED
 # app and re-signs it, without bundling: reload the window (Cmd-R) for a UI, quit and reopen Sophia for services.
+# Services it does not rebuild stay in the installed app as they are; Zotero's is one unless --shrubbery is given.
 #
 # The UI and the engine must come from the same moment: a Shrubbery newer than its gardend can fail to sync.
 set -euo pipefail
@@ -56,10 +59,23 @@ stage_ui() {
 stage_services() {
   [[ -f $VEHICLE/ts/scripts/build-service.mjs ]] || die "--vehicle must be a vehicle checkout"
   [[ -f $CHOREOGRAPH/deploy/build-gardend-service.mjs ]] || die "--choreograph must be a Choreograph checkout"
-  rm -rf "$1/services" && mkdir -p "$1/services"
+  rm -rf "$1/services/vehicle" "$1/services/choreograph" && mkdir -p "$1/services"
   say "services: vehicle $(git -C "$VEHICLE" rev-parse --short HEAD), choreograph $(git -C "$CHOREOGRAPH" rev-parse --short HEAD)"
   (cd "$VEHICLE/ts" && node scripts/build-service.mjs "$1/services/vehicle") </dev/null >"$CACHE/app-vehicle.log" 2>&1 || { tail -n 30 "$CACHE/app-vehicle.log" >&2; die "vehicle build failed"; }
   (cd "$CHOREOGRAPH" && node deploy/build-gardend-service.mjs "$1/services/choreograph" --natives host) </dev/null >"$CACHE/app-choreograph.log" 2>&1 || { tail -n 30 "$CACHE/app-choreograph.log" >&2; die "choreograph build failed"; }
+  [[ -z $SHRUBBERY ]] || stage_zotero "$1"
+}
+
+# Plain files of Shrubbery's, which has the pages that use them. One from before it had Zotero still makes an app.
+stage_zotero() {
+  local from=$SHRUBBERY/apps/organism/services/zotero
+  if [[ ! -f $from/service.json || ! -f $from/main.mjs ]]; then
+    say "zotero: none in $SHRUBBERY; the app will say it has no Zotero connection"
+    return 0
+  fi
+  say "zotero: $(git -C "$SHRUBBERY" rev-parse --short HEAD)"
+  rm -rf "$1/services/zotero" && mkdir -p "$1/services/zotero"
+  cp "$from/service.json" "$from/main.mjs" "$1/services/zotero/"
 }
 
 # A Node.js that runs on its own: official builds link only the system's libraries; Homebrew's needs its libnode and more.

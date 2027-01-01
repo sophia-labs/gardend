@@ -1,8 +1,9 @@
 # Sophia (the app)
 
 Self-hosted Sophia in a native window, with everything it runs inside it: the `gardend` engine, the Shrubbery UI, chat
-(the Vehicle) and Sophia Compute (Choreograph), and the Node.js those two run on. Open it and it is Sophia on this Mac,
-as `gardend serve` gives it, on http://127.0.0.1:7674 (a link opened in a browser works too while the app runs).
+(the Vehicle), Sophia Compute (Choreograph) and the Zotero connection, and the Node.js those run on. Open it and it is
+Sophia on this Mac, as `gardend serve` gives it, on http://127.0.0.1:7674 (a link opened in a browser works too while the
+app runs).
 
 - **This Mac** (the default): the app starts `gardend serve` and opens its link. Data lives in gardend's own default
   folder, `~/Library/Application Support/Sophia`, unless the one line of
@@ -17,7 +18,9 @@ kept). Links to other sites open in your browser; downloads go to ~/Downloads. *
 
 Chat needs a model key: `gardend chat key set --profile <folder>` (the app's `Contents/MacOS/gardend` will do), or the
 chat panel's own prompt. Sophia Compute is off until you enable it: `gardend service enable choreograph --profile
-<folder>`. Reading scans needs Tesseract on this Mac (`brew install tesseract`); pdfium is in the app.
+<folder>`. Zotero needs nothing here: its service comes with the app and reads the Zotero on this Mac while that is open
+(Settings, Zotero says how it is). Reading scans needs Tesseract on this Mac (`brew install tesseract`); pdfium is in
+the app.
 
 ## Build
 
@@ -26,7 +29,8 @@ With the buildbox (`scripts/buildbox`, one warm build of gardend per Garden line
 ```sh
 scripts/buildbox app --install --shrubbery ../shrubbery --vehicle ../vehicle --choreograph ../choreograph
 scripts/buildbox app --only ui --shrubbery ../shrubbery        # just the UI, into the installed app: then Cmd-R
-scripts/buildbox app --only services --vehicle ../vehicle --choreograph ../choreograph   # then quit and reopen
+scripts/buildbox app --only services --vehicle ../vehicle --choreograph ../choreograph   # then quit and reopen;
+                                                               # with --shrubbery too, Zotero's service as well
 ```
 
 (`BUILDBOX_SHRUBBERY`, `BUILDBOX_VEHICLE` and `BUILDBOX_CHOREOGRAPH` save typing the paths.) `shell/build-app.sh --help`
