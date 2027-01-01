@@ -174,6 +174,7 @@ impl Merge {
 pub(super) enum Quads<'a> {
     Stored(DecodingQuadIterator<'a>),
     Merged(Box<Scan<'a>>),
+    Deferred(Box<dyn Iterator<Item = Result<EncodedQuad, StorageError>> + 'a>),
 }
 
 impl Iterator for Quads<'_> {
@@ -183,6 +184,7 @@ impl Iterator for Quads<'_> {
         match self {
             Self::Stored(quads) => quads.next(),
             Self::Merged(scan) => scan.next(),
+            Self::Deferred(scan) => scan.next(),
         }
     }
 }

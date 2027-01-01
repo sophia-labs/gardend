@@ -67,6 +67,86 @@ fn no_fallback() -> Answer {
 }
 
 #[test]
+fn selective_count_starts_with_the_smaller_graph_but_preserves_the_join() {
+    let (dir, store) = fixture(256);
+    put(
+        &store,
+        r#"
+        GRAPH <urn:checked> {
+            <urn:x1> <urn:p> "Línea 1"@es .
+            <urn:x2> <urn:p> "mismatch" .
+            <urn:x3> <urn:p> "Línea 3"@es .
+        }
+        GRAPH <urn:labels> {
+            <urn:x1> <urn:tag> "a", "b" .
+            <urn:x2> <urn:tag> "b" .
+            <urn:x3> <urn:tag> "a" .
+        }
+    "#,
+    );
+    let query = "SELECT ?tag (COUNT(*) AS ?n) WHERE {
+        GRAPH <urn:a> { ?s <urn:p> ?v }
+        GRAPH <urn:labels> { ?s <urn:tag> ?tag }
+        GRAPH <urn:checked> { ?s <urn:p> ?v }
+    } GROUP BY ?tag ORDER BY ?tag";
+    let token = CancellationToken::new();
+    fn parse(q: &str) -> spargebra::Query {
+        crate::named_graph_algebra::parse(q).unwrap()
+    }
+    let mut planned = parse(query);
+    // No COUNT replacement. Only the internal order of the join changes.
+    assert!(!reduce_counts(&store, &mut planned, query.len(), &token).unwrap());
+    let order = planned.to_string();
+    assert!(order.find("urn:checked").unwrap() < order.find("urn:a").unwrap());
+    for q in [
+        query.to_string(),
+        query.replace("urn:checked", "urn:empty"),
+        query.replace("COUNT(*)", "COUNT(?v)"),
+        query.replace("?s <urn:p> ?v", "?s <urn:p> ?unused"),
+    ] {
+        let reference = execute_sparql_query(&store, &q).unwrap();
+        let result = execute_sparql_query_capped_with_control(
+            &store,
+            &q,
+            100,
+            0,
+            CancellationToken::new(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(reference.rows, result.rows, "{q}");
+    }
+    for q in [
+        query.replace("WHERE", "FROM NAMED <urn:a> WHERE"),
+        query.replace("COUNT(*)", "COUNT(DISTINCT ?s)"),
+        query.replace(
+            "GRAPH <urn:checked> { ?s <urn:p> ?v }",
+            "OPTIONAL { GRAPH <urn:checked> { ?s <urn:p> ?v } }",
+        ),
+        query.replace("GRAPH <urn:checked>", "GRAPH ?g"),
+        query.replace("?s <urn:tag>", "?other <urn:tag>"),
+        query
+            .replace("urn:checked", "urn:a")
+            .replace("urn:labels", "urn:a")
+            .replace("urn:tag", "urn:p"),
+    ] {
+        let mut parsed = parse(&q);
+        let before = parsed.to_string();
+        assert!(!reduce_counts(&store, &mut parsed, q.len(), &token).unwrap());
+        assert_eq!(parsed.to_string(), before);
+    }
+    token.cancel();
+    let mut interrupted = parse(query);
+    // The parser generates fresh internal variables for each aggregate.
+    let before = interrupted.to_string();
+    assert!(reduce_counts(&store, &mut interrupted, query.len(), &token)
+        .unwrap_err()
+        .contains("cancelled"));
+    assert_eq!(interrupted.to_string(), before);
+    evict_graph_store(dir.path()).unwrap();
+}
+
+#[test]
 fn only_independent_named_graph_patterns_can_seek() {
     for query in [
         A,

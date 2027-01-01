@@ -105,6 +105,56 @@ fn stays_inside(url: &Url) -> bool {
     }
 }
 
+/// Commands from the page's own right-click menu (Shrubbery `page-menu.ts`): `sophia-shell:<command>?<key>`, read from
+/// a navigation that is then refused. The key is made at each launch and given to the main frame only, so a framed
+/// document (an HTML artifact, say) cannot paste the clipboard into itself or open the inspector.
+const COMMAND_SCHEME: &str = "sophia-shell";
+
+fn new_command_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // Each RandomState is keyed by the operating system's random numbers.
+    let word = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", word(), word())
+}
+
+fn command_from(url: &Url, key: &str) -> Option<String> {
+    (url.scheme() == COMMAND_SCHEME && url.query() == Some(key)).then(|| url.path().to_owned())
+}
+
+fn run_command(app: &AppHandle, command: String) {
+    let Some(window) = main_window(app) else { return };
+    // Not from inside the web view's own navigation callback.
+    std::thread::spawn(move || {
+        if command == "inspect" {
+            window.open_devtools();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2::{
+                class, msg_send,
+                runtime::{AnyObject, Bool},
+                sel,
+            };
+            let action = match command.as_str() {
+                "cut" => sel!(cut:),
+                "copy" => sel!(copy:),
+                "paste" => sel!(paste:),
+                "paste-plain" => sel!(pasteAsPlainText:),
+                "select-all" => sel!(selectAll:),
+                _ => return,
+            };
+            // The same actions the Edit menu sends. NSApplication asks the web view first whether it has the action.
+            let _ = window.with_webview(move |webview| unsafe {
+                let view = webview.inner() as *mut AnyObject;
+                let none: *mut AnyObject = std::ptr::null_mut();
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let _: Bool = msg_send![app, sendAction: action, to: view, from: none];
+            });
+        }
+    });
+}
+
 fn open_elsewhere(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "http" | "https" | "mailto") {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
@@ -115,10 +165,14 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
 
-fn title(place: Place) -> &'static str {
+/// The local place's name: this Mac, or this computer elsewhere.
+const THIS_COMPUTER: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This Computer" };
+
+fn title(place: Place) -> String {
+    let app_name = if cfg!(debug_assertions) { "Sophia Dev" } else { "Sophia" };
     match place {
-        Place::Hosted => "Sophia",
-        Place::Local => "Sophia · This Mac",
+        Place::Hosted => app_name.to_string(),
+        Place::Local => format!("{app_name} · {THIS_COMPUTER}"),
     }
 }
 
@@ -138,7 +192,7 @@ fn go_to(app: &AppHandle, place: Place) {
         }
     }
     if let Some(window) = main_window(app) {
-        let _ = window.set_title(title(place));
+        let _ = window.set_title(&title(place));
         let _ = window.navigate(home(app, place));
     }
     if place == Place::Local {
@@ -155,10 +209,16 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Place",
         true,
         &[
-            &CheckMenuItem::with_id(app, "place-local", "This Mac", true, place == Place::Local, None::<&str>)?,
+            &CheckMenuItem::with_id(app, "place-local", THIS_COMPUTER, true, place == Place::Local, None::<&str>)?,
             &CheckMenuItem::with_id(app, "place-hosted", format!("Hosted ({host})"), true, place == Place::Hosted, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "local-folder", "Show Local Data in Finder", true, None::<&str>)?,
+            &MenuItem::with_id(
+                app,
+                "local-folder",
+                if cfg!(target_os = "macos") { "Show Local Data in Finder" } else { "Show Local Data" },
+                true,
+                None::<&str>,
+            )?,
             &MenuItem::with_id(app, "local-log", "Show Log", true, None::<&str>)?,
         ],
     )?;
@@ -167,8 +227,8 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Go",
         true,
         &[
-            &MenuItem::with_id(app, "back", "Back", true, Some("CmdOrCtrl+["))?,
-            &MenuItem::with_id(app, "forward", "Forward", true, Some("CmdOrCtrl+]"))?,
+            &MenuItem::with_id(app, "back", "Back", true, Some(if cfg!(windows) { "Alt+Left" } else { "CmdOrCtrl+[" }))?,
+            &MenuItem::with_id(app, "forward", "Forward", true, Some(if cfg!(windows) { "Alt+Right" } else { "CmdOrCtrl+]" }))?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "home", "Home", true, Some("CmdOrCtrl+Shift+H"))?,
             &MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?,
@@ -204,10 +264,14 @@ fn main() {
                     }
                 }
                 "back" => {
-                    let _ = window.map(|w| w.eval("history.back()"));
+                    let _ = window.map(|w| w.eval(
+                        "if (window.dispatchEvent(new CustomEvent('sophia-history', {detail:'back', cancelable:true}))) history.back()"
+                    ));
                 }
                 "forward" => {
-                    let _ = window.map(|w| w.eval("history.forward()"));
+                    let _ = window.map(|w| w.eval(
+                        "if (window.dispatchEvent(new CustomEvent('sophia-history', {detail:'forward', cancelable:true}))) history.forward()"
+                    ));
                 }
                 "reload" => {
                     let _ = window.map(|w| w.eval("location.reload()"));
@@ -233,15 +297,27 @@ fn main() {
                 Place::Local => WebviewUrl::App("index.html".into()),
             };
             let (nav_app, pop_app) = (handle.clone(), handle.clone());
+            let command_key = new_command_key();
+            let popup_key = command_key.clone();
             WebviewWindowBuilder::new(app, "main", start)
                 .title(title(place))
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(420.0, 360.0)
                 .devtools(true)
+                .initialization_script(format!(
+                    "if (window === window.top) window.__SOPHIA_SHELL__ = Object.freeze({{ key: '{command_key}', windows: {} }});",
+                    cfg!(windows)
+                ))
                 // Files dropped on the window go to the page (an import, the Files canvas), not to Tauri.
                 .disable_drag_drop_handler()
                 // Another site never replaces the place: it opens in the default browser.
                 .on_navigation(move |url| {
+                    if url.scheme() == COMMAND_SCHEME {
+                        if let Some(command) = command_from(url, &command_key) {
+                            run_command(&nav_app, command);
+                        }
+                        return false;
+                    }
                     let inside = stays_inside(url);
                     if !inside {
                         open_elsewhere(&nav_app, url);
@@ -250,6 +326,14 @@ fn main() {
                 })
                 // window.open and target=_blank: the place's own pages load here, other sites in the browser.
                 .on_new_window(move |url, _features| {
+                    // WebView2 sends frame navigations to a separate handler.
+                    // Inspect uses a new-window request that never opens a tab.
+                    if url.scheme() == COMMAND_SCHEME {
+                        if command_from(&url, &popup_key).as_deref() == Some("inspect") {
+                            run_command(&pop_app, "inspect".into());
+                        }
+                        return NewWindowResponse::Deny;
+                    }
                     if stays_inside(&url) {
                         if let Some(window) = main_window(&pop_app) {
                             let _ = window.navigate(url);
@@ -291,4 +375,21 @@ fn unique(path: std::path::PathBuf) -> std::path::PathBuf {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("download").to_owned();
     let ext = path.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
     (2..).map(|n| path.with_file_name(format!("{stem} {n}{ext}"))).find(|p| !p.exists()).expect("a free name")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_needs_the_key_of_this_launch() {
+        let key = new_command_key();
+        assert_eq!(key.len(), 32);
+        assert_ne!(key, new_command_key());
+        let at = |text: String| Url::parse(&text).expect("parses");
+        assert_eq!(command_from(&at(format!("sophia-shell:inspect?{key}")), &key).as_deref(), Some("inspect"));
+        assert_eq!(command_from(&at("sophia-shell:paste".into()), &key), None);
+        assert_eq!(command_from(&at("sophia-shell:paste?guess".into()), &key), None);
+        assert_eq!(command_from(&at(format!("https://example.com/paste?{key}")), &key), None);
+    }
 }

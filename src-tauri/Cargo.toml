@@ -172,6 +172,7 @@ tower = { version = "0.5", features = ["util"] }
 rsa = "0.9"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 objc2 = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 # macOS Keychain lookup for provider API keys (local_provider_keys::resolve_provider_key).
 # Already in the lock via the TLS stack; declared directly for the passwords API.
 security-framework = "3"

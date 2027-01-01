@@ -178,6 +178,11 @@ pub fn read_graph_record(app: &AppHandle, graph_id: &str) -> AppResult<(PathBuf,
         return Err(AppError::not_found(format!("graph not found: {graph_id}")));
     }
     let mut graph = read_json::<GraphRecord>(&graph_path).map_err(AppError::storage)?;
+    // Reject aliases before populating the catalog. Windows paths can
+    // resolve successfully even when the requested graph ID differs.
+    if graph.graph_id != graph_id {
+        return Err(AppError::not_found(format!("graph not found: {graph_id}")));
+    }
     // Wherever an older engine said it was: the graph is the folder it was
     // read from.
     graph.local_path = ".".to_string();
@@ -207,7 +212,7 @@ pub fn read_graph_record_no_heal(
     }
     let mut graph = read_json::<GraphRecord>(&graph_path)?;
     graph.local_path = ".".to_string();
-    if graph.status == GRAPH_STATUS_DELETED {
+    if graph.graph_id != graph_id || graph.status == GRAPH_STATUS_DELETED {
         return Err(AppError::not_found(format!("graph not found: {graph_id}")));
     }
     Ok((graph_dir, graph))

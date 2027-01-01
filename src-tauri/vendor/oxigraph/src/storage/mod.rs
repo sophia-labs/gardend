@@ -105,6 +105,22 @@ impl Storage {
         }
     }
 
+    pub fn len(&self) -> Result<usize, StorageError> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => storage.len(),
+            StorageKind::Memory(_) => self.snapshot().len(),
+        }
+    }
+
+    pub fn cached_len(&self) -> Option<usize> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageKind::RocksDb(storage) => storage.cached_len(),
+            StorageKind::Memory(_) => None,
+        }
+    }
+
     pub fn snapshot(&self) -> StorageReader<'static> {
         StorageReader {
             kind: match &self.kind {

@@ -2228,6 +2228,32 @@ async fn wait_for_shutdown_signal() {
 
 #[cfg(all(not(feature = "desktop"), not(unix)))]
 async fn wait_for_shutdown_signal() {
+    // The Windows desktop shell has no console for Ctrl-C. Closing its private
+    // pipe requests the same drain and flush. Consume EOF once, so the second
+    // wait (to hurry shutdown) still needs an independent signal.
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static PIPE_CLAIMED: AtomicBool = AtomicBool::new(false);
+        if std::env::var("GARDEND_SHUTDOWN_ON_STDIN_EOF").as_deref() == Ok("1")
+            && !PIPE_CLAIMED.swap(true, Ordering::SeqCst)
+        {
+            let (closed, received) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                let _ = closed.send(());
+            });
+            tokio::select! {
+                _ = received => log::info!("desktop pipe closed, beginning shutdown"),
+                result = tokio::signal::ctrl_c() => {
+                    if let Err(error) = result {
+                        log::error!("ctrl_c listener failed: {error}");
+                    }
+                }
+            }
+            return;
+        }
+    }
     if let Err(error) = tokio::signal::ctrl_c().await {
         log::error!("ctrl_c listener failed: {error}");
     }

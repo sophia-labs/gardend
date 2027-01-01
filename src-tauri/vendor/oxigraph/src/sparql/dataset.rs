@@ -21,15 +21,49 @@ use std::sync::Arc;
 pub struct DatasetView<'a> {
     reader: Rc<StorageReader<'a>>,
     pub(super) merge: Option<Rc<Merge>>,
+    defer_named_ranges: bool,
     dictionary: ReadDictionary,
     extra: RefCell<HashMap<StrHash, String, BuildHasherDefault<StrHashHasher>>>,
 }
 
 impl<'a> DatasetView<'a> {
+    pub(super) fn for_query(
+        reader: StorageReader<'a>,
+        query: &spargebra::Query,
+        dataset: &super::QueryDataset,
+    ) -> Self {
+        use spargebra::algebra::GraphPattern;
+        let mut view = Self::new(reader);
+        // Explicit datasets can contain thousands of named graphs. The
+        // evaluator constructs all their iterators up front, even at LIMIT
+        // 1. Open each physical range only when iteration reaches it.
+        view.defer_named_ranges = dataset
+            .available_named_graphs()
+            .is_some_and(|graphs| graphs.len() > 32);
+        if let spargebra::Query::Select { pattern, .. } = query {
+            let mut outer = pattern;
+            loop {
+                match outer {
+                    GraphPattern::Slice { inner, .. }
+                    | GraphPattern::Project { inner, .. }
+                    | GraphPattern::Distinct { inner }
+                    | GraphPattern::Reduced { inner } => outer = inner,
+                    GraphPattern::OrderBy { .. } => {
+                        view.dictionary.for_ordering();
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        view
+    }
+
     pub fn new(reader: StorageReader<'a>) -> Self {
         Self {
             reader: Rc::new(reader),
             merge: None,
+            defer_named_ranges: false,
             dictionary: ReadDictionary::default(),
             extra: RefCell::new(HashMap::default()),
         }
@@ -58,6 +92,20 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         let quads = match (&self.merge, graph_name) {
             (Some(merge), Some(None)) => {
                 Quads::Merged(merge.scan(&self.reader, subject, predicate, object))
+            }
+            (_, Some(Some(graph))) if self.defer_named_ranges => {
+                let reader = Rc::clone(&self.reader);
+                let (s, p, o, g) = (
+                    subject.cloned(),
+                    predicate.cloned(),
+                    object.cloned(),
+                    graph.clone(),
+                );
+                let scan = std::iter::once_with(move || {
+                    reader.quads_for_pattern(s.as_ref(), p.as_ref(), o.as_ref(), Some(&g))
+                })
+                .flatten();
+                Quads::Deferred(Box::new(scan))
             }
             _ => Quads::Stored(self.reader.quads_for_pattern(
                 subject,

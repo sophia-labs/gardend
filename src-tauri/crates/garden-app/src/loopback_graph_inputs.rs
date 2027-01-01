@@ -117,6 +117,13 @@ pub(super) struct HostedGraphListQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum VizSample {
+    Lexical,
+    Connected,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct HostedWorkspaceVizQuery {
     #[serde(default, alias = "wait_ms")]
@@ -125,6 +132,8 @@ pub(super) struct HostedWorkspaceVizQuery {
     pub(super) limit_nodes: Option<usize>,
     #[serde(default, alias = "limit_edges")]
     pub(super) limit_edges: Option<usize>,
+    #[serde(default)]
+    pub(super) sample: Option<VizSample>,
 }
 
 #[cfg(test)]
@@ -214,5 +223,18 @@ mod tests {
         assert_eq!(viz.wait_ms, Some(10));
         assert_eq!(viz.limit_nodes, Some(20));
         assert_eq!(viz.limit_edges, Some(30));
+        assert!(viz.sample.is_none());
+        let connected = serde_json::from_value::<HostedWorkspaceVizQuery>(serde_json::json!({
+            "limitNodes": 20, "sample": "connected",
+        }))
+        .unwrap();
+        assert_eq!(connected.limit_nodes, Some(20));
+        assert!(matches!(connected.sample, Some(VizSample::Connected)));
+        assert!(
+            serde_json::from_value::<HostedWorkspaceVizQuery>(serde_json::json!({
+                "sample": "unknown",
+            }))
+            .is_err()
+        );
     }
 }

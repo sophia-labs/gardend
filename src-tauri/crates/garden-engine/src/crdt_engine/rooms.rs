@@ -2977,10 +2977,14 @@ async fn run_projection_flush_inner(
                 // drain. Leave the workspace dirty. Shutdown seals the Y.Doc
                 // and its journal, and a hydrated room requires projection.
                 // Never drop an admitted operation or a retry on a live plane.
-                if room
-                    .upgrade()
-                    .and_then(|room| crate::durable_plane::hooks::plane_for(&room.state_path))
-                    .is_some_and(|plane| plane.is_stopping())
+                // Without a plane the process lifecycle says so: once its sockets are closed a
+                // draining cell refuses this flush every time.
+                if crate::cell_lifecycle::process_lifecycle()
+                    .is_some_and(|lifecycle| lifecycle.is_draining())
+                    || room
+                        .upgrade()
+                        .and_then(|room| crate::durable_plane::hooks::plane_for(&room.state_path))
+                        .is_some_and(|plane| plane.is_stopping())
                 {
                     log::info!(
                         "workspace projection deferred on stopping cell {graph_id}: {error}"
@@ -3614,6 +3618,13 @@ pub const JOURNAL_UNAVAILABLE_CLOSE: u16 = 4503;
 /// The reason a socket of a stopping cell is closed with (code [`JOURNAL_UNAVAILABLE_CLOSE`]).
 pub const CELL_STOPPING_REASON: &str = "the cell is stopping; reconnect to resend";
 
+/// A stopping cell with no journal reads a socket until it has been silent this long, so an edit
+/// already on its way when the stop began is applied and written, and then closes it.
+const STOPPING_SOCKET_QUIET: Duration = Duration::from_millis(300);
+
+/// The most a stopping cell reads from a socket that never falls silent.
+const STOPPING_SOCKET_LIMIT: Duration = Duration::from_secs(2);
+
 /// How long a sync reply waits for the room's state to be stored before it gives up and the
 /// socket is closed with [`JOURNAL_UNAVAILABLE_CLOSE`] (inside the delivery's own bound).
 const SYNC_STORED_WAIT: Duration = Duration::from_secs(4);
@@ -3939,9 +3950,12 @@ pub async fn serve_convergent<C: Convergent>(
     let mut journal_status = room
         .journal_root()
         .and_then(|root| crate::durable_plane::hooks::journal_status_watch(&root));
-    // A cell that comes and goes (a journaled plane) closes its sockets when it stops, and
+    // A cell that comes and goes (a journaled plane) closes its sockets as soon as it stops, and
     // sends a room's state only once that state is stored (see `state_stored_before_sync`).
     let journaled = journal_status.is_some();
+    // Without a journal the stop first reads what is already on its way (`STOPPING_SOCKET_QUIET`).
+    let mut last_frame = tokio::time::Instant::now();
+    let mut stopping_since: Option<tokio::time::Instant> = None;
     let mut reconnect_reason = None;
     let journal_root = room.journal_root();
 
@@ -3981,13 +3995,16 @@ pub async fn serve_convergent<C: Convergent>(
                 reconnect_reason = Some(reason);
                 break;
             }
-            // The cell is stopping (a journaled plane only): the client reconnects, through the
-            // graph's authority, to the next cell, and re-sends what it holds (4503).
+            // The cell is stopping: the client reconnects, through the graph's authority, to the
+            // next cell, and re-sends what it holds (4503). A desktop app's window waits for this
+            // process before it closes its own sockets, so waiting for the peer would only run
+            // out the drain's whole timeout.
             _ = async {
-                if journaled {
-                    activity.cell_stopping().await
-                } else {
-                    std::future::pending::<()>().await
+                activity.cell_stopping().await;
+                if !journaled {
+                    let since = *stopping_since.get_or_insert_with(tokio::time::Instant::now);
+                    let quiet = last_frame.max(since) + STOPPING_SOCKET_QUIET;
+                    tokio::time::sleep_until(quiet.min(since + STOPPING_SOCKET_LIMIT)).await;
                 }
             } => {
                 log::info!("closing websocket room for {graph_id}: the cell is stopping");
@@ -4010,6 +4027,7 @@ pub async fn serve_convergent<C: Convergent>(
                 let Some(Ok(frame)) = frame else {
                     break;
                 };
+                last_frame = tokio::time::Instant::now();
                 let data = match frame {
                     WsMessage::Binary(data) => data,
                     // Complete the RFC 6455 close handshake. Dropping the sink

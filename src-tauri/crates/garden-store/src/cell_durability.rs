@@ -388,7 +388,7 @@ fn mark_registered_stores_written(
 /// acquired before the epoch is allocated.
 #[track_caller]
 pub fn mark_rdf_store_written(store: &oxigraph::store::Store) {
-    crate::rdf_store_service::forget_quad_count(store);
+    crate::rdf_store_service::forget_store_revision(store);
     let trace = tracing_enabled();
     let origin = if trace {
         origin_from_location(std::panic::Location::caller())

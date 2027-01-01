@@ -135,8 +135,10 @@ pub fn parse_rdf_format(value: &str) -> Result<RdfFormat, String> {
     }
 }
 
+pub(crate) const GRAPH_SUBJECT_PREFIX: &str = "urn:mnemosyne:local:graph:";
+
 pub fn graph_subject(graph_id: &str) -> String {
-    format!("urn:mnemosyne:local:graph:{graph_id}")
+    format!("{GRAPH_SUBJECT_PREFIX}{graph_id}")
 }
 
 pub fn document_subject(document_id: &str) -> String {

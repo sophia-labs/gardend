@@ -311,6 +311,9 @@ pub fn copy_file_atomic_inner(
     })?;
     fs::OpenOptions::new()
         .read(true)
+        // Windows FlushFileBuffers needs a write-capable handle. Keep the
+        // existing access mode elsewhere, including for read-only sources.
+        .write(cfg!(windows))
         .open(temp_path)
         .and_then(|file| traced_sync(&file, "atomic.copy"))
         .map_err(|error| {
@@ -398,6 +401,21 @@ pub fn sync_parent_dir(parent: &Path) -> Result<(), PersistenceError> {
 }
 
 pub fn sync_parent_dir_with(parent: &Path, durability: Durability) -> Result<(), PersistenceError> {
+    // Windows does not allow opening a directory as a regular file. As in
+    // app-v0.1.0, preserve the file flush and validate the parent directory.
+    if cfg!(windows) {
+        return match fs::metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(PersistenceError::io(
+                std::io::Error::new(std::io::ErrorKind::NotADirectory, "not a directory"),
+                format!("sync parent {}", display_path(parent)),
+            )),
+            Err(error) => Err(PersistenceError::io(
+                error,
+                format!("sync parent {}", display_path(parent)),
+            )),
+        };
+    }
     fs::OpenOptions::new()
         .read(true)
         .open(parent)
@@ -440,6 +458,33 @@ mod tests {
         std::env::temp_dir().join(format!("mnemosyne-atomic-{name}-{suffix}"))
     }
 
+    // Windows validates the directory instead of issuing a directory fsync.
+    const DIRECTORY_SYNCS: usize = if cfg!(windows) { 0 } else { 1 };
+
+    #[test]
+    fn atomic_copy_flushes_the_staged_file_before_replacing_the_target() {
+        let dir = unique_dir("copy-sync");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let source = dir.join("source.png");
+        let target = dir.join("target.png");
+        let temporary = atomic_temp_path(&target);
+        let bytes = b"\x89PNG\r\n\x1a\n";
+        std::fs::write(&source, bytes).expect("seed upload");
+        std::fs::write(&target, b"old").expect("seed previous copy");
+        let before = thread_sync_count_kind("atomic.copy", SyncKind::Full);
+        let copied = super::copy_file_atomic_inner(&source, &target, &temporary)
+            .expect("copy and sync the upload");
+        assert_eq!(copied, bytes.len() as u64);
+        assert_eq!(
+            thread_sync_count_kind("atomic.copy", SyncKind::Full),
+            before + 1
+        );
+        assert_eq!(std::fs::read(&target).expect("published copy"), bytes);
+        assert_eq!(std::fs::read(&source).expect("source unchanged"), bytes);
+        assert!(!temporary.exists());
+        std::fs::remove_dir_all(dir).expect("remove test files");
+    }
+
     fn ordered_write(dir: &std::path::Path, name: &str, durability: Durability) {
         let path = dir.join(name);
         let temp = atomic_temp_path(&path);
@@ -459,7 +504,10 @@ mod tests {
         let owed_before = owed_generation();
         ordered_write(&dir, "state.bin", Durability::Ordered);
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Barrier), 1);
-        assert_eq!(thread_sync_count_kind("dir", SyncKind::Barrier), 1);
+        assert_eq!(
+            thread_sync_count_kind("dir", SyncKind::Barrier),
+            DIRECTORY_SYNCS
+        );
         assert_eq!(
             thread_full_sync_total(),
             full_before,
@@ -520,9 +568,15 @@ mod tests {
         let path = dir.join("key.bin");
         write_bytes_atomic(&path, &atomic_temp_path(&path), b"secret", None).expect("write");
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Full), 1);
-        assert_eq!(thread_sync_count_kind("dir", SyncKind::Full), 1);
+        assert_eq!(
+            thread_sync_count_kind("dir", SyncKind::Full),
+            DIRECTORY_SYNCS
+        );
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Barrier), 0);
-        let file = std::fs::File::open(&path).expect("open");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open");
         traced_sync(&file, "key").expect("sync");
         assert_eq!(thread_sync_count_kind("key", SyncKind::Full), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -537,7 +591,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         ordered_write(&dir, "state.bin", Durability::Ordered);
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Full), 1);
-        assert_eq!(thread_sync_count_kind("dir", SyncKind::Full), 1);
+        assert_eq!(
+            thread_sync_count_kind("dir", SyncKind::Full),
+            DIRECTORY_SYNCS
+        );
         assert_eq!(thread_sync_count_kind("atomic.file", SyncKind::Barrier), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

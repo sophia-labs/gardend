@@ -74,6 +74,14 @@ impl Traversal<'_> {
         let mut skip = resume
             .as_ref()
             .map_or(plan.skip.saturating_add(self.offset), |mark| mark.in_group);
+        // Only a plain anchor emits exactly one solution per physical row.
+        // A join, embedded pattern or witness may emit zero or many, so
+        // those still pay the offset inside emit after all checks.
+        let one_to_one = matches!(plan.object, plan::Object::Simple(_))
+            && plan.join.is_none()
+            && plan.attribute.is_none()
+            && plan.witness.is_none()
+            && plan.witness_names.is_none();
         let consider_parts = Parts::eligible(plan, self.limit, resume.is_some());
         let mut parts = None;
         let mut emitted = 0;
@@ -87,7 +95,7 @@ impl Traversal<'_> {
                 .filter(|mark| mark.ordinal == ordinal)
                 .and_then(|mark| mark.after.clone());
             let range = snapshot
-                .quads_after(
+                .positions_after(
                     NamedGraphRange {
                         graph: graph.as_ref().map(|g| g.as_ref()),
                         subject: plan.subject.iri(),
@@ -102,7 +110,15 @@ impl Traversal<'_> {
                     parts = Parts::read(self, &snapshot, graph.as_ref().map(|g| g.as_ref()))?;
                 }
                 self.check()?;
-                let (quad, position) = item.map_err(|e| format!("read SPARQL solution: {e}"))?;
+                let position = item.map_err(|e| format!("read SPARQL solution: {e}"))?;
+                if one_to_one && skip > 0 {
+                    skip -= 1;
+                    previous = Some(position);
+                    continue;
+                }
+                let quad = snapshot
+                    .decode_position(&position)
+                    .map_err(|e| format!("read SPARQL solution: {e}"))?;
                 let embedded = match &plan.object {
                     plan::Object::Simple(_) => None,
                     plan::Object::Triple(pattern) => {

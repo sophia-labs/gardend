@@ -79,6 +79,9 @@ pub(crate) fn reduce_counts(
         _ => return Ok(false),
     }
     let Some(Plan::Scan(plan)) = plan::projected(inner, &projected) else {
+        // Leave joins to Oxigraph. For equal-cost star patterns only, give
+        // its planner a better starting relation for the COUNT.
+        prefer_selective_input(store, inner, cancel)?;
         return Ok(false);
     };
     if !variables.iter().all(|v| {
@@ -125,6 +128,108 @@ pub(crate) fn reduce_counts(
             .collect(),
     };
     Ok(true)
+}
+
+/// Fixed GRAPH and predicate, variable subject and object. The ordinary
+/// planner assigns these patterns the same cost, so the first one drives
+/// the join. A small reviewed graph can be much cheaper to start from.
+/// Restrict the rewrite to three or four patterns with a common subject.
+/// Two-input reports keep their cheaper ordinary path. The samples are
+/// only a plan hint. No values from the sampling snapshot are part of
+/// the answer.
+fn prefer_selective_input(
+    store: &Store,
+    inner: &mut P,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    const MAX_INPUTS: usize = 4;
+    const PROBE_ROWS: usize = 16_384;
+    fn leaves<'a>(p: &'a mut P, depth: usize, out: &mut Vec<&'a mut P>) -> bool {
+        if depth >= MAX_INPUTS || out.len() >= MAX_INPUTS {
+            return false;
+        }
+        if let P::Join { left, right } = p {
+            leaves(left, depth + 1, out) && leaves(right, depth + 1, out)
+        } else {
+            out.push(p);
+            true
+        }
+    }
+    fn input(p: &P) -> Option<(&Variable, NamedGraphRange<'_>)> {
+        use spargebra::term::{NamedNodePattern as N, TermPattern as T};
+        let P::Graph {
+            name: N::NamedNode(graph),
+            inner,
+        } = p
+        else {
+            return None;
+        };
+        let P::Bgp { patterns } = inner.as_ref() else {
+            return None;
+        };
+        let [triple] = patterns.as_slice() else {
+            return None;
+        };
+        let (T::Variable(s), N::NamedNode(p), T::Variable(o)) =
+            (&triple.subject, &triple.predicate, &triple.object)
+        else {
+            return None;
+        };
+        (s != o).then_some((
+            s,
+            NamedGraphRange {
+                graph: Some(graph.as_ref()),
+                predicate: Some(p.as_ref()),
+                ..NamedGraphRange::default()
+            },
+        ))
+    }
+    let mut parts = Vec::new();
+    if !leaves(inner, 0, &mut parts) || parts.len() < 3 {
+        return Ok(());
+    }
+    let Some(ranges) = parts.iter().map(|p| input(p)).collect::<Option<Vec<_>>>() else {
+        return Ok(());
+    };
+    if ranges.iter().any(|(subject, _)| *subject != ranges[0].0) {
+        return Ok(());
+    }
+    let Some(snapshot) = store.named_graph_snapshot() else {
+        return Ok(());
+    };
+    let mut best = 0;
+    let mut bound = PROBE_ROWS;
+    for (i, (_, range)) in ranges.into_iter().enumerate() {
+        let Some(rows) = snapshot.matching_graphs(range) else {
+            return Ok(());
+        };
+        let mut seen = 0;
+        for row in rows.take(bound) {
+            if cancel.is_cancelled() {
+                return Err("read SPARQL solution: query cancelled".into());
+            }
+            row.map_err(|e| format!("estimate named graph join: {e}"))?;
+            seen += 1;
+        }
+        if i == 0 {
+            // Avoid changing small or closely matched joins.
+            if seen < 128 {
+                return Ok(());
+            }
+            bound = seen / 2;
+        } else if seen < bound {
+            best = i;
+            bound = seen;
+            if seen == 0 {
+                break;
+            }
+        }
+    }
+    if best > 0 {
+        let (first, rest) = parts.split_at_mut(1);
+        std::mem::swap(first[0], rest[best - 1]);
+    }
+    Ok(())
 }
 
 /// Nothing outside this group may inspect the graph. Otherwise evaluating

@@ -761,24 +761,45 @@ impl From<QuadRef<'_>> for EncodedQuad {
 /// are never remembered. Keep tiny lookups allocation-free.
 #[derive(Default)]
 pub(crate) struct ReadDictionary {
-    requests: std::cell::Cell<u8>,
+    requests: std::cell::Cell<u16>,
+    ordered: bool,
     slots: std::cell::RefCell<Vec<Option<(StrHash, String)>>>,
 }
 
 impl ReadDictionary {
+    pub(crate) fn for_ordering(&mut self) {
+        self.ordered = true;
+    }
+
     pub(crate) fn lookup(
         &self,
         source: &impl StrLookup,
         key: &StrHash,
     ) -> Result<Option<String>, StorageError> {
-        if self.requests.get() < 12 {
-            self.requests.set(self.requests.get() + 1);
+        let requests = self.requests.get();
+        if requests < 12 {
+            self.requests.set(requests + 1);
             return source.get_str(key);
         }
-        let i = usize::from(key.to_be_bytes()[0]);
+        // Comparisons revisit many of the same sort keys. Expand only on
+        // a large ORDER BY, with a fixed cap on both slots and string bytes.
+        let hash = key.to_be_bytes();
+        let (i, capacity, max_bytes) = if self.ordered && requests >= 2048 {
+            (
+                usize::from(u16::from_be_bytes([hash[0], hash[1]]) >> 3),
+                8192,
+                128,
+            )
+        } else {
+            if self.ordered {
+                self.requests.set(requests + 1);
+            }
+            (usize::from(hash[0]), 256, 256)
+        };
         let mut slots = self.slots.borrow_mut();
-        if slots.is_empty() {
-            slots.resize_with(256, || None);
+        if slots.len() != capacity {
+            slots.clear();
+            slots.resize_with(capacity, || None);
         }
         if let Some((known, value)) = &slots[i] {
             if known == key {
@@ -786,7 +807,7 @@ impl ReadDictionary {
             }
         }
         let value = source.get_str(key)?;
-        if let Some(s) = value.as_deref().filter(|s| s.len() <= 256) {
+        if let Some(s) = value.as_deref().filter(|s| s.len() <= max_bytes) {
             slots[i] = Some((*key, s.to_owned()));
         }
         Ok(value)
