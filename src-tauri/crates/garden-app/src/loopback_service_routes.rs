@@ -827,7 +827,7 @@ fn failure_cause(response: &Value) -> Option<Value> {
 
 /// The invoke route's answer for a Compute gardend could not reach, in its
 /// own error shape (`{"error": {"code", "message"}}`): not installed, not
-/// runnable here, or not ready (503 with `Retry-After`).
+/// runnable here, turned off, or not ready (503 with `Retry-After`).
 fn operation_unreachable(state: &LoopbackState, service_id: &str) -> Response {
     if let Some(reason) = state.services.unavailable_reason(service_id) {
         return operation_error(
@@ -841,6 +841,13 @@ fn operation_unreachable(state: &LoopbackState, service_id: &str) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             SERVICE_NOT_INSTALLED_CODE,
             &format!("the service {service_id} is not installed here"),
+        );
+    }
+    if service_turned_off(state, service_id) {
+        return operation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVICE_NOT_ENABLED_CODE,
+            &turned_off_words(service_id),
         );
     }
     operation_not_ready(service_id)
@@ -1181,12 +1188,16 @@ async fn proxy_service_path(
 pub const SERVICE_NOT_READY_CODE: &str = "service_not_ready";
 /// No such service is installed here (503, not retryable by waiting).
 pub const SERVICE_NOT_INSTALLED_CODE: &str = "service_not_installed";
+/// The service is turned off for this profile and not running (503, not
+/// retryable by waiting): `gardend service enable <id>` turns it on.
+pub const SERVICE_NOT_ENABLED_CODE: &str = "service_not_enabled";
 /// The service is running and the request to it failed, or it answered with
 /// something gardend could not pass on (502).
 pub const SERVICE_TRANSPORT_FAILED_CODE: &str = "service_transport_failed";
 
 /// The answer for a service gardend could not reach: not installed, not
-/// runnable on this computer, or not ready (starting, restarting, exited).
+/// runnable on this computer, turned off, or not ready (starting, restarting,
+/// exited).
 pub fn service_unreachable(state: &LoopbackState, service_id: &str) -> Response {
     if let Some(reason) = state.services.unavailable_reason(service_id) {
         return loopback_error_coded(
@@ -1202,7 +1213,27 @@ pub fn service_unreachable(state: &LoopbackState, service_id: &str) -> Response 
             Some(SERVICE_NOT_INSTALLED_CODE),
         );
     }
+    if service_turned_off(state, service_id) {
+        return loopback_error_coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &turned_off_words(service_id),
+            Some(SERVICE_NOT_ENABLED_CODE),
+        );
+    }
     service_not_ready(service_id)
+}
+
+/// Off by this profile's choice (or its manifest's) and not running: waiting
+/// will not start it. One started by hand while off is running, not this.
+fn service_turned_off(state: &LoopbackState, service_id: &str) -> bool {
+    let status = state.services.status(service_id, &state.app);
+    status.enabled == Some(false) && status.state == LocalServiceState::Stopped
+}
+
+fn turned_off_words(service_id: &str) -> String {
+    format!(
+        "the service {service_id} is turned off here; turn it on with: gardend service enable {service_id}"
+    )
 }
 
 pub fn service_not_ready(service_id: &str) -> Response {
@@ -2571,6 +2602,63 @@ mod proxy_tests {
                 assert_eq!(said["error"], reason);
             });
             state.services.shutdown();
+        });
+    }
+
+    /// A service that is turned off says so, and does not ask to be tried
+    /// again; once turned on and not yet running it is "not ready" as before.
+    #[test]
+    fn a_service_that_is_turned_off_says_so_and_one_that_is_not_ready_does_not() {
+        with_profile("turned-off", |root| {
+            let app = crate::test_support::build_mock_app_for_tests(true);
+            let profile = crate::profile_paths::profile_dir(&app).unwrap();
+            let state = state(
+                app,
+                root,
+                SelfHost::default(),
+                CellGraphBoundary::for_test(None),
+            );
+            let dir = root.join("services");
+            write_service_manifest(
+                &dir.join("choreograph"),
+                "choreograph",
+                &[],
+                json!({ "autostart": false }),
+            );
+            state.services.pin_services_dir(dir);
+            state.services.set_timing(fast_timing());
+            crate::app_runtime::async_runtime::block_on(async {
+                let run = || async {
+                    call(
+                        &state,
+                        "POST",
+                        "/services/choreograph/api/workflows/run",
+                        &[bearer(MASTER), ("content-type", "application/json".into())],
+                        Body::from(r#"{"graph_id":"notes"}"#),
+                    )
+                    .await
+                };
+                let off = run().await;
+                assert_eq!(off.headers().get(header::RETRY_AFTER), None);
+                let (status, said) = json_of(off).await;
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+                assert_eq!(said["code"], SERVICE_NOT_ENABLED_CODE, "{said}");
+                assert!(
+                    said["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("gardend service enable choreograph"),
+                    "{said}"
+                );
+
+                crate::local_service_host::write_service_autostart(&profile, "choreograph", true)
+                    .unwrap();
+                let waiting = run().await;
+                assert!(waiting.headers().get(header::RETRY_AFTER).is_some());
+                let (status, said) = json_of(waiting).await;
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+                assert_eq!(said["code"], SERVICE_NOT_READY_CODE, "{said}");
+            });
         });
     }
 
